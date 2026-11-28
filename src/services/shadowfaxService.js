@@ -368,9 +368,46 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
   }
 };
 
+/**
+ * Cancels a manifested order on Shadowfax Dale network.
+ * @param {string} awb - Shadowfax AWB number (e.g. SF...)
+ * @returns {Promise<{ success: boolean, message: string }>}
+ */
+const cancelShadowfaxDirectOrder = async (awb) => {
+  if (!SHADOWFAX_API_KEY) {
+    return { success: false, message: 'SHADOWFAX_API_KEY is not configured' };
+  }
+  const cleanAwb = String(awb || '').trim();
+  if (!cleanAwb) {
+    return { success: false, message: 'No Shadowfax AWB provided' };
+  }
+  try {
+    const res = await axios.post(`${BASE_URL}/api/v3/clients/orders/cancel/`, {
+      request_id: cleanAwb
+    }, {
+      headers: {
+        'Authorization': `Token ${SHADOWFAX_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 15000
+    });
+    const ok = res.data?.responseCode === 200 || String(res.data?.responseMsg || '').toLowerCase().includes('cancelled');
+    console.log(`[Shadowfax Direct Cancel] AWB ${cleanAwb}:`, res.data);
+    return {
+      success: ok,
+      message: res.data?.responseMsg || (ok ? 'Cancelled on Shadowfax' : 'Shadowfax cancel failed')
+    };
+  } catch (err) {
+    const msg = err.response?.data?.responseMsg || err.response?.data?.message || err.message;
+    console.warn(`[Shadowfax Direct Cancel Error] AWB ${cleanAwb}:`, msg);
+    return { success: false, message: msg };
+  }
+};
+
 module.exports = {
   checkShadowfaxServiceability,
   fetchDirectShadowfaxRate,
-  createShadowfaxDirectOrder
+  createShadowfaxDirectOrder,
+  cancelShadowfaxDirectOrder
 };
 

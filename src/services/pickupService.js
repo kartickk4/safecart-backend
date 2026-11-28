@@ -453,7 +453,16 @@ const cancelCarrierShipment = async (shipment) => {
       console.warn('[CARRIER CANCEL] Delhivery Direct cancel error:', dlvErr.message);
     }
   } 
-  // 3. Shiprocket
+  // 3. Shadowfax Direct
+  else if (carrierSlug.startsWith('shadowfax') || shipment.shadowfaxAwb || (shipment.pickupAggregator && shipment.pickupAggregator.includes('Shadowfax'))) {
+    try {
+      const { cancelShadowfaxDirectOrder } = require('./shadowfaxService');
+      cancelResult = await cancelShadowfaxDirectOrder(shipment.shadowfaxAwb || awb);
+    } catch (sfxErr) {
+      console.warn('[CARRIER CANCEL] Shadowfax Direct cancel error:', sfxErr.message);
+    }
+  }
+  // 4. Shiprocket
   else if (shipment.shiprocketOrderId || (shipment.pickupAggregator && shipment.pickupAggregator.includes('Shiprocket'))) {
     try {
       const { cancelShiprocketOrder } = require('./shiprocketService');
