@@ -781,7 +781,7 @@ const ShipmentSchema = new mongoose.Schema({
   },
   pickupStatus: {
     type: String,
-    enum: ['None', 'Scheduled', 'Out for Pickup', 'Picked Up', 'Completed', 'Cancelled', 'Rescheduled'],
+    enum: ['None', 'Pending Buyer Payment', 'Ready to Ship', 'Ready to ship', 'Scheduled', 'Pickup Scheduled', 'Out for Pickup', 'Picked Up', 'Completed', 'Cancelled', 'Rescheduled'],
     default: 'None'
   },
   pickupCarrier: {
