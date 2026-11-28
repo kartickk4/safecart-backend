@@ -3787,6 +3787,22 @@ const getNdrShipments = async (req, res) => {
  */
 const { streamShippingLabelPdf } = require('../services/labelPdfService');
 
+/**
+ * Fetches an external carrier label PDF server-side and streams it directly
+ * to avoid browser CORS blocks on cross-origin 302 redirects during blob XHR downloads.
+ */
+async function streamRemoteLabelPdf(url, shipmentId, res) {
+  const axios = require('axios');
+  const pdfRes = await axios.get(url, { responseType: 'arraybuffer', timeout: 15000 });
+  const contentType = String(pdfRes.headers?.['content-type'] || 'application/pdf').toLowerCase();
+  if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
+    throw new Error(`Unexpected label content-type: ${contentType}`);
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="shipping-label-${shipmentId}.pdf"`);
+  return res.send(Buffer.from(pdfRes.data));
+}
+
 const getPrintableShippingLabel = async (req, res) => {
   try {
     const rawId = (req.params.id || '').trim().toUpperCase();
@@ -3853,9 +3869,13 @@ const getPrintableShippingLabel = async (req, res) => {
       }
 
       if (!isExpired) {
-        return res.redirect(shipment.shippingLabelUrl);
+        try {
+          return await streamRemoteLabelPdf(shipment.shippingLabelUrl, shipment.shipmentId, res);
+        } catch (proxyErr) {
+          console.warn('[Cached Label Proxy Notice]:', proxyErr.message);
+        }
       }
-      // If S3 pre-signed URL has expired, smoothly fall through to streaming our 4x6 thermal PDF!
+      // If S3 pre-signed URL has expired or failed, smoothly fall through to fresh resolution / 4x6 thermal PDF!
     }
 
     // 2. On-the-fly Official Label Resolution by Carrier & AWB
@@ -3870,24 +3890,20 @@ const getPrintableShippingLabel = async (req, res) => {
         if (s3PdfUrl) {
           shipment.shippingLabelUrl = s3PdfUrl;
           await shipment.save().catch(() => { });
-          return res.redirect(s3PdfUrl);
+          return await streamRemoteLabelPdf(s3PdfUrl, shipment.shipmentId, res);
         }
       } catch (dlvErr) {
         console.warn('[Delhivery Label Resolution Warning]:', dlvErr.message);
       }
     }
 
-    // Shadowfax Official SF360 Thermal Label PDF (stream PDF directly to avoid cross-origin CORS blocks on blob XHR)
+    // Shadowfax Official SF360 Thermal Label PDF
     if (carrier.includes('shadowfax') && awb) {
       try {
-        const axios = require('axios');
         const { generateShadowfaxLabel } = require('../services/shadowfaxService');
         const sfxPdfUrl = await generateShadowfaxLabel(awb);
         if (sfxPdfUrl) {
-          const pdfRes = await axios.get(sfxPdfUrl, { responseType: 'arraybuffer', timeout: 15000 });
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Content-Disposition', `inline; filename="shipping-label-${shipment.shipmentId}.pdf"`);
-          return res.send(Buffer.from(pdfRes.data));
+          return await streamRemoteLabelPdf(sfxPdfUrl, shipment.shipmentId, res);
         }
       } catch (sfxErr) {
         console.warn('[Shadowfax Label Proxy Notice]:', sfxErr.message);
@@ -3902,10 +3918,10 @@ const getPrintableShippingLabel = async (req, res) => {
         if (npUrl) {
           shipment.shippingLabelUrl = npUrl;
           await shipment.save().catch(() => { });
-          return res.redirect(npUrl);
+          return await streamRemoteLabelPdf(npUrl, shipment.shipmentId, res);
         }
       } catch (npErr) {
-        console.warn('[Nimbus Label Redirect Notice]:', npErr.message);
+        console.warn('[Nimbus Label Proxy Notice]:', npErr.message);
       }
     }
 
@@ -3927,11 +3943,11 @@ const getPrintableShippingLabel = async (req, res) => {
           if (srUrl) {
             shipment.shippingLabelUrl = srUrl;
             await shipment.save().catch(() => { });
-            return res.redirect(srUrl);
+            return await streamRemoteLabelPdf(srUrl, shipment.shipmentId, res);
           }
         }
       } catch (srErr) {
-        console.warn('[Shiprocket Label Redirect Notice]:', srErr.message);
+        console.warn('[Shiprocket Label Proxy Notice]:', srErr.message);
       }
     }
 
