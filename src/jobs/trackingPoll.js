@@ -101,7 +101,7 @@ const syncAllActiveShipments = async () => {
       try {
         const carrierSlug = shipment.carrierSlug || process.env.DEFAULT_CARRIER || 'delhivery';
         const trackData = await carrierTracking.getTrackingDetails(carrierSlug, shipment.awbCode);
-        if (!trackData) continue;
+        if (!trackData || trackData.isFallback) continue;
 
         // Retrieve or instantiate CarrierJourney
         let journey = journeyMap.get(shipment.awbCode);

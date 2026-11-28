@@ -163,6 +163,61 @@ const fetchShiprocketTracking = async (awbCode) => {
 };
 
 /**
+ * Fetch live tracking details from Shadowfax Dale API
+ */
+const fetchShadowfaxTracking = async (awbCode) => {
+  const token = process.env.SHADOWFAX_API_KEY || 'd39e81dc36f5f078836dee0f9b3a3ab5f1890aa3';
+  const baseUrl = process.env.SHADOWFAX_BASE_URL || 'https://dale.shadowfax.in';
+  if (!token || !awbCode) return null;
+
+  try {
+    const res = await axios.get(`${baseUrl}/api/v3/clients/orders/${encodeURIComponent(awbCode)}/track/`, {
+      headers: {
+        'Authorization': `Token ${token}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 8000
+    });
+
+    const od = res.data?.order_details;
+    if (!od) return null;
+
+    const rawStatus = String(od.status || od.status_display || '').toLowerCase();
+    let mappedStatus = 'Pending Pickup';
+    if (rawStatus.includes('delivered')) {
+      mappedStatus = 'Delivered';
+    } else if (rawStatus.includes('out_for_delivery') || rawStatus.includes('out for delivery') || rawStatus === 'ofd') {
+      mappedStatus = 'Out for Delivery';
+    } else if (rawStatus.includes('cancel')) {
+      mappedStatus = 'Cancelled';
+    } else if (rawStatus.includes('rto') || rawStatus.includes('rts') || rawStatus.includes('return')) {
+      mappedStatus = 'RTO';
+    } else if (rawStatus.includes('picked') || rawStatus.includes('transit') || rawStatus.includes('dispatch') || rawStatus.includes('hub')) {
+      mappedStatus = 'In Transit';
+    }
+
+    const activities = (res.data?.tracking_details || []).map(t => ({
+      activity: t.remarks || t.status || 'Status updated',
+      location: t.location || 'Shadowfax Hub',
+      date: t.created || new Date().toISOString(),
+      status: t.status || od.status_display || mappedStatus
+    }));
+
+    return {
+      awb: awbCode,
+      courier: 'shadowfax_direct',
+      courierName: 'Shadowfax Direct',
+      status: mappedStatus,
+      shipmentState: rawStatus || 'new',
+      activities
+    };
+  } catch (err) {
+    console.warn(`[SHADOWFAX TRACKING] Error for AWB ${awbCode}:`, err.message);
+    return null;
+  }
+};
+
+/**
  * Fetch tracking details from TrackCourier.io API (Universal 1,200+ couriers)
  */
 const fetchTrackCourierTracking = async (carrierSlug, awbCode) => {
@@ -245,6 +300,7 @@ const generateFallbackTracking = (carrierSlug, awbCode) => {
     courierName: courierNames[slug] || `${slug.toUpperCase()} Courier`,
     status: 'In Transit',
     shipmentState: 'in_transit',
+    isFallback: true,
     activities: [
       {
         activity: 'Package Picked Up by Courier Executive',
@@ -290,6 +346,12 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
   if (slug === 'delhivery' || slug === 'delhivery_direct' || /^\d{12,14}$/.test(cleanAwb)) {
     const delhiveryResult = await fetchDelhiveryTracking(cleanAwb);
     if (delhiveryResult) return delhiveryResult;
+  }
+
+  // 1b. Try Shadowfax Direct if carrier is Shadowfax or AWB matches Shadowfax (SF...)
+  if (slug.includes('shadowfax') || /^SF\d+/i.test(cleanAwb)) {
+    const shadowfaxResult = await fetchShadowfaxTracking(cleanAwb);
+    if (shadowfaxResult) return shadowfaxResult;
   }
 
   // 2. Try Shiprocket API
