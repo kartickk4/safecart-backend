@@ -3823,7 +3823,8 @@ const getPrintableShippingLabel = async (req, res) => {
       typeof shipment.shippingLabelUrl === 'string' &&
       shipment.shippingLabelUrl.startsWith('http') &&
       !shipment.shippingLabelUrl.includes('dummy.pdf') &&
-      !shipment.shippingLabelUrl.includes('/api/v1/shipments')
+      !shipment.shippingLabelUrl.includes('/api/v1/shipments') &&
+      !shipment.shippingLabelUrl.includes('dale.shadowfax.in')
     ) {
       // Check if it is a pre-signed AWS S3 URL with an expiration timestamp
       let isExpired = false;
@@ -3876,13 +3877,7 @@ const getPrintableShippingLabel = async (req, res) => {
       }
     }
 
-    // Shadowfax Official Thermal Label PDF
-    if (carrier.includes('shadowfax') && awb) {
-      const shadowfaxLabel = `https://dale.shadowfax.in/api/v4/clients/orders/${awb}/shipping_label/`;
-      shipment.shippingLabelUrl = shadowfaxLabel;
-      await shipment.save().catch(() => { });
-      return res.redirect(shadowfaxLabel);
-    }
+    // Shadowfax Direct does not expose an unauthenticated public PDF URL; fall through to SecureKaro 4x6 thermal PDF label
 
     // NimbusPost Official Label PDF
     if (carrier.includes('nimbus') && awb) {

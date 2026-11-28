@@ -354,7 +354,7 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
       courierName: 'Shadowfax Technologies (Direct)',
       bookingRef: cleanOrderId,
       status: 'BOOKED',
-      labelUrl: `https://dale.shadowfax.in/api/v3/clients/orders/${awb}/shipping_label/`,
+      labelUrl: '',
       data: res.data
     };
 
