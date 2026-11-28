@@ -275,6 +275,9 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
   const h = parseFloat(shipment.parcelHeight) || 5;
   const volGrams = Math.max(weightGrams, Math.round(((l * w * h) / 5000) * 1000));
 
+  // Product name: use item name from shipment if available, else fallback
+  const productName = (shipment.itemName || shipment.productName || shipment.orderDetails?.itemName || 'Shipment Item').trim();
+
   const payload = {
     order_details: {
       client_order_id: cleanOrderId,
@@ -287,6 +290,14 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
       total_amount: totalAmount,
       order_service: 'Regular'
     },
+    // Shadowfax v3 API requires product_details array with sku_name field
+    product_details: [
+      {
+        sku_name: productName,
+        quantity: 1,
+        price: totalAmount
+      }
+    ],
     customer_details: {
       name: deliveryName,
       contact: deliveryPhone,
