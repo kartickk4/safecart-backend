@@ -475,6 +475,5 @@ const cancelCarrierShipment = async (shipment) => {
 
 module.exports = {
   autoScheduleCourierPickup,
-  cancelCarrierShipment,
-  PICKUP_EXECUTIVES
+  cancelCarrierShipment
 };
