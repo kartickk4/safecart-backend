@@ -404,10 +404,41 @@ const cancelShadowfaxDirectOrder = async (awb) => {
   }
 };
 
+/**
+ * Generates the official Shadowfax SF360 shipping label PDF URL via Dale API.
+ * @param {string} awb - Shadowfax AWB number (e.g. SF...)
+ * @returns {Promise<string|null>} Public GCS PDF URL or null
+ */
+const generateShadowfaxLabel = async (awb) => {
+  if (!SHADOWFAX_API_KEY || !awb) return null;
+  const cleanAwb = String(awb).trim();
+  try {
+    const res = await axios.post(`${BASE_URL}/api/client/generate_label/`, {
+      awb_number: cleanAwb,
+      file_type: 'pdf'
+    }, {
+      headers: {
+        'Authorization': `Token ${SHADOWFAX_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 12000
+    });
+    const url = res.data?.data?.label_url || null;
+    if (url) {
+      console.log(`[Shadowfax Label] Generated official PDF for ${cleanAwb}`);
+    }
+    return url;
+  } catch (err) {
+    console.warn(`[Shadowfax Label Error] AWB ${cleanAwb}:`, err.response?.data?.message || err.message);
+    return null;
+  }
+};
+
 module.exports = {
   checkShadowfaxServiceability,
   fetchDirectShadowfaxRate,
   createShadowfaxDirectOrder,
-  cancelShadowfaxDirectOrder
+  cancelShadowfaxDirectOrder,
+  generateShadowfaxLabel
 };
 

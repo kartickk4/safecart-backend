@@ -3877,7 +3877,18 @@ const getPrintableShippingLabel = async (req, res) => {
       }
     }
 
-    // Shadowfax Direct does not expose an unauthenticated public PDF URL; fall through to SecureKaro 4x6 thermal PDF label
+    // Shadowfax Official SF360 Thermal Label PDF
+    if (carrier.includes('shadowfax') && awb) {
+      try {
+        const { generateShadowfaxLabel } = require('../services/shadowfaxService');
+        const sfxPdfUrl = await generateShadowfaxLabel(awb);
+        if (sfxPdfUrl) {
+          return res.redirect(sfxPdfUrl);
+        }
+      } catch (sfxErr) {
+        console.warn('[Shadowfax Label Redirect Notice]:', sfxErr.message);
+      }
+    }
 
     // NimbusPost Official Label PDF
     if (carrier.includes('nimbus') && awb) {
