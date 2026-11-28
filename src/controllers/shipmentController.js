@@ -3877,16 +3877,20 @@ const getPrintableShippingLabel = async (req, res) => {
       }
     }
 
-    // Shadowfax Official SF360 Thermal Label PDF
+    // Shadowfax Official SF360 Thermal Label PDF (stream PDF directly to avoid cross-origin CORS blocks on blob XHR)
     if (carrier.includes('shadowfax') && awb) {
       try {
+        const axios = require('axios');
         const { generateShadowfaxLabel } = require('../services/shadowfaxService');
         const sfxPdfUrl = await generateShadowfaxLabel(awb);
         if (sfxPdfUrl) {
-          return res.redirect(sfxPdfUrl);
+          const pdfRes = await axios.get(sfxPdfUrl, { responseType: 'arraybuffer', timeout: 15000 });
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `inline; filename="shipping-label-${shipment.shipmentId}.pdf"`);
+          return res.send(Buffer.from(pdfRes.data));
         }
       } catch (sfxErr) {
-        console.warn('[Shadowfax Label Redirect Notice]:', sfxErr.message);
+        console.warn('[Shadowfax Label Proxy Notice]:', sfxErr.message);
       }
     }
 
