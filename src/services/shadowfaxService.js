@@ -275,8 +275,9 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
   const h = parseFloat(shipment.parcelHeight) || 5;
   const volGrams = Math.max(weightGrams, Math.round(((l * w * h) / 5000) * 1000));
 
-  // Product name: use item name from shipment if available, else fallback
-  const productName = (shipment.itemName || shipment.productName || shipment.orderDetails?.itemName || 'Shipment Item').trim();
+  // Product name: use item name or description from shipment if available, else fallback
+  const productName = (shipment.itemName || shipment.productName || shipment.description || shipment.orderDetails?.itemName || 'Shipment Item').trim();
+  const sellerCompanyName = (senderUser?.businessName || senderUser?.fullName || pickupName).trim();
 
   const payload = {
     order_details: {
@@ -295,7 +296,10 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
       {
         sku_name: productName,
         quantity: 1,
-        price: totalAmount
+        price: totalAmount,
+        seller_name: sellerCompanyName,
+        seller_address: pickupAddress,
+        seller_state: pickupState
       }
     ],
     customer_details: {
