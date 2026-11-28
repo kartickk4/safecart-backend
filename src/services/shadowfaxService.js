@@ -82,8 +82,16 @@ function getShadowfaxZone(fromPin, toPin) {
   if (SPECIAL_PREFIXES.some(p => cleanTo.startsWith(p) || cleanFrom.startsWith(p))) {
     return 'E';
   }
-  // Zone A: Intracity (Same 3-digit city cluster)
+  // Zone A: Intracity (Same 3-digit city cluster; Kolkata 700110+ suburban towns like 700124 are Zone B in Shadowfax)
   if (fromCityPrefix === toCityPrefix) {
+    if (fromCityPrefix === '700') {
+      const fromNum = parseInt(cleanFrom, 10);
+      const toNum = parseInt(cleanTo, 10);
+      const isCoreFrom = fromNum >= 700001 && fromNum <= 700109;
+      const isCoreTo = toNum >= 700001 && toNum <= 700109;
+      if (isCoreFrom && isCoreTo) return 'A';
+      return 'B';
+    }
     return 'A';
   }
   // Zone B: Within Zone / Same State
@@ -180,7 +188,8 @@ const fetchDirectShadowfaxRate = async ({
     }
   }
 
-  const weightSlabs = Math.max(1, Math.ceil(effectiveKg / 0.5));
+  // Shadowfax 360 Wallet User Pricing covers 0-2 kg flat per base slab
+  const weightSlabs = Math.max(1, Math.ceil(effectiveKg / 2));
   const zone = getShadowfaxZone(cleanFrom, cleanTo);
   const baseRate = SHADOWFAX_FLAT_RATES[zone] || 59.00;
   const rawFreight = parseFloat((baseRate * weightSlabs).toFixed(2));
@@ -192,9 +201,9 @@ const fetchDirectShadowfaxRate = async ({
   const gstAmount = parseFloat((rawFreight * 0.18).toFixed(2));
   const totalBase = parseFloat((rawFreight + gstAmount).toFixed(2));
 
-  // Apply SecureKaro platform ₹5 discount directly on freight charge
-  const discountedFreight = Math.max(10, parseFloat((rawFreight - 5.00).toFixed(2)));
-  // All-inclusive final rate equals discounted freight + COD fee (Zero COD on Shadowfax Direct)
+  // Apply SecureKaro ₹5 discount on the actual GST-inclusive Shadowfax charge
+  const discountedFreight = Math.max(10, parseFloat((totalBase - 5.00).toFixed(2)));
+  // All-inclusive final rate equals discounted total + COD fee (Zero COD on Shadowfax Direct)
   const finalPrice = parseFloat((discountedFreight + codCharge).toFixed(2));
   const weightSlabText = `${effectiveKg} K.G`;
 
