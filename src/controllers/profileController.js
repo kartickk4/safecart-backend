@@ -470,11 +470,12 @@ const sendPhoneVerificationOtp = async (req, res) => {
   }
 
   const normalizedPhone = targetPhone.replace(/\s+/g, '');
-  const digits = normalizedPhone.replace(/\D/g, '');
-
-  if (digits.length < 10) {
-    return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+  const { validateIndianMobile, checkAndRecordSmsQuota } = loadMod('utils', 'smsPumpingGuard');
+  const phoneCheck = validateIndianMobile(normalizedPhone);
+  if (!phoneCheck.valid) {
+    return res.status(400).json({ error: phoneCheck.error });
   }
+  const digits = phoneCheck.clean10;
 
   try {
     // If this is the NEW phone step, make sure it is not taken by another user with the same role
@@ -507,6 +508,16 @@ const sendPhoneVerificationOtp = async (req, res) => {
       }
     }
 
+    // Anti-SMS-Pumping: enforce 60s cooldown & hourly/daily per-phone caps
+    const smsQuota = checkAndRecordSmsQuota(digits);
+    if (!smsQuota.allowed) {
+      res.setHeader('Retry-After', String(smsQuota.retryAfterSec));
+      return res.status(smsQuota.status).json({
+        error: smsQuota.error,
+        retryAfterSec: smsQuota.retryAfterSec
+      });
+    }
+
     const Otp = loadMod('models', 'Otp');
     const bcrypt = require('bcryptjs');
     // Generate 6-digit cryptographically secure OTP
@@ -514,7 +525,7 @@ const sendPhoneVerificationOtp = async (req, res) => {
     const otpCode = crypto.randomInt(100000, 1000000).toString();
 
     // Normalize to last 10 digits for consistent storage
-    const otpIdentifier = normalizedPhone.replace(/\D/g, '').slice(-10);
+    const otpIdentifier = digits;
 
     // Clear older OTPs for this phone (all phone format variants)
     await Otp.deleteMany({
@@ -537,7 +548,7 @@ const sendPhoneVerificationOtp = async (req, res) => {
     const smsService = loadMod('services', 'smsService');
     try {
       if (smsService && smsService.sendSmsOtp) {
-        await smsService.sendSmsOtp(normalizedPhone, otpCode, smsPurpose);
+        await smsService.sendSmsOtp(phoneCheck.e164, otpCode, smsPurpose, { quotaChecked: true });
       }
     } catch (smsErr) {
       console.warn('[SMS Dispatch Warning]:', smsErr.message);

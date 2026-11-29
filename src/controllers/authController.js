@@ -63,6 +63,7 @@ function loadMod(type, name) {
 const User = loadMod('models', 'User');
 const Otp = loadMod('models', 'Otp');
 const smsService = loadMod('services', 'smsService');
+const { validateIndianMobile, checkAndRecordSmsQuota } = loadMod('utils', 'smsPumpingGuard');
 const emailVerifierService = loadMod('services', 'emailVerifierService');
 const emailService = loadMod('services', 'emailService');
 
@@ -394,10 +395,14 @@ const sendOtp = async (req, res) => {
     return res.status(400).json({ error: 'Phone number is required' });
   }
 
-  try {
-    const normalizedPhone = phone.trim().replace(/\s+/g, '');
+  const phoneCheck = validateIndianMobile(phone);
+  if (!phoneCheck.valid) {
+    return res.status(400).json({ error: phoneCheck.error });
+  }
 
-    const last10 = normalizedPhone.replace(/\D/g, '').slice(-10);
+  try {
+    const normalizedPhone = phoneCheck.e164;
+    const last10 = phoneCheck.clean10;
     const phoneVariants = [
       normalizedPhone,
       last10,
@@ -433,11 +438,21 @@ const sendOtp = async (req, res) => {
       }
     }
 
+    // Anti-SMS-Pumping: enforce 60s cooldown, hourly/daily per-phone caps & global circuit breaker
+    const smsQuota = checkAndRecordSmsQuota(last10);
+    if (!smsQuota.allowed) {
+      res.setHeader('Retry-After', String(smsQuota.retryAfterSec));
+      return res.status(smsQuota.status).json({
+        error: smsQuota.error,
+        retryAfterSec: smsQuota.retryAfterSec
+      });
+    }
+
     // Generate 6-digit cryptographically secure OTP (#14)
     const otpCode = crypto.randomInt(100000, 1000000).toString();
 
     // Delete previous OTPs for this phone and role
-    await Otp.deleteMany({ identifier: normalizedPhone, type: 'phone', role });
+    await Otp.deleteMany({ identifier: { $in: phoneVariants }, type: 'phone', role });
 
     // Save new OTP in MongoDB
     const hashedOtp = await bcrypt.hash(otpCode, 8);
@@ -453,7 +468,7 @@ const sendOtp = async (req, res) => {
       const smsPurpose = purpose === 'bank_verification' || purpose === 'bank_update'
         ? 'BANK_DETAILS_UPDATE'
         : (isVerificationOnly || purpose === 'phone_update' || purpose === 'update_phone' ? 'PHONE_UPDATE' : 'SIGNUP_AUTH');
-      await smsService.sendSmsOtp(normalizedPhone, otpCode, smsPurpose);
+      await smsService.sendSmsOtp(normalizedPhone, otpCode, smsPurpose, { quotaChecked: true });
     } catch (smsErr) {
       console.warn('[SMS SERVICE Dispatch Warning]:', smsErr.message);
     }

@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { validateIndianMobile, checkAndRecordSmsQuota } = require('../utils/smsPumpingGuard');
 
 /**
  * Sends a real OTP SMS to any Indian phone number via Fast2SMS DLT Route.
@@ -29,14 +30,41 @@ const ALLOWED_SMS_PURPOSES = [
   'BOOKING_ALERT'
 ];
 
-const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH') => {
+const OTP_SMS_PURPOSES = new Set([
+  'SIGNUP_AUTH',
+  'LOGIN_AUTH',
+  'PASSWORD_RESET',
+  'BANK_DETAILS_UPDATE',
+  'PHONE_UPDATE',
+  'UPDATE_PHONE',
+  'PHONE_UPDATE_STEP2',
+  'VERIFY_NEW_PHONE'
+]);
+
+const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {}) => {
   if (!ALLOWED_SMS_PURPOSES.includes(purpose)) {
     console.warn(`[SMS POLICY ENFORCED] SMS suppressed for unauthorized purpose: '${purpose}'. Only approved transactional OTPs and alerts are delivered via Phone SMS.`);
     return { success: false, suppressed: true, reason: 'unauthorized_sms_purpose', otpCode };
   }
 
+  // Anti-SMS-Pumping Defense-in-Depth: enforce strict Indian mobile (+91 / [6-9]\d{9})
+  const mobileCheck = validateIndianMobile(String(phone || ''));
+  if (!mobileCheck.valid) {
+    console.warn(`[SMS PUMPING BLOCKED] Rejected non-Indian or invalid phone: ${phone}`);
+    return { success: false, mode: 'invalid_phone', error: mobileCheck.error, otpCode };
+  }
+
+  // Enforce per-phone cooldown (60s), hourly/daily caps, and global circuit breaker on OTP purposes
+  if (OTP_SMS_PURPOSES.has(purpose) && !options.quotaChecked) {
+    const quota = checkAndRecordSmsQuota(mobileCheck.clean10);
+    if (!quota.allowed) {
+      console.warn(`[SMS PUMPING BLOCKED] Quota exceeded for +91${mobileCheck.clean10} (${purpose}): ${quota.error}`);
+      return { success: false, mode: 'rate_limited', retryAfterSec: quota.retryAfterSec, error: quota.error };
+    }
+  }
+
   const fast2smsKey = process.env.FAST2SMS_API_KEY;
-  const cleanPhone = (phone || '').toString().replace(/\D/g, '').slice(-10);
+  const cleanPhone = mobileCheck.clean10;
 
   console.log(`[SMS OTP - ${purpose}] Sending OTP ${otpCode} to +91${cleanPhone}`);
 
