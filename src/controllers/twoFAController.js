@@ -36,6 +36,7 @@ function loadMod(type, name) {
 }
 
 const User = loadMod('models', 'User');
+const { createEscalatingLockout } = loadMod('middleware', 'ipRateLimiter');
 
 const JWT_SECRET = process.env.JWT_SECRET;
 // 2FA session tokens last 8 hours; admin must re-verify after 8 h
@@ -43,56 +44,25 @@ const TWO_FA_TOKEN_TTL = '8h';
 // TOTP window: allow ±1 step (30-sec steps) = ±30 seconds of clock drift
 const TOTP_WINDOW = 1;
 
-// ─── Brute-force / replay protection (in-memory; resets on server restart) ───
-// For production with multiple instances, migrate these Maps to Redis.
-const TOTP_ATTEMPT_MAX   = 5;       // lock after 5 consecutive wrong codes
-const TOTP_LOCKOUT_MS    = 15 * 60 * 1000; // 15-minute lockout
-// Map<userId, { count: number, lockedUntil: number|null, lastToken: string|null, lastTokenExpiry: number }>
-const totpFailureMap = new Map();
-
-function getTotpState(userId) {
-  if (!totpFailureMap.has(userId)) {
-    totpFailureMap.set(userId, { count: 0, lockedUntil: null, lastToken: null, lastTokenExpiry: 0 });
-  }
-  return totpFailureMap.get(userId);
-}
-
-function checkTotpLockout(userId) {
-  const state = getTotpState(userId);
-  if (state.lockedUntil && Date.now() < state.lockedUntil) {
-    const remaining = Math.ceil((state.lockedUntil - Date.now()) / 1000);
-    return { locked: true, remaining };
-  }
-  if (state.lockedUntil && Date.now() >= state.lockedUntil) {
-    // Lockout expired — reset
-    state.count = 0;
-    state.lockedUntil = null;
-  }
-  return { locked: false };
-}
-
-function recordTotpFailure(userId) {
-  const state = getTotpState(userId);
-  state.count += 1;
-  if (state.count >= TOTP_ATTEMPT_MAX) {
-    state.lockedUntil = Date.now() + TOTP_LOCKOUT_MS;
-  }
-}
-
-function recordTotpSuccess(userId) {
-  const state = getTotpState(userId);
-  state.count = 0;
-  state.lockedUntil = null;
-}
+// ─── Brute-force / replay protection (server-side, per IP, escalating 5 -> 15 -> 30 min) ───
+const totpLockout = createEscalatingLockout({
+  name: 'admin-2fa',
+  maxAttempts: 5,
+  stagesMinutes: [5, 15, 30]
+});
+// Map<userId, { lastToken: string|null, lastTokenExpiry: number }>
+const totpReplayMap = new Map();
 
 /** Returns true if this token was already used in the current 30-second TOTP window (replay). */
 function isTotpReplay(userId, token) {
-  const state = getTotpState(userId);
+  if (!totpReplayMap.has(userId)) {
+    totpReplayMap.set(userId, { lastToken: null, lastTokenExpiry: 0 });
+  }
+  const state = totpReplayMap.get(userId);
   const windowExpiry = Math.floor(Date.now() / 30000) * 30000 + 30000; // end of this window
   if (state.lastToken === token && Date.now() < state.lastTokenExpiry) {
     return true;
   }
-  // Store for replay detection (overwrite on each valid use)
   state.lastToken = token;
   state.lastTokenExpiry = windowExpiry;
   return false;
@@ -152,12 +122,12 @@ const enable2FA = async (req, res) => {
       return res.status(400).json({ error: '2FA is already enabled for this account.' });
     }
 
-    // ── Brute-force lockout check (enable also protected against hammering) ──
+    // ── Brute-force lockout check (per-IP, escalating 5 -> 15 -> 30 min) ──
     const userId = req.user._id.toString();
-    const lockStatus = checkTotpLockout(userId);
+    const lockStatus = totpLockout.checkLockout(req, userId);
     if (lockStatus.locked) {
       return res.status(429).json({
-        error: `Too many failed attempts. Account locked for ${lockStatus.remaining} seconds.`
+        error: `Too many failed attempts. Locked for ${lockStatus.remainingMin} minute${lockStatus.remainingMin > 1 ? 's' : ''} (${lockStatus.remainingSec}s remaining).`
       });
     }
 
@@ -170,11 +140,15 @@ const enable2FA = async (req, res) => {
     });
 
     if (!isValid) {
-      recordTotpFailure(userId);
-      return res.status(400).json({ error: 'Invalid TOTP code. Check your authenticator app clock.' });
+      const fail = totpLockout.recordFailure(req, userId);
+      return res.status(400).json({
+        error: fail.locked
+          ? `Invalid TOTP code. Locked for ${fail.lockoutMinutes} minutes.`
+          : `Invalid TOTP code. ${fail.remainingAttempts} attempt(s) remaining.`
+      });
     }
 
-    recordTotpSuccess(userId);
+    totpLockout.recordSuccess(req, userId);
 
     // Activate 2FA
     await User.findByIdAndUpdate(req.user._id, { is2FAEnabled: true });
@@ -205,12 +179,12 @@ const verify2FA = async (req, res) => {
       });
     }
 
-    // ── Brute-force lockout check ──
+    // ── Brute-force lockout check (per-IP, escalating 5 -> 15 -> 30 min) ──
     const userId = req.user._id.toString();
-    const lockStatus = checkTotpLockout(userId);
+    const lockStatus = totpLockout.checkLockout(req, userId);
     if (lockStatus.locked) {
       return res.status(429).json({
-        error: `Too many failed attempts. Account locked for ${lockStatus.remaining} seconds.`
+        error: `Too many failed attempts. Locked for ${lockStatus.remainingMin} minute${lockStatus.remainingMin > 1 ? 's' : ''} (${lockStatus.remainingSec}s remaining).`
       });
     }
 
@@ -227,11 +201,11 @@ const verify2FA = async (req, res) => {
     });
 
     if (!isValid) {
-      recordTotpFailure(userId);
-      const state = getTotpState(userId);
-      const remaining = TOTP_ATTEMPT_MAX - state.count;
+      const fail = totpLockout.recordFailure(req, userId);
       return res.status(400).json({
-        error: `Invalid or expired TOTP code.${remaining > 0 ? ` ${remaining} attempt(s) remaining.` : ' Account locked for 15 minutes.'}`
+        error: fail.locked
+          ? `Invalid or expired TOTP code. Locked for ${fail.lockoutMinutes} minutes.`
+          : `Invalid or expired TOTP code. ${fail.remainingAttempts} attempt(s) remaining.`
       });
     }
 
@@ -240,7 +214,7 @@ const verify2FA = async (req, res) => {
       return res.status(400).json({ error: 'TOTP code already used. Wait for the next 30-second window.' });
     }
 
-    recordTotpSuccess(userId);
+    totpLockout.recordSuccess(req, userId);
 
     // Issue a short-lived 2FA session token (separate from the main JWT)
     const twoFASessionToken = jwt.sign(
@@ -278,12 +252,12 @@ const disable2FA = async (req, res) => {
       return res.status(400).json({ error: '2FA is not enabled on this account.' });
     }
 
-    // ── Brute-force lockout check ──
+    // ── Brute-force lockout check (per-IP, escalating 5 -> 15 -> 30 min) ──
     const userId = req.user._id.toString();
-    const lockStatusD = checkTotpLockout(userId);
+    const lockStatusD = totpLockout.checkLockout(req, userId);
     if (lockStatusD.locked) {
       return res.status(429).json({
-        error: `Too many failed attempts. Account locked for ${lockStatusD.remaining} seconds.`
+        error: `Too many failed attempts. Locked for ${lockStatusD.remainingMin} minute${lockStatusD.remainingMin > 1 ? 's' : ''} (${lockStatusD.remainingSec}s remaining).`
       });
     }
 
@@ -295,11 +269,15 @@ const disable2FA = async (req, res) => {
     });
 
     if (!isValid) {
-      recordTotpFailure(userId);
-      return res.status(400).json({ error: 'Invalid TOTP code. Cannot disable 2FA.' });
+      const fail = totpLockout.recordFailure(req, userId);
+      return res.status(400).json({
+        error: fail.locked
+          ? `Invalid TOTP code. Locked for ${fail.lockoutMinutes} minutes.`
+          : `Invalid TOTP code. Cannot disable 2FA. ${fail.remainingAttempts} attempt(s) remaining.`
+      });
     }
 
-    recordTotpSuccess(userId);
+    totpLockout.recordSuccess(req, userId);
 
     await User.findByIdAndUpdate(req.user._id, {
       is2FAEnabled: false,

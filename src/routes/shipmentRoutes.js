@@ -68,12 +68,22 @@ const {
 } = loadMod('controllers', 'shipmentController');
 const { getSupportedCouriersList, getPincodeInfo } = loadMod('services', 'carrierRateService');
 const { protect, optionalAuth } = loadMod('middleware', 'auth');
+const { getClientIp, createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
 
 const rateLimit = require('express-rate-limit');
+// Per-IP token bucket: 5 burst, refills 1 token every 2 seconds
+const publicQrTokenBucket = createTokenBucketMiddleware({
+  name: 'public-qr',
+  capacity: 5,
+  refillIntervalMs: 2000,
+  message: 'Too many OTP requests.'
+});
+
 // M-05: Rate limiter for public QR OTP routes (3 attempts per minute per IP)
 const publicOtpLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 3,
+  keyGenerator: (req) => getClientIp(req),
   message: { error: 'Too many OTP requests. Please wait 1 minute before requesting another code.' },
   standardHeaders: true,
   legacyHeaders: false
@@ -156,15 +166,15 @@ router.route('/public/qr-info')
   .get(publicQrGetInfo);
 
 // STEP 1: Verify phone → send SMS OTP
-router.route('/public/send-otp/:token').post(publicOtpLimiter, publicQrSendOtp);
-router.route('/public/send-otp').post(publicOtpLimiter, publicQrSendOtp);
+router.route('/public/send-otp/:token').post(publicQrTokenBucket, publicOtpLimiter, publicQrSendOtp);
+router.route('/public/send-otp').post(publicQrTokenBucket, publicOtpLimiter, publicQrSendOtp);
 
 // STEP 2: Verify OTP + action (confirm | return)
-// Security: same strict limiter as send-otp to prevent OTP brute-force on delivery confirmation
+// Security: same strict limiter + token bucket as send-otp to prevent OTP brute-force on delivery confirmation
 router.route('/public/qr-confirm/:token')
-  .post(publicOtpLimiter, publicQrConfirm);
+  .post(publicQrTokenBucket, publicOtpLimiter, publicQrConfirm);
 router.route('/public/qr-confirm')
-  .post(publicOtpLimiter, publicQrConfirm);
+  .post(publicQrTokenBucket, publicOtpLimiter, publicQrConfirm);
 
 router.route('/:id')
   .get(protect, getShipmentById);

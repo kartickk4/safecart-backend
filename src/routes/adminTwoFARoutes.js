@@ -37,8 +37,17 @@ function loadMod(type, name) {
 }
 
 const { protect, admin } = loadMod('middleware', 'auth');
+const { createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
 const { setup2FA, enable2FA, verify2FA, disable2FA, status2FA } =
   loadMod('controllers', 'twoFAController');
+
+// Server-side, per-IP token bucket: 5 burst tokens, refills 1 token every 2 seconds
+const twoFATokenBucket = createTokenBucketMiddleware({
+  name: 'admin-2fa',
+  capacity: 5,
+  refillIntervalMs: 2000,
+  message: 'Too many 2FA requests.'
+});
 
 const router = express.Router();
 
@@ -47,9 +56,9 @@ router.use(protect);
 router.use(admin);
 
 router.get ('/status',  status2FA);
-router.post('/setup',   setup2FA);
-router.post('/enable',  enable2FA);
-router.post('/verify',  verify2FA);
-router.post('/disable', disable2FA);
+router.post('/setup',   twoFATokenBucket, setup2FA);
+router.post('/enable',  twoFATokenBucket, enable2FA);
+router.post('/verify',  twoFATokenBucket, verify2FA);
+router.post('/disable', twoFATokenBucket, disable2FA);
 
 module.exports = router;

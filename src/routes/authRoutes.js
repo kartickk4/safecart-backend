@@ -38,6 +38,7 @@ function loadMod(type, name) {
 const authController = loadModule('authController');
 const { protect } = loadMod('middleware', 'auth');
 const { validate } = loadMod('middleware', 'validate');
+const { createTokenBucketMiddleware, createEscalatingLockout } = loadMod('middleware', 'ipRateLimiter');
 const {
   signupSchema,
   loginSchema,
@@ -49,16 +50,33 @@ const {
   resetPasswordSchema
 } = loadMod('validators', 'authValidator');
 
+// Server-side, per-IP token bucket: 5 burst tokens, refills 1 token every 2 seconds
+const authTokenBucket = createTokenBucketMiddleware({
+  name: 'auth',
+  capacity: 5,
+  refillIntervalMs: 2000,
+  message: 'Too many authentication requests.'
+});
+
+// Shared escalating lockout tracker (5 -> 15 -> 30 min after 5 failed attempts per IP)
+const authIpLockout = createEscalatingLockout({
+  name: 'auth',
+  maxAttempts: 5,
+  stagesMinutes: [5, 15, 30]
+});
+// Attach to controller so login / OTP handlers can record failures & successes
+authController.setIpLockout?.(authIpLockout);
+
 const router = express.Router();
-router.post('/signup', validate(signupSchema), authController.signup);
-router.post('/login', validate(loginSchema), authController.login);
-router.post('/send-otp', validate(sendOtpSchema), authController.sendOtp);
-router.post('/verify-otp', validate(verifyOtpSchema), authController.verifyOtp);
-router.post('/send-email-otp', validate(sendEmailOtpSchema), authController.sendEmailOtp);
-router.post('/verify-email-otp', validate(verifyEmailOtpSchema), authController.verifyEmailOtp);
-router.post('/forgot-password', validate(forgotPasswordSchema), authController.forgotPassword);
-router.post('/reset-password', validate(resetPasswordSchema), authController.resetPassword);
-router.post('/google', authController.googleAuth);
+router.post('/signup', authTokenBucket, validate(signupSchema), authController.signup);
+router.post('/login', authTokenBucket, authIpLockout.middleware, validate(loginSchema), authController.login);
+router.post('/send-otp', authTokenBucket, authIpLockout.middleware, validate(sendOtpSchema), authController.sendOtp);
+router.post('/verify-otp', authTokenBucket, authIpLockout.middleware, validate(verifyOtpSchema), authController.verifyOtp);
+router.post('/send-email-otp', authTokenBucket, authIpLockout.middleware, validate(sendEmailOtpSchema), authController.sendEmailOtp);
+router.post('/verify-email-otp', authTokenBucket, authIpLockout.middleware, validate(verifyEmailOtpSchema), authController.verifyEmailOtp);
+router.post('/forgot-password', authTokenBucket, authIpLockout.middleware, validate(forgotPasswordSchema), authController.forgotPassword);
+router.post('/reset-password', authTokenBucket, authIpLockout.middleware, validate(resetPasswordSchema), authController.resetPassword);
+router.post('/google', authTokenBucket, authController.googleAuth);
 router.post('/switch-role', protect, authController.switchRole);
 router.post('/logout', authController.logout);
 

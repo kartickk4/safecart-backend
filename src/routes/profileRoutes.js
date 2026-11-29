@@ -32,11 +32,18 @@ const {
   deleteAccount
 } = loadMod('controllers', 'profileController');
 const { protect } = loadMod('middleware', 'auth');
+const { createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
 
 const router = express.Router();
 
-// ── Security: strict rate limit on phone OTP endpoints ──────────────────────
-// 5 attempts per 15 minutes per IP; prevents OTP brute-force on phone verification.
+// ── Security: per-IP token bucket (refills 1 token / 2s) + strict 15-min limiter ──
+const phoneOtpTokenBucket = createTokenBucketMiddleware({
+  name: 'profile-otp',
+  capacity: 5,
+  refillIntervalMs: 2000,
+  message: 'Too many OTP requests.'
+});
+
 const otpStrictLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -67,9 +74,9 @@ router.route('/apply-referral')
   .post(protect, applyReferralCode);
 
 router.route('/send-phone-otp')
-  .post(protect, otpStrictLimiter, sendPhoneVerificationOtp);
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, sendPhoneVerificationOtp);
 
 router.route('/verify-phone-otp')
-  .post(protect, otpStrictLimiter, verifyPhoneOtp);
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyPhoneOtp);
 
 module.exports = router;

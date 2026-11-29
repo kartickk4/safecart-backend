@@ -206,24 +206,10 @@ const isLoadTestRequest = () => {
   return process.env.NODE_ENV === 'test';
 };
 
-const getClientIp = (req) => {
-  return (
-    req.headers['cf-connecting-ip'] ||
-    (typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : null) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    '127.0.0.1'
-  );
-};
+const { getClientIp } = loadMod('middleware', 'ipRateLimiter');
 
 const rateLimitKeyGenerator = (req) => {
-  // Hash full Bearer token so each user gets an isolated rate-limit bucket (not shared JWT header prefix)
-  const authHeader = req.headers?.authorization;
-  if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    const crypto = require('crypto');
-    const tokenHash = crypto.createHash('sha256').update(authHeader.slice(7)).digest('hex').slice(0, 24);
-    return 'user_' + tokenHash;
-  }
+  // Strictly server-side, per-IP rate limiting (counted separately for every IP)
   return getClientIp(req);
 };
 

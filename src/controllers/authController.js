@@ -1,3 +1,6 @@
+let _ipLockout = null;
+const setIpLockout = (lockout) => { _ipLockout = lockout; };
+
 const setAuthCookie = (res, token) => {
   if (!res || !token) return;
   try {
@@ -319,6 +322,7 @@ const login = async (req, res) => {
 
     if (user && isMatch) {
       // Reset failed attempts upon successful authentication
+      _ipLockout?.recordSuccess(req);
       if (user.failedLoginAttempts > 0 || user.lockUntil) {
         user.failedLoginAttempts = 0;
         user.lockUntil = null;
@@ -344,16 +348,25 @@ const login = async (req, res) => {
         user: formatUserResponse(user)
       });
     } else {
-      // Increment failed attempts and trigger 15-min lockout at 5 attempts
+      // Record per-IP failure (escalating 5 -> 15 -> 30 min lockout after 5 attempts)
+      const ipFail = _ipLockout?.recordFailure(req);
+
+      // Increment failed account attempts and trigger escalating lockout (5 -> 15 -> 30 min)
       user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
       if (user.failedLoginAttempts >= 5) {
-        user.lockUntil = new Date(Date.now() + 15 * 60 * 1000);
+        user.lockUntil = new Date(Date.now() + (ipFail?.lockoutMinutes || 5) * 60 * 1000);
         await user.save();
+        const mins = ipFail?.lockoutMinutes || 5;
         return res.status(423).json({
-          error: 'Account has been temporarily locked for 15 minutes due to 5 consecutive failed login attempts. Please reset your password if you forgot it.'
+          error: `Locked for ${mins} minutes due to 5 consecutive failed login attempts. Please reset your password if you forgot it.`
         });
       }
       await user.save();
+      if (ipFail?.locked) {
+        return res.status(429).json({
+          error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.`
+        });
+      }
       res.status(401).json({ error: 'Invalid email or password' });
     }
   } catch (error) {
@@ -498,10 +511,15 @@ const verifyOtp = async (req, res) => {
     if (!isOtpMatch) {
       validOtp.attempts = (validOtp.attempts || 0) + 1;
       await validOtp.save();
+      const ipFail = _ipLockout?.recordFailure(req);
+      if (ipFail?.locked) {
+        return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
+      }
       return res.status(400).json({ error: 'Invalid verification code' });
     }
 
     // OTP is valid! Delete to prevent reuse
+    _ipLockout?.recordSuccess(req);
     await Otp.deleteOne({ _id: validOtp._id });
 
     // Check if verification-only (e.g. verifying phone during profile update or Google sign-in)
@@ -731,9 +749,14 @@ const verifyEmailOtp = async (req, res) => {
     if (!isEmailOtpMatch) {
       validOtp.attempts = (validOtp.attempts || 0) + 1;
       await validOtp.save();
+      const ipFail = _ipLockout?.recordFailure(req);
+      if (ipFail?.locked) {
+        return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
+      }
       return res.status(400).json({ error: 'Invalid or expired email verification code' });
     }
 
+    _ipLockout?.recordSuccess(req);
     await Otp.deleteOne({ _id: validOtp._id });
 
     // Mark email verified for user matching email and role
@@ -950,9 +973,14 @@ const resetPassword = async (req, res) => {
     if (!isResetMatch) {
       validOtp.attempts = (validOtp.attempts || 0) + 1;
       await validOtp.save();
+      const ipFail = _ipLockout?.recordFailure(req);
+      if (ipFail?.locked) {
+        return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
+      }
       return res.status(400).json({ error: 'Invalid or expired password reset OTP code' });
     }
 
+    _ipLockout?.recordSuccess(req);
     await Otp.deleteMany({ identifier: { $in: identifiersToCheck }, type: 'password_reset' });
 
     let user = null;
@@ -1287,6 +1315,7 @@ const switchRole = async (req, res) => {
 };
 
 module.exports = {
+  setIpLockout,
   signup,
   login,
   sendOtp,
