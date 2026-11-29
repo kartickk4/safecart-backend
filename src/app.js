@@ -376,11 +376,15 @@ const otpStrictLimiter = rateLimit({
   skip: shouldSkipRateLimit
 });
 
+// Custom obscured Admin routes (never expose predictable /admin or /api/v1/admin paths)
+const ADMIN_API_PATH = process.env.ADMIN_API_PATH || '/api/v1/sk-ops-console-9x';
+const ADMIN_2FA_API_PATH = process.env.ADMIN_2FA_API_PATH || '/api/v1/auth/sk-ops-console-9x/2fa';
+
 // App Router Declarations (Standard v1 prefix)
 app.use('/api/v1/auth/send-otp', otpStrictLimiter);
 app.use('/api/v1/auth/send-email-otp', otpStrictLimiter);
 app.use('/api/v1/auth/forgot-password', otpStrictLimiter);
-app.use('/api/v1/auth/admin/2fa', otpStrictLimiter, adminTwoFARoutes);
+app.use(ADMIN_2FA_API_PATH, otpStrictLimiter, adminTwoFARoutes);
 app.use('/api/v1/auth', authLimiter, authRoutes);
 app.use('/api/v1/profile', profileRoutes);
 app.use('/api/v1/shipments', shipmentRoutes);
@@ -390,7 +394,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/rewards', rewardRoutes);
 app.use('/api/v1/wallet', walletRoutes);
 app.use('/api/v1/agent', agentLimiter, agentRoutes);
-app.use('/api/v1/admin', adminRoutes);
+app.use(ADMIN_API_PATH, adminRoutes);
 app.use('/api/v1/whatsapp', whatsappRoutes);
 app.use('/api/v1/upload', uploadRoutes);
 
@@ -407,7 +411,6 @@ app.use('/notifications', notificationRoutes);
 app.use('/rewards', rewardRoutes);
 app.use('/wallet', walletRoutes);
 app.use('/agent', agentLimiter, agentRoutes);
-app.use('/admin', adminRoutes);
 app.use('/upload', uploadRoutes);
 
 app.use(errorHandler);
