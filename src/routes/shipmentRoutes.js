@@ -160,10 +160,11 @@ router.route('/public/send-otp/:token').post(publicOtpLimiter, publicQrSendOtp);
 router.route('/public/send-otp').post(publicOtpLimiter, publicQrSendOtp);
 
 // STEP 2: Verify OTP + action (confirm | return)
+// Security: same strict limiter as send-otp to prevent OTP brute-force on delivery confirmation
 router.route('/public/qr-confirm/:token')
-  .post(publicQrConfirm);
+  .post(publicOtpLimiter, publicQrConfirm);
 router.route('/public/qr-confirm')
-  .post(publicQrConfirm);
+  .post(publicOtpLimiter, publicQrConfirm);
 
 router.route('/:id')
   .get(protect, getShipmentById);

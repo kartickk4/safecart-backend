@@ -207,9 +207,12 @@ const verifyPaymentWithGateway = async ({ orderId, expectedAmount }) => {
 
   const isMockAllowed = !isProd && process.env.ALLOW_MOCK_PAYMENTS === 'true';
 
-  const isSimulatedTestTxn = String(orderId || '').startsWith('WRECH_') || 
-                             String(orderId || '').startsWith('sim_') || 
-                             String(orderId || '').startsWith('PAY_');
+  // ── Security fix: use a dedicated sim_ / test_ prefix for mock order IDs ──
+  // Previously matched 'WRECH_' which is the production orderId prefix — meaning
+  // any real orderId would have bypassed gateway verification in dev/staging.
+  // Now only IDs starting with 'sim_' or 'test_' are mock-eligible.
+  const isSimulatedTestTxn = String(orderId || '').startsWith('sim_') ||
+                             String(orderId || '').startsWith('test_');
 
   // Strictly restrict mock bypass to non-production environments with explicit ALLOW_MOCK_PAYMENTS=true
   if (isMockAllowed && isSimulatedTestTxn) {

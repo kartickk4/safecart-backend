@@ -32,6 +32,14 @@ const CarrierJourney = loadMod('models', 'CarrierJourney');
 const { createNotification } = loadMod('services', 'notification');
 const { cacheManager } = loadMod('services', 'cacheManager');
 
+/** Escape regex metacharacters and cap length to prevent ReDoS on search queries. */
+function buildSafeSearchRegex(rawSearch) {
+  const q = String(rawSearch || '').trim().slice(0, 100);
+  if (!q) return null;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(escaped, 'i');
+}
+
 // Helper to record an audit log entry
 const logAudit = async (req, action, targetType, targetId, details) => {
   try {
@@ -222,14 +230,15 @@ const getAllUsers = async (req, res) => {
     const filter = {};
 
     if (search && search.trim()) {
-      const q = search.trim();
-      const regex = new RegExp(q, 'i');
-      filter.$or = [
-        { fullName: regex },
-        { email: regex },
-        { phone: regex },
-        { referralCode: regex }
-      ];
+      const regex = buildSafeSearchRegex(search);
+      if (regex) {
+        filter.$or = [
+          { fullName: regex },
+          { email: regex },
+          { phone: regex },
+          { referralCode: regex }
+        ];
+      }
     }
 
     if (role && role !== 'all') {
@@ -506,16 +515,17 @@ const getAllShipments = async (req, res) => {
     const filter = {};
 
     if (search && search.trim()) {
-      const q = search.trim();
-      const regex = new RegExp(q, 'i');
-      filter.$or = [
-        { shipmentId: regex },
-        { trackingNumber: regex },
-        { receiverName: regex },
-        { receiverPhone: regex },
-        { receiverCity: regex },
-        { itemDescription: regex }
-      ];
+      const regex = buildSafeSearchRegex(search);
+      if (regex) {
+        filter.$or = [
+          { shipmentId: regex },
+          { trackingNumber: regex },
+          { receiverName: regex },
+          { receiverPhone: regex },
+          { receiverCity: regex },
+          { itemDescription: regex }
+        ];
+      }
     }
 
     if (status && status !== 'all') {
@@ -1317,12 +1327,13 @@ const getAuditLogs = async (req, res) => {
     }
 
     if (search && search.trim()) {
-      const q = search.trim();
-      const regex = new RegExp(q, 'i');
-      filter.$or = [
-        { adminEmail: regex },
-        { targetId: regex }
-      ];
+      const regex = buildSafeSearchRegex(search);
+      if (regex) {
+        filter.$or = [
+          { adminEmail: regex },
+          { targetId: regex }
+        ];
+      }
     }
 
     const [totalLogs, logs] = await Promise.all([
@@ -1727,19 +1738,21 @@ const getAllReturns = async (req, res) => {
       filter.returnStatus = status;
     }
 
-    if (search) {
-      const regex = new RegExp(search.trim(), 'i');
-      filter.$and = [
-        {
-          $or: [
-            { shipmentId: regex },
-            { receiverName: regex },
-            { receiverPhone: regex },
-            { returnAwbCode: regex },
-            { replacementAwbCode: regex }
-          ]
-        }
-      ];
+    if (search && String(search).trim()) {
+      const regex = buildSafeSearchRegex(search);
+      if (regex) {
+        filter.$and = [
+          {
+            $or: [
+              { shipmentId: regex },
+              { receiverName: regex },
+              { receiverPhone: regex },
+              { returnAwbCode: regex },
+              { replacementAwbCode: regex }
+            ]
+          }
+        ];
+      }
     }
 
     const skip = (Number(page) - 1) * Number(limit);

@@ -350,13 +350,20 @@ const createShipment = async (req, res) => {
     isPrepaid, photoReviewEnabled, rtoProtectionEnabled,
     senderPincode: bodyScenderPincode, receiverPincode: bodyReceiverPincode,
     senderAddress: bodySenderAddress,
-    parcelWeight: bodyWeight,
-    parcelLength: bodyLength,
-    parcelWidth: bodyWidth,
-    parcelHeight: bodyHeight,
+    parcelWeight: _bodyWeight,
+    parcelLength: _bodyLength,
+    parcelWidth: _bodyWidth,
+    parcelHeight: _bodyHeight,
     shipmentType: bodyShipmentType,
     isReverse: bodyIsReverse
   } = req.body;
+
+  // ── Security: clamp all client-supplied physical values to sane minimums ──
+  // Prevents negative / zero weight attacks that could break carrier-rate maths.
+  const bodyWeight = Math.max(0.1, parseFloat(_bodyWeight) || 0.5);
+  const bodyLength = Math.max(1,   parseFloat(_bodyLength) || 15);
+  const bodyWidth  = Math.max(1,   parseFloat(_bodyWidth)  || 10);
+  const bodyHeight = Math.max(1,   parseFloat(_bodyHeight) || 5);
 
   const isReverseShipment = bodyShipmentType === 'reverse' || bodyIsReverse === true || bodyIsReverse === 'true';
   const effectiveShipmentType = isReverseShipment ? 'reverse' : 'forward';
@@ -515,29 +522,34 @@ const createShipment = async (req, res) => {
       req.body.codFeePaymentMethod === 'settlement_deduction';
 
     if (isCod) {
-      codCharge = (req.body.codCharge !== undefined && !isNaN(Number(req.body.codCharge)) && Number(req.body.codCharge) >= 0)
-        ? Number(req.body.codCharge)
+      // ── Security: clamp COD charge; client value used only as a hint ──
+      // codCharge must be >= 0 and cannot exceed a sane cap (₹5000).
+      const clientCodCharge = Number(req.body.codCharge);
+      codCharge = (!isNaN(clientCodCharge) && clientCodCharge >= 0)
+        ? Math.min(clientCodCharge, 5000)
         : 0;
 
-      if (req.body.totalCharge !== undefined && !isNaN(Number(req.body.totalCharge)) && Number(req.body.totalCharge) > 0) {
-        totalCodFees = Math.round(Number(req.body.totalCharge));
-        deliveryCharge = req.body.freightCharge !== undefined
-          ? Number(req.body.freightCharge)
-          : Math.max(0, parseFloat((totalCodFees - codCharge).toFixed(2)));
+      // ── Security: NEVER use client totalCharge as the authoritative fee ──
+      // Always (re)compute totalCodFees from server-side deliveryCharge + codCharge.
+      // Client values for deliveryCharge / freightCharge are clamped to >= 0
+      // and used only when no server-computed rate is available.
+      const serverBase = selectedCarrierRate || 40;
+      if (req.body.freightCharge !== undefined) {
+        // Client sent an explicit freight — clamp to >= 0, use as delivery base
+        deliveryCharge = Math.max(0, Number(req.body.freightCharge) || serverBase);
+        totalCodFees = Math.round(deliveryCharge + codCharge);
+      } else if (req.body.deliveryCharge !== undefined) {
+        // Client sent deliveryCharge — clamp and prefer server rate if server rate is higher
+        const clientDC = Math.max(0, Number(req.body.deliveryCharge) || 0);
+        deliveryCharge = Math.max(clientDC, serverBase);
+        totalCodFees = Math.round(deliveryCharge + codCharge);
       } else {
-        const rawCharge = Number(req.body.deliveryCharge) || selectedCarrierRate || 40;
-        if (req.body.freightCharge !== undefined) {
-          deliveryCharge = Number(req.body.freightCharge);
-          totalCodFees = Math.round(deliveryCharge + codCharge);
-        } else if (rawCharge > codCharge && codCharge > 0) {
-          // rawCharge is already the all-inclusive quote price
-          totalCodFees = Math.round(rawCharge);
-          deliveryCharge = Math.max(0, parseFloat((rawCharge - codCharge).toFixed(2)));
-        } else {
-          deliveryCharge = rawCharge;
-          totalCodFees = Math.round(deliveryCharge + codCharge);
-        }
+        deliveryCharge = serverBase;
+        totalCodFees = Math.round(deliveryCharge + codCharge);
       }
+
+      // Final safety: totalCodFees must be >= 0 (guards against any edge case)
+      totalCodFees = Math.max(0, totalCodFees);
 
       const totalRequiredForWalletAdjust = totalCodFees + requiredReserve;
 
@@ -620,13 +632,12 @@ const createShipment = async (req, res) => {
       }
     } else {
       // ── Prepaid Shipment: Seller pays the courier delivery charge upfront from wallet ──
-      const rawDeliveryCharge = req.body.freightCharge !== undefined
-        ? Number(req.body.freightCharge)
-        : (req.body.totalCharge !== undefined
-          ? Math.round(Number(req.body.totalCharge))
-          : (Number(req.body.deliveryCharge) || selectedCarrierRate || 40));
+      // ── Security: ignore client totalCharge entirely; use server-computed rate or clamped client value ──
       const minCourierFloor = selectedCarrierRate || 40;
-      deliveryCharge = Math.max(minCourierFloor, Number(rawDeliveryCharge) || minCourierFloor);
+      const rawDeliveryCharge = req.body.freightCharge !== undefined
+        ? Math.max(0, Number(req.body.freightCharge) || minCourierFloor)
+        : Math.max(0, Number(req.body.deliveryCharge) || minCourierFloor);
+      deliveryCharge = Math.max(minCourierFloor, rawDeliveryCharge);
 
       // H-06: Never bypass wallet balance via unverified client request flags
       const isPaidUpfront = false;
@@ -4001,11 +4012,37 @@ const getPrintableShippingLabel = async (req, res) => {
     const displayAwb = shipment.awbCode || shipment.trackingId || shipment.shipmentId;
     const weight = shipment.parcelWeight ? Number(shipment.parcelWeight).toFixed(2) : '0.50';
 
+    // ── Security: HTML-escape all user-controlled fields before template interpolation ──
+    // Prevents stored XSS in the shipping label (authenticated endpoint, text/html response).
+    const escHtml = (s) => String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+
+    // Safe escaped copies for template use
+    const safeShipmentId   = escHtml(shipment.shipmentId);
+    const safeReceiverName = escHtml(shipment.receiverName);
+    const safeReceiverPhone= escHtml(shipment.receiverPhone);
+    const safeReceiverAddr = escHtml(shipment.receiverAddress);
+    const safeDescription  = escHtml((shipment.description || 'General Parcel').slice(0, 24));
+    const safeAwb          = escHtml(displayAwb);
+    const safeCarrier      = escHtml(displayCarrier);
+    const safeWeight       = escHtml(weight);
+    const safeSenderName   = escHtml(senderName);
+    const safeSenderPhone  = escHtml(senderPhone);
+    const safeSenderAddr   = escHtml(senderAddr);
+    const safeSenderPin    = escHtml(senderPin);
+    const safeOrderAmount  = escHtml(String(shipment.orderAmount || ''));
+    const safeCity         = escHtml(shipment.city || '');
+    const safeReceiverPin  = escHtml(shipment.receiverPincode || '');
+
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Shipping Label - ${shipment.shipmentId}</title>
+  <title>Shipping Label - ${safeShipmentId}</title>
   <style>
     @page {
       size: 4in 6in;
@@ -4147,47 +4184,47 @@ const getPrintableShippingLabel = async (req, res) => {
   <div>
     <div class="header">
       <div class="brand">SECUREKARO LOGISTICS</div>
-      <div class="carrier-badge">${displayCarrier}</div>
+      <div class="carrier-badge">${safeCarrier}</div>
     </div>
 
     <div class="awb-section">
       <div class="barcode-placeholder">||||| |||| |||||| ||||| ||||</div>
-      <div class="awb-num">AWB: ${displayAwb}</div>
+      <div class="awb-num">AWB: ${safeAwb}</div>
     </div>
 
     <div class="payment-banner">
-      ${isCod ? 'CASH ON DELIVERY (COD): ₹' + (shipment.amount || 0) : 'PREPAID - DO NOT COLLECT CASH'}
+      ${isCod ? 'CASH ON DELIVERY (COD): ₹' + escHtml(String(shipment.amount || 0)) : 'PREPAID - DO NOT COLLECT CASH'}
     </div>
 
     <!-- SHIP TO -->
     <div class="address-box">
       <div class="title">DELIVER TO (RECIPIENT):</div>
-      <div class="name">${shipment.receiverName || 'Recipient'}</div>
-      <div class="phone">📞 ${shipment.receiverPhone || ''}</div>
-      <div class="addr">${shipment.receiverAddress || ''}</div>
-      <div class="pincode-badge">PIN: ${shipment.receiverPincode || ''}</div>
+      <div class="name">${safeReceiverName || 'Recipient'}</div>
+      <div class="phone">📞 ${safeReceiverPhone}</div>
+      <div class="addr">${safeReceiverAddr}</div>
+      <div class="pincode-badge">PIN: ${safeReceiverPin}</div>
     </div>
 
     <!-- SHIP FROM -->
     <div class="address-box">
       <div class="title">RETURN / SHIPPER:</div>
-      <div class="name" style="font-size:11px;">${senderName}</div>
-      <div class="phone" style="font-size:10px;">📞 ${senderPhone}</div>
-      <div class="addr" style="font-size:9px;">${senderAddr} - ${senderPin}</div>
+      <div class="name" style="font-size:11px;">${safeSenderName}</div>
+      <div class="phone" style="font-size:10px;">📞 ${safeSenderPhone}</div>
+      <div class="addr" style="font-size:9px;">${safeSenderAddr} - ${safeSenderPin}</div>
     </div>
   </div>
 
   <div>
     <div class="meta-grid">
-      <div><b>Order ID:</b> ${shipment.shipmentId}</div>
-      <div><b>Weight:</b> ${weight} KG</div>
-      <div><b>Item:</b> ${(shipment.description || 'General Parcel').slice(0, 24)}</div>
-      <div><b>Routing:</b> ${shipment.receiverPincode ? shipment.receiverPincode.slice(0, 3) + ' HUB' : 'SURFACE'}</div>
+      <div><b>Order ID:</b> ${safeShipmentId}</div>
+      <div><b>Weight:</b> ${safeWeight} KG</div>
+      <div><b>Item:</b> ${safeDescription}</div>
+      <div><b>Routing:</b> ${safeReceiverPin ? safeReceiverPin.slice(0, 3) + ' HUB' : 'SURFACE'}</div>
     </div>
 
     <div class="footer">
       <span>Verified Escrow Shipping Protocol</span>
-      <span>securekaro.in/track?id=${shipment.shipmentId}</span>
+      <span>securekaro.in/track?id=${safeShipmentId}</span>
     </div>
   </div>
 

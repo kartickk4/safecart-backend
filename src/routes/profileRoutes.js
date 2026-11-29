@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const rateLimit = require('express-rate-limit');
 
 function loadMod(type, name) {
   const candidates = [
@@ -34,6 +35,21 @@ const { protect } = loadMod('middleware', 'auth');
 
 const router = express.Router();
 
+// ── Security: strict rate limit on phone OTP endpoints ──────────────────────
+// 5 attempts per 15 minutes per IP; prevents OTP brute-force on phone verification.
+const otpStrictLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many OTP requests. Please try again in 15 minutes.' },
+  keyGenerator: (req) => {
+    // Use forwarded IP if behind a proxy, else direct IP
+    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
+    return ip.replace(/^::ffff:/, ''); // normalise IPv4-mapped IPv6
+  }
+});
+
 router.route('/')
   .get(protect, getProfile)
   .put(protect, updateProfile);
@@ -51,9 +67,9 @@ router.route('/apply-referral')
   .post(protect, applyReferralCode);
 
 router.route('/send-phone-otp')
-  .post(protect, sendPhoneVerificationOtp);
+  .post(protect, otpStrictLimiter, sendPhoneVerificationOtp);
 
 router.route('/verify-phone-otp')
-  .post(protect, verifyPhoneOtp);
+  .post(protect, otpStrictLimiter, verifyPhoneOtp);
 
 module.exports = router;
