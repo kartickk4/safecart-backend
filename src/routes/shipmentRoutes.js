@@ -84,6 +84,7 @@ const publicOtpLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 3,
   keyGenerator: (req) => getClientIp(req),
+  validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many OTP requests. Please wait 1 minute before requesting another code.' },
   standardHeaders: true,
   legacyHeaders: false

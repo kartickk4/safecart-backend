@@ -206,7 +206,7 @@ const isLoadTestRequest = () => {
   return process.env.NODE_ENV === 'test';
 };
 
-const { getClientIp } = loadMod('middleware', 'ipRateLimiter');
+const { getClientIp } = loadModule('middleware/ipRateLimiter.js', 'ipRateLimiter.js');
 
 const rateLimitKeyGenerator = (req) => {
   // Strictly server-side, per-IP rate limiting (counted separately for every IP)
@@ -251,6 +251,7 @@ const globalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: rateLimitKeyGenerator,
+  validate: { keyGeneratorIpFallback: false },
   store: createRedisLimiterStore('global'),
   skip: shouldSkipRateLimit
 });

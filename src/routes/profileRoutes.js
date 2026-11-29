@@ -49,6 +49,7 @@ const otpStrictLimiter = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many OTP requests. Please try again in 15 minutes.' },
   keyGenerator: (req) => {
     // Use forwarded IP if behind a proxy, else direct IP
