@@ -58,10 +58,11 @@ const WalletTransaction = loadMod('models', 'WalletTransaction');
  */
 const getProfile = async (req, res) => {
   try {
-    // If not pro on this role, check if user is pro on their other role account
-    if (req.user && !req.user.isPro && req.user.email) {
+    // If not pro on this role, check if user is pro on their verified other role account
+    if (req.user && !req.user.isPro && req.user.isEmailVerified === true && req.user.email) {
       const proSibling = await User.findOne({
         email: req.user.email.toLowerCase().trim(),
+        isEmailVerified: true,
         isPro: true
       });
       if (proSibling) {
@@ -72,10 +73,11 @@ const getProfile = async (req, res) => {
       }
     }
 
-    // Check if bank details are missing on this account but exist on a sibling account
-    if (req.user && (!req.user.bankDetails || !req.user.bankDetails.accountNumber) && req.user.email) {
+    // Check if bank details are missing on this account but exist on a verified sibling account
+    if (req.user && (!req.user.bankDetails || !req.user.bankDetails.accountNumber) && req.user.isEmailVerified === true && req.user.email) {
       const bankSibling = await User.findOne({
         email: req.user.email.toLowerCase().trim(),
+        isEmailVerified: true,
         'bankDetails.accountNumber': { $exists: true, $ne: '' }
       });
       if (bankSibling && bankSibling.bankDetails && bankSibling.bankDetails.accountNumber) {
@@ -167,6 +169,9 @@ const updateProfile = async (req, res) => {
     if (phone) {
       const normalizedPhone = phone.trim();
       const last10 = normalizedPhone.replace(/\D/g, '').slice(-10);
+      if (last10.length !== 10) {
+        return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+      }
       const phoneVariants = [
         normalizedPhone,
         last10,
@@ -203,11 +208,14 @@ const updateProfile = async (req, res) => {
 
     if (email) {
       const normalizedEmail = email.toLowerCase().trim();
-      const existingEmail = await User.findOne({ email: normalizedEmail, role: user.role, _id: { $ne: user._id } });
-      if (existingEmail) {
-        return res.status(400).json({ error: 'This email is already registered with another account.' });
+      if (normalizedEmail !== (user.email || '').toLowerCase().trim()) {
+        const existingEmail = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } });
+        if (existingEmail) {
+          return res.status(400).json({ error: 'This email is already registered with another account.' });
+        }
+        user.email = normalizedEmail;
+        user.isEmailVerified = false;
       }
-      user.email = normalizedEmail;
     }
 
     // Update address & pickup location details if provided
@@ -259,11 +267,15 @@ const updateProfile = async (req, res) => {
         user.payoutDetailsUpdatedAt = new Date();
       }
 
-      // Sync updated bank details across all accounts sharing this user's email or phone
+      // Sync updated bank details across verified sibling accounts only
       try {
         const syncConditions = [];
-        if (user.email) syncConditions.push({ email: user.email.toLowerCase().trim() });
-        if (user.phone) syncConditions.push({ phone: user.phone.trim() });
+        if (user.isEmailVerified && user.email) {
+          syncConditions.push({ email: user.email.toLowerCase().trim(), isEmailVerified: true });
+        }
+        if (user.isPhoneVerified && user.phone) {
+          syncConditions.push({ phone: user.phone.trim(), isPhoneVerified: true });
+        }
         if (syncConditions.length > 0) {
           const syncSet = { bankDetails: user.bankDetails };
           if (user.payoutDetailsUpdatedAt) {

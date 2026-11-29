@@ -93,22 +93,75 @@ const handleFileServe = async (req, res) => {
       .replace(/\.\./g, '')
       .replace(/^\/+/, '');
 
-    // M-03: Sensitive file authorization check (shipping labels, legal documents)
-    const isSensitive = safeKey.startsWith('labels/') || safeKey.startsWith('documents/') || safeKey.startsWith('invoices/');
-    if (isSensitive) {
-      const jwt = require('jsonwebtoken');
-      let authorized = false;
-      const authHeader = req.headers.authorization;
-      const queryToken = req.query.token;
-      const token = (authHeader && authHeader.startsWith('Bearer ')) ? authHeader.split(' ')[1] : queryToken;
-      if (token) {
-        try {
-          const decoded = jwt.verify(token, process.env.JWT_SECRET);
-          if (decoded && decoded.id) authorized = true;
-        } catch (_) {}
+    // Strict authentication + per-user ownership check for all user/shipment files
+    const jwt = require('jsonwebtoken');
+    const User = require('../models/User');
+    const Shipment = require('../models/Shipment');
+    const Claim = require('../models/Claim');
+
+    const authHeader = req.headers.authorization;
+    const queryToken = req.query.token;
+    const token = (authHeader && authHeader.startsWith('Bearer ')) ? authHeader.split(' ')[1] : queryToken;
+
+    let caller = null;
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded && decoded.id) {
+          const u = await User.findById(decoded.id).select('_id role isAdmin isSuspended tokenVersion phone isPhoneVerified');
+          if (u && !u.isSuspended && (decoded.v === undefined || decoded.v === (u.tokenVersion || 0))) {
+            caller = u;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!caller) {
+      return res.status(401).json({ error: 'Authentication required to access uploaded files.' });
+    }
+
+    const isAdmin = caller.role === 'Admin' || caller.role === 'super_admin' || caller.isAdmin === true;
+    if (!isAdmin) {
+      const escapedKey = safeKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const keyRegex = new RegExp(escapedKey);
+      const userIdStr = caller._id.toString();
+
+      // Allow if key is scoped to caller's own userId path, or referenced on a Shipment/Claim owned by caller
+      let ownsFile = safeKey.includes(userIdStr);
+      if (!ownsFile) {
+        const ownerConds = [{ senderId: caller._id }, { receiverId: caller._id }];
+        if (caller.isPhoneVerified && caller.phone) {
+          const ten = String(caller.phone).replace(/\D/g, '').slice(-10);
+          if (ten.length === 10) {
+            ownerConds.push({ receiverPhone: { $in: [ten, `+91${ten}`, `91${ten}`, caller.phone.trim()] } });
+          }
+        }
+        const matchedShipment = await Shipment.findOne({
+          $and: [
+            { $or: ownerConds },
+            {
+              $or: [
+                { shippingLabelUrl: keyRegex },
+                { parcelPhotoUrl: keyRegex },
+                { defectPhotoUrl: keyRegex },
+                { weightDisputePhotoUrl: keyRegex },
+                { 'returnEvidenceUrls': keyRegex }
+              ]
+            }
+          ]
+        }).select('_id').lean();
+        if (matchedShipment) {
+          ownsFile = true;
+        } else {
+          const matchedClaim = await Claim.findOne({
+            filedBy: caller._id,
+            evidenceUrls: keyRegex
+          }).select('_id').lean();
+          if (matchedClaim) ownsFile = true;
+        }
       }
-      if (!authorized) {
-        return res.status(403).json({ error: 'Access denied: Authentication required to access shipping labels and documents.' });
+      if (!ownsFile) {
+        return res.status(403).json({ error: 'Access denied: You are not authorized to access this file.' });
       }
     }
 

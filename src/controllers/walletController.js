@@ -100,9 +100,11 @@ const verifyPayment = async (req, res) => {
     const calculatedFee = isCardOrNetbanking ? parseFloat((numAmount * 0.019).toFixed(2)) : 0;
     const calculatedTotal = parseFloat((numAmount + calculatedFee).toFixed(2));
 
-    // 1. Idempotency Check: scope to current user & prevent duplicate crediting of same paymentId
+    // 1. Idempotency Check: scope to current user & prevent duplicate crediting of same paymentId or orderId
+    const txDedupeOr = [{ gatewayPaymentId: effectivePaymentId }];
+    if (orderId) txDedupeOr.push({ gatewayOrderId: String(orderId).trim() });
     const existingTx = await WalletTransaction.findOne({
-      gatewayPaymentId: effectivePaymentId,
+      $or: txDedupeOr,
       status: 'success'
     });
 
@@ -235,8 +237,19 @@ const getWalletBalance = async (req, res) => {
   try {
     const activeRole = (req.headers['x-active-role'] || req.user.role || '').toLowerCase();
     let targetId = req.user._id;
-    if (activeRole && req.user.role && req.user.role.toLowerCase() !== activeRole) {
-      const alt = await User.findOne({ email: req.user.email.toLowerCase().trim(), role: activeRole === 'supplier' ? 'Supplier' : 'Receiver' }).select('_id');
+    if (
+      activeRole &&
+      req.user.role &&
+      req.user.role.toLowerCase() !== activeRole &&
+      req.user.isEmailVerified === true &&
+      req.user.email
+    ) {
+      const targetRole = activeRole === 'supplier' ? 'Supplier' : 'Receiver';
+      const alt = await User.findOne({
+        email: req.user.email.toLowerCase().trim(),
+        role: targetRole,
+        isEmailVerified: true
+      }).select('_id');
       if (alt) targetId = alt._id;
     }
 

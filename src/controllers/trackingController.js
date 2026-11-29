@@ -125,7 +125,28 @@ const getTrackingByAwb = async (req, res) => {
  * @route   POST /api/v1/tracking/webhook/carrier-tracking
  * @access  Public
  */
+/**
+ * Verify carrier webhook secret so unauthenticated callers cannot spoof delivery or debit wallets.
+ */
+function isAuthorizedCarrierWebhook(req) {
+  const configuredSecret = process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN;
+  if (!configuredSecret) return false;
+  const supplied = String(
+    req.headers['x-webhook-secret'] ||
+    req.headers['x-api-key'] ||
+    req.headers['x-shiprocket-token'] ||
+    (req.headers.authorization && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '') ||
+    ''
+  ).trim();
+  if (!supplied || supplied.length !== configuredSecret.length) return false;
+  const crypto = require('crypto');
+  return crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(configuredSecret));
+}
+
 const handleWebhook = async (req, res) => {
+  if (!isAuthorizedCarrierWebhook(req)) {
+    return res.status(401).json({ error: 'Unauthorized carrier webhook request' });
+  }
   const { awb, status, current_status, location, activities } = req.body || {};
 
   // Supports standard fields, Delhivery (Waybill / Status / Scans), and Shiprocket (awb / current_status / scans)
@@ -314,6 +335,9 @@ const handleWebhook = async (req, res) => {
  * @access  Public (courier webhook)
  */
 const handleBillingWebhook = async (req, res) => {
+  if (!isAuthorizedCarrierWebhook(req)) {
+    return res.status(401).json({ error: 'Unauthorized billing webhook request' });
+  }
   try {
     const awbCode = (req.body?.awb || req.body?.awbCode || req.body?.waybill || req.body?.Waybill || req.body?.airway_bill || '').trim();
     if (!awbCode) {
@@ -442,11 +466,12 @@ const getPublicTracking = async (req, res) => {
   }
 
   try {
-    // 1. Find shipment
+    // 1. Find shipment (escape regex special chars to prevent wildcard/ReDoS matching)
+    const safeTrackingId = trackingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const shipment = await Shipment.findOne({
       $or: [
-        { shipmentId: new RegExp(`^${trackingId}$`, 'i') },
-        { awbCode: new RegExp(`^${trackingId}$`, 'i') }
+        { shipmentId: new RegExp(`^${safeTrackingId}$`, 'i') },
+        { awbCode: new RegExp(`^${safeTrackingId}$`, 'i') }
       ]
     }).populate('senderId', 'fullName businessName phone email address');
 
@@ -456,22 +481,13 @@ const getPublicTracking = async (req, res) => {
       });
     }
 
-    // 2. Verify Phone Number (Receiver phone or Sender phone)
-    const cleanPhone = phone.replace(/\D/g, '');
-    const receiverDigits = (shipment.receiverPhone || '').replace(/\D/g, '');
-    const senderDigits = (shipment.senderId?.phone || '').replace(/\D/g, '');
+    // 2. Verify Full 10-Digit Phone Number (Receiver phone or Sender phone)
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    const receiverDigits = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    const senderDigits = (shipment.senderId?.phone || '').replace(/\D/g, '').slice(-10);
 
-    const isReceiverMatch = cleanPhone.length >= 4 && (
-      receiverDigits.endsWith(cleanPhone) ||
-      cleanPhone.endsWith(receiverDigits.slice(-10)) ||
-      receiverDigits === cleanPhone
-    );
-
-    const isSenderMatch = cleanPhone.length >= 4 && (
-      senderDigits.endsWith(cleanPhone) ||
-      cleanPhone.endsWith(senderDigits.slice(-10)) ||
-      senderDigits === cleanPhone
-    );
+    const isReceiverMatch = cleanPhone.length === 10 && receiverDigits.length === 10 && receiverDigits === cleanPhone;
+    const isSenderMatch = cleanPhone.length === 10 && senderDigits.length === 10 && senderDigits === cleanPhone;
 
     if (!isReceiverMatch && !isSenderMatch) {
       return res.status(403).json({

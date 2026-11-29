@@ -41,17 +41,15 @@ const generateShipmentId = () => {
 const getLinkedUserIds = async (user) => {
   if (!user) return [];
   const filters = [{ _id: user._id }];
-  if (user.email && user.email.trim()) {
-    filters.push({ email: user.email.toLowerCase().trim() });
+  if (user.isEmailVerified === true && user.email && user.email.trim()) {
+    filters.push({ email: user.email.toLowerCase().trim(), isEmailVerified: true });
   }
-  if (user.phone && user.phone.trim()) {
+  if (user.isPhoneVerified === true && user.phone && user.phone.trim()) {
     const raw = user.phone.trim();
     const digits = raw.replace(/\D/g, '');
     if (digits.length >= 10) {
       const ten = digits.slice(-10);
-      filters.push({ phone: { $in: [ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`, raw] } });
-    } else {
-      filters.push({ phone: raw });
+      filters.push({ phone: { $in: [ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`, raw] }, isPhoneVerified: true });
     }
   }
   const linked = await User.find({ $or: filters }, '_id').lean();
@@ -84,12 +82,42 @@ const isAuthorizedReceiver = (user, shipment) => {
   if (!user || !shipment) return false;
   if (user.role === 'Admin') return true;
   if (shipment.receiverId && (String(shipment.receiverId) === String(user._id) || (shipment.receiverId._id && String(shipment.receiverId._id) === String(user._id)))) return true;
-  if (!shipment.receiverPhone) return false;
-  if (shipment.receiverPhone === user.phone) return true;
-  const userDigits = (user.phone || '').replace(/\D/g, '').slice(-10);
-  const recvDigits = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
-  return Boolean(userDigits && recvDigits && userDigits === recvDigits);
+  if (!user.isPhoneVerified || !user.phone || !shipment.receiverPhone) return false;
+  const userDigits = String(user.phone).replace(/\D/g, '').slice(-10);
+  const recvDigits = String(shipment.receiverPhone).replace(/\D/g, '').slice(-10);
+  return Boolean(userDigits.length === 10 && recvDigits.length === 10 && userDigits === recvDigits);
 };
+
+/**
+ * Strip seller-only financial, banking, and OTP secrets when a shipment is returned to a receiver.
+ */
+function redactShipmentForReceiver(doc) {
+  if (!doc) return doc;
+  const obj = doc.toObject ? doc.toObject() : { ...doc };
+  delete obj.returnBankDetails;
+  delete obj.netSellerPayout;
+  delete obj.serviceFeeDeducted;
+  delete obj.serviceFeeRate;
+  delete obj.deliveryCharge;
+  delete obj.courierDeliveryCharge;
+  delete obj.courierChargeDeducted;
+  delete obj.codUpfrontFee;
+  delete obj.pickupRate;
+  delete obj.pickupRateComparison;
+  delete obj.inboxQrToken;
+  delete obj.deliveryOtp;
+  delete obj.replacementQrToken;
+  delete obj.replacementDeliveryOtp;
+  delete obj.paymentLinkSmsText;
+  if (obj.senderId && typeof obj.senderId === 'object') {
+    obj.senderId = {
+      _id: obj.senderId._id,
+      fullName: obj.senderId.fullName,
+      businessName: obj.senderId.businessName
+    };
+  }
+  return obj;
+}
 
 /**
  * Helper: Find receiver user by exact or normalized phone number
@@ -118,8 +146,9 @@ const findReceiverUser = async (phone) => {
  */
 const getShipments = async (req, res) => {
   try {
-    const userPhone = req.user.phone;
+    const userPhone = req.user.isPhoneVerified ? req.user.phone : null;
     const userIds = await getLinkedUserIds(req.user);
+    const userIdSet = new Set(userIds.map(id => String(id)));
     const activeHeaderRole = req.headers['x-active-role'] || '';
     const rawRole = (req.query.role || activeHeaderRole || req.user.role || '').toLowerCase();
     const role = (rawRole === 'all') ? 'all' : ((rawRole === 'supplier' || rawRole === 'merchant') ? 'supplier' : 'receiver');
@@ -135,33 +164,31 @@ const getShipments = async (req, res) => {
       if (userPhone && userPhone.trim()) {
         const raw = userPhone.trim();
         const digits = raw.replace(/\D/g, '');
-        receiverPhones.push(raw);
         if (digits.length >= 10) {
           const ten = digits.slice(-10);
-          receiverPhones.push(ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`);
+          receiverPhones.push(raw, ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`);
         }
       }
-      if (receiverPhones.length === 0) {
-        return res.json([]);
+      const receiverMatchOr = [{ receiverId: { $in: userIds } }];
+      if (receiverPhones.length > 0) {
+        receiverMatchOr.push({ receiverPhone: { $in: receiverPhones } });
       }
       query = {
         $and: [
-          { receiverPhone: { $in: receiverPhones } },
+          { $or: receiverMatchOr },
           { senderId: { $nin: userIds } }
         ]
       };
     } else {
       // No role filter — return all (sender OR receiver)
-      const queryConditions = [{ senderId: { $in: userIds } }];
+      const queryConditions = [{ senderId: { $in: userIds } }, { receiverId: { $in: userIds } }];
       if (userPhone && userPhone.trim()) {
         const raw = userPhone.trim();
         const digits = raw.replace(/\D/g, '');
-        const receiverPhones = [raw];
         if (digits.length >= 10) {
           const ten = digits.slice(-10);
-          receiverPhones.push(ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`);
+          queryConditions.push({ receiverPhone: { $in: [raw, ten, `+91${ten}`, `91${ten}`, `+91 ${ten}`] } });
         }
-        queryConditions.push({ receiverPhone: { $in: receiverPhones } });
       }
       query = { $or: queryConditions };
     }
@@ -196,11 +223,17 @@ const getShipments = async (req, res) => {
     }
 
     const rawShipments = await shipmentQuery.lean();
-    const shipments = rawShipments.map(s => ({
-      ...s,
-      carrierName: resolveCarrierBrandName(s.carrierSlug, s.carrierName),
-      carrierPartner: resolveCarrierBrandName(s.carrierSlug, s.carrierPartner)
-    }));
+    const shipments = rawShipments.map(s => {
+      const enriched = {
+        ...s,
+        carrierName: resolveCarrierBrandName(s.carrierSlug, s.carrierName),
+        carrierPartner: resolveCarrierBrandName(s.carrierSlug, s.carrierPartner)
+      };
+      if (req.user.role !== 'Admin' && !userIdSet.has(String(s.senderId))) {
+        return redactShipmentForReceiver(enriched);
+      }
+      return enriched;
+    });
 
     const totalPages = limit > 0 ? Math.ceil(totalCount / limit) : 1;
     res.setHeader('X-Total-Count', String(totalCount));
@@ -236,10 +269,8 @@ const getShipmentById = async (req, res) => {
     }
 
     // Verify user is either sender or receiver
-    const userPhone = req.user.phone;
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === userPhone ||
-      (userPhone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(userPhone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to view this shipment' });
@@ -247,9 +278,10 @@ const getShipmentById = async (req, res) => {
 
     // Auto-close return window if 24 hours have elapsed
     const activeShipment = await escrow.checkAndAutoCloseReturnWindow(shipment);
+    const resultShipment = activeShipment || shipment;
 
     res.json({
-      shipment: activeShipment || shipment,
+      shipment: (!isSender && req.user.role !== 'Admin') ? redactShipmentForReceiver(resultShipment) : resultShipment,
       journey: journey || null
     });
   } catch (error) {
@@ -336,25 +368,14 @@ const createShipment = async (req, res) => {
       return res.status(400).json({ error: 'Please enter recipient name, phone, and a valid positive parcel amount' });
     }
 
-    // SecureKaro rule: Sender MUST have verified mobile number before creating their first shipment
+    // SecureKaro rule: Sender MUST have OTP-verified mobile number before creating their first shipment
     const sender = req.user || await User.findById(req.user._id);
     if (!sender.phone || !sender.isPhoneVerified) {
-      if (req.body.senderPhone && String(req.body.senderPhone).replace(/\D/g, '').length >= 10) {
-        sender.phone = req.body.senderPhone;
-        sender.isPhoneVerified = true;
-        await sender.save();
-      } else if (sender.isPhoneVerified) {
-        if (req.body.senderPhone) {
-          sender.phone = req.body.senderPhone;
-          await sender.save();
-        }
-      } else {
-        return res.status(403).json({
-          error: 'Phone verification required',
-          code: 'PHONE_VERIFICATION_REQUIRED',
-          message: 'Mobile number verification is mandatory before creating shipments on SecureKaro. Please verify your phone number via OTP to ensure secure delivery coordination.'
-        });
-      }
+      return res.status(403).json({
+        error: 'Phone verification required',
+        code: 'PHONE_VERIFICATION_REQUIRED',
+        message: 'Mobile number verification is mandatory before creating shipments on SecureKaro. Please verify your phone number via OTP to ensure secure delivery coordination.'
+      });
     }
 
     // Optional: If caller included bankDetails in payload, save it
@@ -1075,8 +1096,7 @@ const fundShipment = async (req, res) => {
     }
 
     // IDOR Protection: Verify caller is the intended receiver, sender, or admin
-    const isReceiver = shipment.receiverPhone === req.user.phone ||
-      (req.user.phone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(req.user.phone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
     if (!isReceiver && !isSender && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to fund this shipment' });
@@ -1243,7 +1263,14 @@ const publicPayShipment = async (req, res) => {
     if (shipment.receiverPaymentDone && shipment.escrowStage >= 3) {
       return res.json({
         message: 'Payment already completed for this order',
-        shipment
+        shipment: {
+          shipmentId: shipment.shipmentId,
+          status: shipment.status,
+          escrowStage: shipment.escrowStage,
+          receiverPaymentDone: shipment.receiverPaymentDone,
+          awbCode: shipment.awbCode,
+          carrierSlug: shipment.carrierSlug
+        }
       });
     }
 
@@ -1282,7 +1309,14 @@ const publicPayShipment = async (req, res) => {
     res.status(200).json({
       success: true,
       message: 'Payment verified and courier shipment booked successfully',
-      shipment: updatedShipment,
+      shipment: {
+        shipmentId: updatedShipment?.shipmentId || shipment.shipmentId,
+        status: updatedShipment?.status || shipment.status,
+        escrowStage: updatedShipment?.escrowStage || shipment.escrowStage,
+        receiverPaymentDone: true,
+        awbCode: updatedShipment?.awbCode || shipment.awbCode,
+        carrierSlug: updatedShipment?.carrierSlug || shipment.carrierSlug
+      },
       cashback: updatedShipment?.prepaymentCashback || null
     });
   } catch (error) {
@@ -1637,8 +1671,7 @@ const cancelShipment = async (req, res) => {
     }
 
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === req.user.phone ||
-      (req.user.phone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(req.user.phone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to cancel this shipment' });
@@ -1668,8 +1701,7 @@ const markUndelivered = async (req, res) => {
     }
 
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === req.user.phone ||
-      (req.user.phone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(req.user.phone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to report undelivered status for this shipment' });
@@ -1940,8 +1972,7 @@ const generatePaymentLink = async (req, res) => {
 
     // IDOR Protection: Only the sender, receiver, or admin can access the payment link
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === req.user.phone ||
-      (req.user.phone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(req.user.phone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to access payment links for this shipment' });
     }
@@ -2349,10 +2380,8 @@ const optInPhotoReview = async (req, res) => {
     }
 
     // IDOR Protection: Caller must be sender, receiver, or admin
-    const userPhone = req.user?.phone;
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === userPhone ||
-      (userPhone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(userPhone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user?.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to modify photo review for this shipment' });
@@ -2388,10 +2417,8 @@ const refusePhotoReview = async (req, res) => {
     }
 
     // IDOR Protection: Caller must be sender, receiver, or admin
-    const userPhone = req.user?.phone;
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverPhone === userPhone ||
-      (userPhone && shipment.receiverPhone && shipment.receiverPhone.replace(/\D/g, '').endsWith(userPhone.replace(/\D/g, '').slice(-10)));
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user?.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to modify photo review for this shipment' });
@@ -2782,8 +2809,7 @@ const publicQrGetInfo = async (req, res) => {
     const shipment = await Shipment.findOne({
       $or: [
         { inboxQrToken: token },
-        { replacementQrToken: token },
-        { shipmentId: token }
+        { replacementQrToken: token }
       ]
     });
     if (!shipment) {
@@ -2889,8 +2915,7 @@ const publicQrSendOtp = async (req, res) => {
     const shipment = await Shipment.findOne({
       $or: [
         { inboxQrToken: token },
-        { replacementQrToken: token },
-        { shipmentId: token }
+        { replacementQrToken: token }
       ]
     });
     if (!shipment) {
@@ -3057,8 +3082,7 @@ const publicQrConfirm = async (req, res) => {
     const shipment = await Shipment.findOne({
       $or: [
         { inboxQrToken: token },
-        { replacementQrToken: token },
-        { shipmentId: token }
+        { replacementQrToken: token }
       ]
     });
     if (!shipment) {
@@ -3414,22 +3438,32 @@ const convertToCSV = (items, fields) => {
  */
 const exportUserShipments = async (req, res) => {
   try {
-    const userPhone = req.user.phone;
+    const userPhone = req.user.isPhoneVerified ? req.user.phone : null;
     const userIds = await getLinkedUserIds(req.user);
+    const userIdSet = new Set(userIds.map(u => String(u)));
     const { format = 'csv', type = 'tax' } = req.query;
 
     const query = {
       $or: [
         { senderId: { $in: userIds } },
+        { receiverId: { $in: userIds } },
         ...(userPhone ? [{ receiverPhone: userPhone }] : [])
       ]
     };
 
-    const shipments = await Shipment.find(query)
+    const rawShipments = await Shipment.find(query)
       .select('-parcelPhoto -defectPhoto')
-      .populate('senderId', 'fullName email phone')
+      .populate('senderId', 'fullName businessName email phone')
       .sort({ createdAt: -1 })
       .lean();
+
+    const shipments = rawShipments.map(s => {
+      const sSenderId = s.senderId && s.senderId._id ? String(s.senderId._id) : String(s.senderId || '');
+      if (req.user.role === 'Admin' || userIdSet.has(sSenderId)) {
+        return s;
+      }
+      return redactShipmentForReceiver(s);
+    });
 
     if (format === 'csv') {
       const fields = [
@@ -3706,14 +3740,14 @@ const publicNdrResolve = async (req, res) => {
     const shipment = await Shipment.findOne({ shipmentId: id });
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
 
-    // Security check: require either matching last 4 digits of receiver phone or valid inboxQrToken
-    const receiverDigits = String(shipment.receiverPhone || '').replace(/\D/g, '');
-    const suppliedDigits = String(phoneLast4 || '').replace(/\D/g, '');
-    const hasValidPhone = receiverDigits.length >= 4 && suppliedDigits.length === 4 && receiverDigits.endsWith(suppliedDigits);
+    // Security check: require either valid inboxQrToken or full 10-digit receiver phone
+    const receiverDigits = String(shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    const suppliedDigits = String(req.body.phone || phoneLast4 || '').replace(/\D/g, '').slice(-10);
+    const hasValidPhone = receiverDigits.length === 10 && suppliedDigits.length === 10 && receiverDigits === suppliedDigits;
     const hasValidToken = token && shipment.inboxQrToken && String(token) === String(shipment.inboxQrToken);
 
     if (!hasValidPhone && !hasValidToken) {
-      return res.status(403).json({ error: 'Verification required: provide the last 4 digits of the recipient phone number or a valid tracking token.' });
+      return res.status(403).json({ error: 'Verification required: provide the full 10-digit recipient phone number or a valid tracking token.' });
     }
 
     shipment.ndrStatus = 'Buyer_Rescheduled';

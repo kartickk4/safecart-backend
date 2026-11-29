@@ -357,8 +357,14 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
     let shipment = null;
     if (splMatch) {
       const searchId = splMatch[1].toUpperCase();
-      shipment = await Shipment.findOne({ shipmentId: searchId, senderId: user._id })
-        || await Shipment.findOne({ shipmentId: searchId });
+      const orConds = [{ senderId: user._id }, { receiverId: user._id }];
+      if (user.isPhoneVerified && user.phone) {
+        const ten = String(user.phone).replace(/\D/g, '').slice(-10);
+        if (ten.length === 10) {
+          orConds.push({ receiverPhone: { $in: [ten, `+91${ten}`, `91${ten}`, user.phone.trim()] } });
+        }
+      }
+      shipment = await Shipment.findOne({ shipmentId: searchId, $or: orConds });
     } else {
       // Find latest shipment of this user
       shipment = await Shipment.findOne({ senderId: user._id }).sort({ createdAt: -1 });

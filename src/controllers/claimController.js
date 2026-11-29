@@ -15,13 +15,13 @@ const generateClaimId = () => {
 
 /**
  * Helper: Tolerant phone match (supports +91, spaces, 10-digit)
+ * Strictly requires 10 digits on both sides to avoid short-string matches.
  */
 const isReceiverMatch = (userPhone, shipmentPhone) => {
   if (!userPhone || !shipmentPhone) return false;
-  if (userPhone === shipmentPhone) return true;
-  const uDigits = userPhone.replace(/\D/g, '').slice(-10);
-  const sDigits = shipmentPhone.replace(/\D/g, '').slice(-10);
-  return Boolean(uDigits && sDigits && uDigits === sDigits);
+  const uDigits = String(userPhone).replace(/\D/g, '').slice(-10);
+  const sDigits = String(shipmentPhone).replace(/\D/g, '').slice(-10);
+  return Boolean(uDigits.length === 10 && sDigits.length === 10 && uDigits === sDigits);
 };
 
 /**
@@ -46,7 +46,7 @@ const fileClaim = async (req, res) => {
     const isSender = Boolean(shipment.senderId && shipment.senderId.toString() === req.user._id.toString());
     const isReceiver = Boolean(
       (shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString()) ||
-      isReceiverMatch(req.user.phone, shipment.receiverPhone)
+      (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
     );
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
@@ -151,7 +151,10 @@ const getClaimByShipmentId = async (req, res) => {
     }
 
     const isSender = Boolean(shipment.senderId && shipment.senderId.toString() === req.user._id.toString());
-    const isReceiver = isReceiverMatch(req.user.phone, shipment.receiverPhone);
+    const isReceiver = Boolean(
+      (shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString()) ||
+      (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
+    );
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to view this claim' });
