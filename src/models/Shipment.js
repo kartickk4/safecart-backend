@@ -87,11 +87,6 @@ const ShipmentSchema = new mongoose.Schema({
   },
 
   // YouPI-PG & PhonePe Integration Fields
-  paymentMode: {
-    type: String,
-    enum: ['cod', 'prepaid_phonepe', 'prepaid_youpi', 'prepaid_cashfree', 'escrow', ''],
-    default: ''
-  },
   youpiPaymentId: {
     type: String,
     default: null

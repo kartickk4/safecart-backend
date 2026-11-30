@@ -202,7 +202,7 @@ const verifyPayment = async (req, res) => {
 
     // Dispatch Wallet Recharge SMS via Fast2SMS DLT Template 232017
     try {
-      const smsService = loadMod('services', 'smsService');
+      const smsService = require('../services/smsService');
       if (smsService && smsService.sendWalletRechargeSms && (user.phone || req.user.phone)) {
         smsService.sendWalletRechargeSms({
           phone: user.phone || req.user.phone,

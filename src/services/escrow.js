@@ -371,13 +371,6 @@ const lockEscrow = async (shipmentId, claimUser) => {
     }
   }
 
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
-
   shipment.status = 'Locked';
   shipment.escrowStage = -1;
   await shipment.save();
@@ -2264,8 +2257,8 @@ const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => 
     shipment,
     replacementAwbCode:     fwdAwb,
     replacementCarrierName: fwdName,
-    replacementQrToken:     repQrToken,
-    replacementDeliveryOtp: repOtp,
+    replacementQrToken:     shipment.replacementQrToken || '',
+    replacementDeliveryOtp: shipment.replacementDeliveryOtp || '',
     message: `Defective parcel pickup verified! Replacement item dispatched via ${fwdName} (AWB: ${fwdAwb}) on Pickup Scan. Replacement In-Box QR label is ready to print.`
   };
 };

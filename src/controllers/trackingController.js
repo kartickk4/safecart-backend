@@ -530,17 +530,8 @@ const getPublicTracking = async (req, res) => {
       }
     }
 
-    // 4. Generate Live Telemetry
-    let telemetry = null;
-    try {
-      telemetry = getLiveTelemetry(
-        shipment.carrierSlug || 'delhivery',
-        shipment.awbCode || shipment.shipmentId,
-        shipment
-      );
-    } catch (e) {
-      console.warn('Telemetry generation note:', e.message);
-    }
+    // 4. Live Telemetry placeholder (legacy generator removed)
+    const telemetry = null;
 
     // Mask sensitive details
     const maskPhoneNum = (ph) => {
