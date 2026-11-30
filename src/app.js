@@ -201,6 +201,22 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 
+// Optional WAF Origin-Lock: when WAF_SHARED_SECRET is set, reject direct origin bypasses
+app.use((req, res, next) => {
+  const expectedSecret = process.env.WAF_SHARED_SECRET;
+  if (!expectedSecret) return next();
+  const p = req.path || '';
+  if (p === '/health' || p === '/api/v1/health') return next();
+  const provided = String(req.headers['x-waf-secret'] || '');
+  if (
+    provided.length !== expectedSecret.length ||
+    !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expectedSecret))
+  ) {
+    return res.status(403).json({ error: 'Direct origin access forbidden.' });
+  }
+  return next();
+});
+
 // 3. Global Rate Limiting Middleware & Real Client IP Resolution
 const isLoadTestRequest = () => {
   return process.env.NODE_ENV === 'test';
