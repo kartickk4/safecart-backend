@@ -206,7 +206,14 @@ app.use((req, res, next) => {
   const expectedSecret = process.env.WAF_SHARED_SECRET;
   if (!expectedSecret) return next();
   const p = req.path || '';
-  if (p === '/health' || p === '/api/v1/health') return next();
+  if (
+    p === '/health' ||
+    p === '/api/v1/health' ||
+    p === '/api/v1/shipments/webhook/payment' ||
+    p.startsWith('/api/v1/whatsapp/webhook')
+  ) {
+    return next();
+  }
   const provided = String(req.headers['x-waf-secret'] || '');
   if (
     provided.length !== expectedSecret.length ||
