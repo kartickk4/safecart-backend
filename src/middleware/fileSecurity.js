@@ -94,6 +94,7 @@ function validateFilename(originalname) {
   }
 
   // Strip null bytes and control chars
+  // eslint-disable-next-line no-control-regex
   const sanitized = originalname.replace(/[\0\x00-\x1F\x7F]/g, '').trim();
   if (!sanitized) {
     return { valid: false, error: 'Filename contains forbidden control characters' };
@@ -192,7 +193,7 @@ function validateBase64Payload(dataUri) {
     return { valid: false, error: 'Base64 dataUri is required' };
   }
 
-  const matches = dataUri.match(/^data:([A-Za-z0-9-+\/]+);base64,(.+)$/);
+  const matches = dataUri.match(/^data:([A-Za-z0-9-+/]+);base64,(.+)$/);
   if (!matches || matches.length !== 3) {
     return { valid: false, error: 'Malformed Base64 data URI format' };
   }

@@ -89,6 +89,7 @@ const handleFileServe = async (req, res) => {
 
     // Strict path traversal defense: strip any relative traversal markers or null bytes
     const safeKey = rawKey
+      // eslint-disable-next-line no-control-regex
       .replace(/[\0\x00-\x1F\x7F]/g, '')
       .replace(/\.\./g, '')
       .replace(/^\/+/, '');

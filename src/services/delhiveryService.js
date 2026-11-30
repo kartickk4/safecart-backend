@@ -569,7 +569,7 @@ const createDelhiveryDirectOrder = async (shipment, senderUser, pickupOptions = 
 
   } catch (err) {
     console.error('[Delhivery Direct Manifest Error]:', err.response?.data || err.message);
-    throw new Error(`Delhivery booking failed: ${err.response?.data?.error || err.message}`);
+    throw new Error(`Delhivery booking failed: ${err.response?.data?.error || err.message}`, { cause: err });
   }
 };
 

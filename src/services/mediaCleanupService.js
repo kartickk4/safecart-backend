@@ -14,7 +14,7 @@ const extractR2KeyFromUrl = (url) => {
   // Don't process Base64 strings or placeholders
   if (trimmed.startsWith('data:') || trimmed.startsWith('DELETED_')) return null;
 
-  const match = trimmed.match(/(parcels|defects|labels|proofs)\/[a-zA-Z0-9_\-\.]+/);
+  const match = trimmed.match(/(parcels|defects|labels|proofs)\/[a-zA-Z0-9_.-]+/);
   return match ? match[0] : null;
 };
 

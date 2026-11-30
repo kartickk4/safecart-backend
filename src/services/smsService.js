@@ -164,7 +164,7 @@ const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carr
   const courier = carrierSlug && carrierSlug !== 'add_later' ? carrierSlug.toUpperCase() : 'DELHIVERY';
   const formattedAmount = new Intl.NumberFormat('en-IN').format(amount);
 
-  let paymentLine = '';
+  let paymentLine;
   if (linkUrl && linkUrl.trim()) {
     paymentLine = `🔒 Pay safely with Delivery Protection: ${linkUrl}\n\n`;
   } else if (paymentMode === 'cod') {

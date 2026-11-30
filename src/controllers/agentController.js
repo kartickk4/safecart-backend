@@ -338,7 +338,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // If the user is requesting to book or start a shipment, bypass conversational AI and let the booking state machine handle it directly!
-  const cleanMsg = msg.replace(/[📦🚚🚀]/g, '').toLowerCase().trim();
+  const cleanMsg = msg.replace(/[📦🚚🚀]/gu, '').toLowerCase().trim();
   const isBookingRequest = /^(book|send|create|new|start|dispatch)\b.*(shipment|parcel|order|courier|delivery|booking)/i.test(cleanMsg)
     || /^(book|send|start|new)$/i.test(cleanMsg)
     || cleanMsg.includes('book shipment')
@@ -354,7 +354,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   const isTrackingQuery = splMatch || /\b(track|tracking|status of|where is my parcel|where is my order|courier status|delivery status|track package|track shipment)\b/i.test(msg);
 
   if (isTrackingQuery) {
-    let shipment = null;
+    let shipment;
     if (splMatch) {
       const searchId = splMatch[1].toUpperCase();
       const orConds = [{ senderId: user._id }, { receiverId: user._id }];
@@ -899,7 +899,7 @@ const handleChat = async (req, res) => {
 
       // ── STEP 0: GREETING ─────────────────────────────────────────────────
       case STEPS.GREETING: {
-        const cleanMsg = (message || '').replace(/[📦🚚🚀]/g, '').toLowerCase().trim();
+        const cleanMsg = (message || '').replace(/[📦🚚🚀]/gu, '').toLowerCase().trim();
         const isBookingRequest = /^(book|send|create|new|start|dispatch)\b.*(shipment|parcel|order|courier|delivery|booking)/i.test(cleanMsg)
           || /^(book|send|start|new)$/i.test(cleanMsg)
           || cleanMsg.includes('book shipment')
@@ -1886,7 +1886,7 @@ const handleChat = async (req, res) => {
  * Normalize a header key: lowercase, replace spaces/hyphens with underscore
  * so we handle minor user formatting differences.
  */
-const normalizeKey = (k) => String(k || '').toLowerCase().trim().replace(/[\s\-]+/g, '_');
+const normalizeKey = (k) => String(k || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
 
 /**
  * Find a value from an Excel row by any alias that matches a canonical column.

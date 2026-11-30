@@ -983,9 +983,9 @@ const approveReturnEscrow = async (shipmentId, courierData = {}, supplierId = nu
   };
 
   let carrierSlug = courierData.carrierSlug;
-  let carrierName = courierData.carrierName;
+  let carrierName;
   let trackingId = courierData.trackingId || courierData.awbCode;
-  let shippingRate = 0;
+  let shippingRate;
   let savingsAmount = 0;
   let comparison = [];
   let isAutoBooked = false;
@@ -2010,7 +2010,7 @@ const approveReplacement = async (shipmentId, supplierId, courierData = {}) => {
   let revSlug = courierData.carrierSlug;
   let revName = courierData.carrierName;
   let revAwb  = courierData.trackingId || courierData.awbCode;
-  let revPickupRate = 0;
+  let revPickupRate;
 
   if (!revSlug || revSlug === 'auto') {
     const revRate = getCheapestPickupCarrier(

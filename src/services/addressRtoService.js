@@ -28,7 +28,7 @@ function verifyAddressAndPredictRto({ address = '', pincode = '', paymentMode = 
   const pinInfo = isValidPincode ? getPincodeInfo(cleanPin) : { zone: 'unknown', label: 'Unverified Pincode' };
 
   // 2. Structural address feature detection
-  const hasPremise = /\b(flat|house|h\.no|plot|door|room|floor|bldg|building|block|sector|lane|street|road|gali|nagar|colony|apt|apartment|enclave|society|kunj|vihar|phase|cross)\b/i.test(cleanAddr) || /\d+[\/-]\w+/i.test(cleanAddr);
+  const hasPremise = /\b(flat|house|h\.no|plot|door|room|floor|bldg|building|block|sector|lane|street|road|gali|nagar|colony|apt|apartment|enclave|society|kunj|vihar|phase|cross)\b/i.test(cleanAddr) || /\d+[/-]\w+/i.test(cleanAddr);
   
   const hasLandmark = /\b(near|opp|opposite|behind|beside|front|next to|circle|chowk|mandir|temple|mosque|masjid|church|hospital|school|college|mall|market|bazaar|station|metro|bridge|petrol|pump|post office|park|stand|gate|corner)\b/i.test(cleanAddr);
   

@@ -71,7 +71,7 @@ const uploadBase64ToR2 = async (dataUri, folder = 'parcels') => {
     throw new Error('Invalid Base64 Data URI format');
   }
 
-  const matches = dataUri.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+  const matches = dataUri.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
   if (!matches || matches.length !== 3) {
     throw new Error('Malformed Base64 image string');
   }
