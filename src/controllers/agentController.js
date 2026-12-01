@@ -26,7 +26,7 @@ const geminiService = require('../services/geminiService');
 
 const generateShipmentId = () => {
   const crypto = require('crypto');
-  const num = 1000 + (crypto.randomBytes(2).readUInt16BE(0) % 9000);
+  const num = crypto.randomInt(1000, 10000);
   const entropy = crypto.randomBytes(2).toString('hex').toUpperCase();
   return `SPL-${num}-${entropy}`;
 };

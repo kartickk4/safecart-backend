@@ -29,7 +29,7 @@ const invalidateDashboardCache = () => {
  */
 const generateShipmentId = () => {
   const crypto = require('crypto');
-  const num = 1000 + (crypto.randomBytes(2).readUInt16BE(0) % 9000);
+  const num = crypto.randomInt(1000, 10000);
   const entropy = crypto.randomBytes(2).toString('hex').toUpperCase();
   return `SPL-${num}-${entropy}`;
 };
@@ -3889,7 +3889,13 @@ const getPrintableShippingLabel = async (req, res) => {
     ) {
       // Check if it is a pre-signed AWS S3 URL with an expiration timestamp
       let isExpired = false;
-      if (shipment.shippingLabelUrl.includes('X-Amz-Expires') || shipment.shippingLabelUrl.includes('files.nimbuspost.com')) {
+      let isNimbusLabelHost = false;
+      try {
+        const parsedLabelUrl = new URL(shipment.shippingLabelUrl);
+        isNimbusLabelHost = parsedLabelUrl.hostname === 'files.nimbuspost.com' ||
+          parsedLabelUrl.hostname.endsWith('.nimbuspost.com');
+      } catch (_) {}
+      if (shipment.shippingLabelUrl.includes('X-Amz-Expires') || isNimbusLabelHost) {
         const dateMatch = shipment.shippingLabelUrl.match(/X-Amz-Date=([0-9]{8}T[0-9]{6}Z)/);
         const expiresMatch = shipment.shippingLabelUrl.match(/X-Amz-Expires=([0-9]+)/);
         if (dateMatch && expiresMatch) {

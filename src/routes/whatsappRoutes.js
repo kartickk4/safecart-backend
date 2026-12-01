@@ -1,5 +1,14 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
+
+const webhookLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many webhook requests.' }
+});
 
 /**
  * GET /api/v1/whatsapp/webhook
@@ -7,7 +16,7 @@ const router = express.Router();
  * It sends: hub.mode=subscribe, hub.verify_token, hub.challenge
  * We must echo back hub.challenge if the verify_token matches.
  */
-router.get('/webhook', (req, res) => {
+router.get('/webhook', webhookLimiter, (req, res) => {
   const mode      = req.query['hub.mode'];
   const token     = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
@@ -16,7 +25,8 @@ router.get('/webhook', (req, res) => {
 
   if (mode === 'subscribe' && token === WA_VERIFY_TOKEN) {
     console.log('[WhatsApp Webhook] Verification successful ✅');
-    return res.status(200).send(challenge);
+    const safeChallenge = String(challenge || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return res.status(200).type('text/plain').send(safeChallenge);
   }
 
   console.warn('[WhatsApp Webhook] Verification failed — token mismatch');
@@ -67,9 +77,9 @@ const sendWhatsAppReply = async (toPhone, replyBody) => {
         timeout: 10000
       }
     );
-    console.log(`[WhatsApp Bot Reply] Successfully sent to +${toPhone}`);
+    console.log('[WhatsApp Bot Reply] Successfully sent message to:', toPhone);
   } catch (err) {
-    console.error(`[WhatsApp Bot Reply Error] Failed to send to +${toPhone}:`, err.response?.data?.error?.message || err.message);
+    console.error('[WhatsApp Bot Reply Error] Failed to send message:', toPhone, err.response?.data?.error?.message || err.message);
   }
 };
 
@@ -109,7 +119,7 @@ const verifyMetaSignature = (req) => {
  * Meta sends incoming buyer messages and delivery status updates here.
  * Always respond 200 immediately to avoid Meta retrying.
  */
-router.post('/webhook', async (req, res) => {
+router.post('/webhook', webhookLimiter, async (req, res) => {
   if (!verifyMetaSignature(req)) {
     console.warn('[WhatsApp Webhook] Rejected: Invalid X-Hub-Signature-256 HMAC');
     return res.status(403).json({ error: 'Invalid webhook signature' });

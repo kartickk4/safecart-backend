@@ -38,21 +38,25 @@ const sanitizeString = (str, fieldName = '') => {
 
   let cleaned = str.replace(/\0/g, '');
 
-  // 1. Remove <script>...</script> tags entirely
-  cleaned = cleaned.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+  // Iteratively sanitize until fixed-point (prevents nested multi-character bypasses like <scr<script>ipt>)
+  let prev;
+  let passes = 0;
+  do {
+    prev = cleaned;
+    // 1. Neutralize dangerous HTML/script tags without complex backtracking regexes
+    cleaned = cleaned.replace(/<\/?(?:script|object|embed|applet|base|meta|link)\b[^>]*>/gi, '');
+    cleaned = cleaned.replace(/<\s*(\/?\s*script)/gi, '&lt;$1');
 
-  // 2. Remove dangerous embedded media tags (<object>, <embed>, <applet>, <base>, <meta>)
-  cleaned = cleaned.replace(/<\/?(?:object|embed|applet|base|meta|link)\b[^>]*>/gi, '');
+    // 2. Neutralize executable pseudo-protocols: javascript:, vbscript:, livescript:
+    cleaned = cleaned.replace(/(?:javascript|vbscript|livescript)\s*:/gi, 'blocked-script:');
 
-  // 3. Neutralize executable pseudo-protocols: javascript:, vbscript:, livescript:
-  cleaned = cleaned.replace(/(?:javascript|vbscript|livescript)\s*:/gi, 'blocked-script:');
+    // 3. Neutralize data: URIs with executable HTML/JS MIME types (preserves data:image/... for parcel photos)
+    cleaned = cleaned.replace(/data\s*:\s*(?:text\/(?:html|javascript|ecmascript)|application\/(?:javascript|ecmascript|x-javascript))/gi, 'blocked-data:');
 
-  // 4. Neutralize data: URIs with executable HTML/JS MIME types (preserves data:image/... for parcel photos)
-  cleaned = cleaned.replace(/data\s*:\s*(?:text\/(?:html|javascript|ecmascript)|application\/(?:javascript|ecmascript|x-javascript))/gi, 'blocked-data:');
-
-  // 5. Strip inline DOM event handlers: on[a-z]+=(e.g. onerror=..., onload=..., onclick=...)
-  cleaned = cleaned.replace(/\s+on[a-z]+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, '');
-  cleaned = cleaned.replace(/\bon[a-z]+\s*=/gi, 'x-event=');
+    // 4. Neutralize inline DOM event handlers: onerror=, onload=, onclick=, etc.
+    cleaned = cleaned.replace(/\bon[a-z]+\s*=/gi, 'x-event=');
+    passes += 1;
+  } while (cleaned !== prev && passes < 5);
 
   return cleaned;
 };

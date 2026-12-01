@@ -8,8 +8,8 @@ const { createNotification } = require('../services/notification');
  */
 const generateClaimId = () => {
   const crypto = require('crypto');
-  const num = 1000 + (crypto.randomBytes(2).readUInt16BE(0) % 9000);
-  const char = String.fromCharCode(65 + (crypto.randomBytes(1)[0] % 26));
+  const num = crypto.randomInt(1000, 10000);
+  const char = String.fromCharCode(65 + crypto.randomInt(0, 26));
   return `CLM-${num}-${char}`;
 };
 
