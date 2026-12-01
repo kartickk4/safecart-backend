@@ -24,3 +24,14 @@ jobs:
           node -e "const { createTokenBucketMiddleware, createEscalatingLockout } = require('./src/middleware/ipRateLimiter'); if (typeof createTokenBucketMiddleware !== 'function' || typeof createEscalatingLockout !== 'function') process.exit(1);"
       - name: Check production dependencies for high/critical CVEs
         run: npm audit --omit=dev --audit-level=high
+
+  semgrep-sast:
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    env:
+      SEMGREP_SEND_METRICS: off
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep SAST (Node.js, OWASP Top 10, Secrets)
+        run: semgrep scan --config p/javascript --config p/nodejs --config p/owasp-top-ten --config p/secrets --severity ERROR src/
