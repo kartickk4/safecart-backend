@@ -38,9 +38,8 @@ const sanitizeString = (str, fieldName = '') => {
 
   let cleaned = str.replace(/\0/g, '');
 
-  // Iteratively sanitize until fixed-point (prevents nested multi-character bypasses like <scr<script>ipt>)
+  // Iteratively sanitize until fixed-point (guaranteed to terminate: each replacement removes '<' or rewrites prefix)
   let prev;
-  let passes = 0;
   do {
     prev = cleaned;
     // 1. Neutralize dangerous HTML/script tags without complex backtracking regexes
@@ -55,8 +54,7 @@ const sanitizeString = (str, fieldName = '') => {
 
     // 4. Neutralize inline DOM event handlers: onerror=, onload=, onclick=, etc.
     cleaned = cleaned.replace(/\bon[a-z]+\s*=/gi, 'x-event=');
-    passes += 1;
-  } while (cleaned !== prev && passes < 5);
+  } while (cleaned !== prev);
 
   return cleaned;
 };
