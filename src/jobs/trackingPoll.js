@@ -25,7 +25,7 @@ const syncAllActiveShipments = async () => {
           'Awaiting Courier Dispatch'
         ] 
       },
-      awbCode: { $exists: true, $nin: ['', 'N/A', null] }
+      awbCode: { $exists: true, $nin: ['', 'N/A', null], $not: /^(MOCK|TC-|SIM)/i }
     })
       .select('shipmentId awbCode carrierSlug status escrowStage senderId receiverPhone amount')
       .limit(300);

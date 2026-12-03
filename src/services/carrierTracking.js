@@ -212,7 +212,8 @@ const fetchShadowfaxTracking = async (awbCode) => {
       activities
     };
   } catch (err) {
-    console.warn(`[SHADOWFAX TRACKING] Error for AWB ${awbCode}:`, err.message);
+    const detail = err.response?.data ? JSON.stringify(err.response.data) : err.message;
+    console.warn(`[SHADOWFAX TRACKING] Error for AWB ${awbCode}:`, detail);
     return null;
   }
 };
@@ -276,57 +277,8 @@ const fetchTrackCourierTracking = async (carrierSlug, awbCode) => {
 };
 
 /**
- * Consistent Simulated Checkpoints
- * Used when in mock mode, or when third-party APIs have no key or are offline
- */
-const generateFallbackTracking = (carrierSlug, awbCode) => {
-  const now = Date.now();
-  const slug = (carrierSlug || 'delhivery').toLowerCase();
-  
-  const courierNames = {
-    delhivery: 'Delhivery Express',
-    bluedart: 'Blue Dart Logistics',
-    dtdc: 'DTDC Express',
-    ekart: 'Ekart Logistics',
-    shadowfax: 'Shadowfax Technologies',
-    indiapost: 'India Post Speed Post',
-    xpressbees: 'Xpressbees Logistics',
-    ecom_express: 'Ecom Express'
-  };
-
-  return {
-    awb: awbCode,
-    courier: slug,
-    courierName: courierNames[slug] || `${slug.toUpperCase()} Courier`,
-    status: 'In Transit',
-    shipmentState: 'in_transit',
-    isFallback: true,
-    activities: [
-      {
-        activity: 'Package Picked Up by Courier Executive',
-        location: 'Origin Pickup Center',
-        date: new Date(now - 14 * 3600 * 1000).toISOString(),
-        status: 'Picked Up'
-      },
-      {
-        activity: 'Departed from Origin Sorting Facility',
-        location: 'Regional Logistics Hub',
-        date: new Date(now - 8 * 3600 * 1000).toISOString(),
-        status: 'In Transit'
-      },
-      {
-        activity: 'Arrived at Destination Hub (Under Linehaul Transport)',
-        location: 'Central Transit Hub',
-        date: new Date(now - 2 * 3600 * 1000).toISOString(),
-        status: 'In Transit'
-      }
-    ]
-  };
-};
-
-/**
  * Universal Multi-Carrier Router
- * Intelligently routes tracking requests to the optimal provider
+ * Intelligently routes tracking requests to the optimal provider (live APIs only; no mock fallback)
  */
 const getTrackingDetails = async (carrierSlug, awbCode) => {
   if (!awbCode || awbCode === 'N/A') return null;
@@ -334,12 +286,9 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
   const slug = (carrierSlug || '').toLowerCase().trim();
   const cleanAwb = String(awbCode).trim();
 
-  const isMockAllowed = process.env.CARRIER_TRACKING_MOCK === 'true' || process.env.NODE_ENV !== 'production';
-  const isMock = process.env.CARRIER_TRACKING_MOCK === 'true' ||
-                 (isMockAllowed && (cleanAwb.startsWith('MOCK') || cleanAwb.startsWith('TC-')));
-
-  if (isMock) {
-    return generateFallbackTracking(slug, cleanAwb);
+  // Never query live carrier APIs for legacy synthetic/mock AWBs
+  if (/^(MOCK|TC-|SIM)/i.test(cleanAwb)) {
+    return null;
   }
 
   // 1. Try Delhivery Direct if carrier is Delhivery or AWB matches Delhivery (typically 12-14 numeric digits)
@@ -348,14 +297,14 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
     if (delhiveryResult) return delhiveryResult;
   }
 
-  // 1b. Try Shadowfax Direct if carrier is Shadowfax or AWB matches Shadowfax (SF...)
-  if (slug.includes('shadowfax') || /^SF\d+/i.test(cleanAwb)) {
+  // 1b. Try Shadowfax Direct if carrier is Shadowfax (not Shiprocket SRSP...) or AWB matches Shadowfax (SF/SFX...)
+  if ((slug.includes('shadowfax') && !/^SRSP/i.test(cleanAwb)) || /^SF[X]?\d+/i.test(cleanAwb)) {
     const shadowfaxResult = await fetchShadowfaxTracking(cleanAwb);
     if (shadowfaxResult) return shadowfaxResult;
   }
 
   // 2. Try Shiprocket API
-  if (slug === 'shiprocket' || process.env.SHIPROCKET_EMAIL || process.env.SHIPROCKET_TOKEN) {
+  if (slug === 'shiprocket' || /^SRSP/i.test(cleanAwb) || process.env.SHIPROCKET_EMAIL || process.env.SHIPROCKET_TOKEN) {
     const shiprocketResult = await fetchShiprocketTracking(cleanAwb);
     if (shiprocketResult) return shiprocketResult;
   }
@@ -366,8 +315,7 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
     if (trackCourierResult) return trackCourierResult;
   }
 
-  // 4. Safe fallback for active shipments so tracking screens never break
-  return generateFallbackTracking(slug, cleanAwb);
+  return null;
 };
 
 /**

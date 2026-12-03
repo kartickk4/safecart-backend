@@ -223,10 +223,10 @@ test('11. fileClaim rejects claims on Released shipments', async () => {
   }
 });
 
-test('12. walletSecurity velocity check includes cashback_withdrawal & carrierTracking blocks MOCK in prod', () => {
+test('12. walletSecurity velocity check includes cashback_withdrawal & carrierTracking has no mock fallback', () => {
   const walletSecSrc = fs.readFileSync(path.resolve(__dirname, '../src/middleware/walletSecurity.js'), 'utf8');
   assert.equal(walletSecSrc.includes("'cashback_withdrawal'"), true);
 
   const carrierSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/carrierTracking.js'), 'utf8');
-  assert.equal(carrierSrc.includes('isMockAllowed'), true);
+  assert.equal(carrierSrc.includes('generateFallbackTracking'), false);
 });
