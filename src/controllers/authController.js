@@ -1178,6 +1178,7 @@ const googleAuth = async (req, res) => {
 
     let isVerified = false;
     let verifiedEmail = null;
+    const verifyReasons = [];
 
     for (const token of candidateTokens) {
       const trimmed = token.trim();
@@ -1199,8 +1200,9 @@ const googleAuth = async (req, res) => {
             verifiedEmail = tokenEmail;
             break;
           }
+          verifyReasons.push(`oauth:mismatch(aud=${tokenAud === allowedGoogleClientId},email=${tokenEmail === normalizedEmail},verified=${isEmailVerified})`);
         } catch {
-          // Not a direct Google OAuth token or tokeninfo rejected it, proceed to Firebase check
+          verifyReasons.push('oauth:tokeninfo_rejected');
         }
       }
 
@@ -1209,44 +1211,49 @@ const googleAuth = async (req, res) => {
         const expectedProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
         if (!expectedProjectId) {
           console.error('[Security Alert] FIREBASE_PROJECT_ID is not configured; refusing Firebase token verification.');
+          verifyReasons.push('firebase:missing_FIREBASE_PROJECT_ID');
         } else {
           const unverified = jwt.decode(trimmed, { complete: true });
           const kid = unverified?.header?.kid;
           const alg = unverified?.header?.alg;
           const iss = String(unverified?.payload?.iss || '');
+          const expectedIss = `https://securetoken.google.com/${expectedProjectId}`;
 
-          if (
-            kid &&
-            alg === 'RS256' &&
-            iss === `https://securetoken.google.com/${expectedProjectId}`
-          ) {
+          if (!kid || alg !== 'RS256' || iss !== expectedIss) {
+            verifyReasons.push(`firebase:header_or_iss_mismatch(alg=${alg},iss=${iss})`);
+          } else {
             const certsRes = await axios.get(
               'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
               { timeout: 6000 }
             );
             const cert = certsRes.data?.[kid];
-            if (cert) {
+            if (!cert) {
+              verifyReasons.push('firebase:cert_kid_not_found');
+            } else {
               const payload = jwt.verify(trimmed, cert, {
                 algorithms: ['RS256'],
                 audience: expectedProjectId,
-                issuer: `https://securetoken.google.com/${expectedProjectId}`
+                issuer: expectedIss
               });
-              const tokenEmail = (payload.email || '').toLowerCase().trim();
-              if (tokenEmail && tokenEmail === normalizedEmail && payload.email_verified === true && payload.sub) {
+              const tokenEmail = (payload.email || payload.firebase?.identities?.email?.[0] || '').toLowerCase().trim();
+              const isEmailVerified = payload.email_verified === true || payload.firebase?.sign_in_provider === 'google.com';
+              if (tokenEmail && tokenEmail === normalizedEmail && isEmailVerified && payload.sub) {
                 isVerified = true;
                 verifiedEmail = tokenEmail;
                 break;
               }
+              verifyReasons.push(`firebase:claim_mismatch(emailMatch=${tokenEmail === normalizedEmail},verified=${isEmailVerified},hasSub=${Boolean(payload.sub)})`);
             }
           }
         }
       } catch (jwtErr) {
         console.warn('[Security Alert] Firebase JWT verification failed:', jwtErr.message);
+        verifyReasons.push(`firebase:jwt_err(${jwtErr.message})`);
       }
     }
 
     if (!isVerified || !verifiedEmail || verifiedEmail !== normalizedEmail) {
-      console.warn(`[Security Alert] Google authentication verification failed: payload=${normalizedEmail}`);
+      console.warn(`[Security Alert] Google authentication verification failed: payload=${normalizedEmail}, reasons=${verifyReasons.join('; ')}`);
       return res.status(401).json({ error: 'Invalid or expired Google authentication token. Please sign in again.' });
     }
     // ────────────────────────────────────────────────────────────────────────
