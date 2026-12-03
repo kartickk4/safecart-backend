@@ -9,7 +9,6 @@
  * 5. Strict Base64 data-URI payload validation.
  */
 const path = require('path');
-const crypto = require('crypto');
 
 // Strict Allowlist
 const ALLOWED_MIME_TYPES = Object.freeze([
@@ -59,8 +58,7 @@ function detectMagicBytes(buffer) {
   }
 
   // PDF: 25 50 44 46 (%PDF)
-  if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x4E || (
-      buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46)) {
+  if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46) {
     return 'application/pdf';
   }
 
@@ -207,7 +205,7 @@ function validateBase64Payload(dataUri) {
   let buffer;
   try {
     buffer = Buffer.from(base64Data, 'base64');
-  } catch (e) {
+  } catch {
     return { valid: false, error: 'Invalid Base64 binary encoding' };
   }
 

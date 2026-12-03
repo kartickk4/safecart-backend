@@ -2,7 +2,7 @@ const logger = require('../utils/logger');
 
 const errorHandler = (err, req, res, next) => {
   const isProd = process.env.NODE_ENV === 'production';
-  const statusCode = res.statusCode === 200 ? 500 : res.statusCode;
+  const statusCode = res.statusCode !== 200 ? res.statusCode : (err.statusCode || err.status || 500);
 
   // Structured error logging with request ID correlation
   logger.error({

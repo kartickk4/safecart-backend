@@ -9,6 +9,7 @@ const withdrawalRateLimiter = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     return (req.user?._id ? req.user._id.toString() : req.ip) + '_withdraw';
   },
@@ -26,6 +27,7 @@ const rechargeRateLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     return (req.user?._id ? req.user._id.toString() : req.ip) + '_recharge';
   },
@@ -43,7 +45,7 @@ const rechargeRateLimiter = rateLimit({
 const COOLING_OFF_HOURS = 2;
 const COOLING_OFF_MS = COOLING_OFF_HOURS * 60 * 60 * 1000;
 
-const checkCoolingPeriod = (user, requestedDestination = '') => {
+const checkCoolingPeriod = (user, _requestedDestination = '') => {
   if (!user || !user.payoutDetailsUpdatedAt) return { locked: false };
 
   const updatedAt = new Date(user.payoutDetailsUpdatedAt).getTime();
@@ -83,7 +85,7 @@ const checkWithdrawalVelocity = async (userId, requestedAmount) => {
         $match: {
           $or: [{ userId }, { sellerId: userId }],
           type: 'debit',
-          source: 'withdrawal',
+          source: { $in: ['withdrawal', 'cashback_withdrawal'] },
           status: { $in: ['success', 'pending'] },
           createdAt: { $gte: rolling24h }
         }
@@ -94,7 +96,7 @@ const checkWithdrawalVelocity = async (userId, requestedAmount) => {
       {
         $match: {
           type: 'debit',
-          source: 'withdrawal',
+          source: { $in: ['withdrawal', 'cashback_withdrawal'] },
           status: { $in: ['success', 'pending'] },
           createdAt: { $gte: rolling24h }
         }

@@ -44,14 +44,14 @@ const OTP_SMS_PURPOSES = new Set([
 const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {}) => {
   if (!ALLOWED_SMS_PURPOSES.includes(purpose)) {
     console.warn(`[SMS POLICY ENFORCED] SMS suppressed for unauthorized purpose: '${purpose}'. Only approved transactional OTPs and alerts are delivered via Phone SMS.`);
-    return { success: false, suppressed: true, reason: 'unauthorized_sms_purpose', otpCode };
+    return { success: false, suppressed: true, reason: 'unauthorized_sms_purpose' };
   }
 
   // Anti-SMS-Pumping Defense-in-Depth: enforce strict Indian mobile (+91 / [6-9]\d{9})
   const mobileCheck = validateIndianMobile(String(phone || ''));
   if (!mobileCheck.valid) {
     console.warn(`[SMS PUMPING BLOCKED] Rejected non-Indian or invalid phone: ${phone}`);
-    return { success: false, mode: 'invalid_phone', error: mobileCheck.error, otpCode };
+    return { success: false, mode: 'invalid_phone', error: mobileCheck.error };
   }
 
   // Enforce per-phone cooldown (60s), hourly/daily caps, and global circuit breaker on OTP purposes
@@ -65,18 +65,19 @@ const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {})
 
   const fast2smsKey = process.env.FAST2SMS_API_KEY;
   const cleanPhone = mobileCheck.clean10;
+  const maskedPhone = `******${cleanPhone.slice(-4)}`;
 
-  console.log(`[SMS OTP - ${purpose}] Sending OTP ${otpCode} to +91${cleanPhone}`);
+  console.log(`[SMS OTP - ${purpose}] Dispatching OTP to +91${maskedPhone}`);
 
-  // Fallback: if no API key configured, log OTP so developers can test locally
+  // Fallback: if no API key configured, do not expose OTP in production logs
   if (!fast2smsKey) {
-    console.warn(`[SMS OTP FALLBACK] No FAST2SMS_API_KEY set. OTP for +91${cleanPhone} [${purpose}]: ${otpCode}`);
-    return { success: true, mode: 'fallback_no_key', otpCode, purpose };
+    console.warn(`[SMS OTP FALLBACK] No FAST2SMS_API_KEY set. Skipped live SMS for +91${maskedPhone} [${purpose}].`);
+    return { success: true, mode: 'fallback_no_key', purpose };
   }
 
   if (cleanPhone.length !== 10) {
     console.warn(`[SMS OTP] Invalid phone number: ${phone}`);
-    return { success: false, mode: 'invalid_phone', otpCode };
+    return { success: false, mode: 'invalid_phone' };
   }
 
   // Official Fast2SMS DLT Content Template Mapping (Sender: SECKRO)
@@ -148,7 +149,7 @@ const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {})
 let whatsappService;
 try {
   whatsappService = require('./whatsappService');
-} catch (e) {
+} catch {
   whatsappService = null;
 }
 

@@ -8,7 +8,7 @@
 
 const axios = require('axios');
 
-const SHADOWFAX_API_KEY = process.env.SHADOWFAX_API_KEY || 'd39e81dc36f5f078836dee0f9b3a3ab5f1890aa3';
+const SHADOWFAX_API_KEY = process.env.SHADOWFAX_API_KEY || '';
 const BASE_URL = process.env.SHADOWFAX_BASE_URL || 'https://dale.shadowfax.in';
 
 // Shadowfax 360 Wallet User Official Flat Rate Card per 500g slab (INR)
@@ -163,7 +163,7 @@ const fetchDirectShadowfaxRate = async ({
   weightKg = 0.5,
   dimensions = null,
   isCod = false,
-  declaredValue = 0,
+  declaredValue: _declaredValue = 0,
   isSecureShipment = true
 }) => {
   if (!SHADOWFAX_API_KEY) {

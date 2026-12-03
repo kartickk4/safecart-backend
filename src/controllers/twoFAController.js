@@ -30,8 +30,8 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -73,6 +73,11 @@ function isTotpReplay(userId, token) {
 // Does NOT activate 2FA yet — admin must verify one code via /enable.
 const setup2FA = async (req, res) => {
   try {
+    const existing = await User.findById(req.user._id).select('is2FAEnabled');
+    if (existing?.is2FAEnabled) {
+      return res.status(400).json({ error: '2FA is already enabled on this account. Disable it first with a valid TOTP code before reconfiguring.' });
+    }
+
     // Generate a new Base32 secret
     const secret = speakeasy.generateSecret({
       name: `SafeCart Admin (${req.user.email})`,
@@ -219,11 +224,17 @@ const verify2FA = async (req, res) => {
     // Issue a short-lived 2FA session token (separate from the main JWT)
     const twoFASessionToken = jwt.sign(
       {
-        id:   req.user._id.toString(),
-        type: '2fa_session'
+        id:           req.user._id.toString(),
+        type:         '2fa_session',
+        tokenVersion: req.user.tokenVersion || 0
       },
       JWT_SECRET + '_2fa',
-      { expiresIn: TWO_FA_TOKEN_TTL }
+      {
+        expiresIn: TWO_FA_TOKEN_TTL,
+        algorithm: 'HS256',
+        issuer:    'securekaro-api',
+        audience:  'securekaro-app'
+      }
     );
 
     return res.status(200).json({

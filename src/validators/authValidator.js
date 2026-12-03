@@ -41,7 +41,11 @@ const verifyOtpSchema = z.object({
   referralCode: z.string().optional(),
   fullName: z.string().trim().optional(),
   email: z.string().trim().optional(),
-  password: z.string().optional()
+  password: z.string().optional(),
+  agreedToDpdpConsent: z.boolean().optional(),
+  is18Plus: z.boolean().optional(),
+  termsAndPrivacyConsent: z.boolean().optional(),
+  logisticsProcessingConsent: z.boolean().optional()
 }).refine(data => data.code || data.otp, {
   message: 'OTP code is required (send as "code" or "otp")',
   path: ['code']

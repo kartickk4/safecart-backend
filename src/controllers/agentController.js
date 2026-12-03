@@ -15,12 +15,9 @@ const { autoScheduleCourierPickup } = require('../services/pickupService');
 const { verifyAddressAndPredictRto } = require('../services/addressRtoService');
 const { checkDelhiveryServiceability } = require('../services/delhiveryService');
 const { sendBookingConfirmationWhatsApp } = require('../services/whatsappService');
-const phonepeService = require('../services/phonepeService');
-const smsService = require('../services/smsService');
 const { createNotification } = require('../services/notification');
 const { calculateServiceFee } = require('../utils/feeConfig');
 const aiRouterService = require('../services/aiRouterService');
-const geminiService = require('../services/geminiService');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -643,7 +640,6 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
     } catch (_) { }
 
     const isCodAvail = servInfo?.cod !== false;
-    const isPrepaidAvail = servInfo?.prepaid !== false;
     const cheapestRate = rates?.[0]?.price || 44;
     const fastestEta = rates?.[0]?.eta || '2-3 Days';
 
@@ -1667,12 +1663,28 @@ const handleChat = async (req, res) => {
             break;
           }
 
-          // COD Wallet deduction check
+          // COD Wallet deduction check (atomic $gte guard prevents TOCTOU double-spend)
           if (isCod) {
-            if (availableWallet >= totalCodFees) {
-              // Adjust directly from wallet
-              user.walletBalance = parseFloat(Math.max(0, availableWallet - totalCodFees).toFixed(2));
-              await user.save();
+            const updatedUser = await User.findOneAndUpdate(
+              { _id: user._id, walletBalance: { $gte: totalCodFees } },
+              { $inc: { walletBalance: -totalCodFees } },
+              { new: true }
+            );
+            if (updatedUser) {
+              user.walletBalance = updatedUser.walletBalance;
+              try {
+                const { recordTransaction } = require('../services/walletService');
+                const after = Number(updatedUser.walletBalance);
+                await recordTransaction({
+                  userId: user._id,
+                  type: 'debit',
+                  amount: totalCodFees,
+                  source: 'cod_fee_deduction',
+                  description: `AI Agent COD booking fee (₹${deliveryCharge} freight + ₹${codCharge} COD)`,
+                  balanceBefore: after + totalCodFees,
+                  balanceAfter: after
+                });
+              } catch (_) {}
 
               codFeePaid = true;
               codFeePaymentMethod = 'wallet_adjustment';
@@ -1684,24 +1696,41 @@ const handleChat = async (req, res) => {
                 `⚠️ *Insufficient Wallet Balance for COD Shipment*\n\n` +
                 `COD booking requires an upfront courier fee of *₹${totalCodFees}* (Courier Delivery: ₹${deliveryCharge} + COD Handling: ₹${codCharge}).\n\n` +
                 `💼 *Current Wallet Balance:* ₹${availableWallet}\n` +
-                `🔻 *Shortfall:* ₹${totalCodFees - availableWallet}\n\n` +
+                `🔻 *Shortfall:* ₹${Math.max(0, totalCodFees - availableWallet).toFixed(2)}\n\n` +
                 `Please top up your wallet in the *Wallet* tab or switch this shipment to *Prepaid* by replying *"edit mode"*.`;
               break;
             }
           }
 
-          // Prepaid shipments: seller pays upfront courier freight from wallet; no buyer payment links
+          // Prepaid shipments: seller pays upfront courier freight from wallet atomically
           let paymentLinkUrl = '';
           if (isPrepaidOrder) {
-            if (availableWallet >= deliveryCharge) {
-              user.walletBalance = parseFloat(Math.max(0, availableWallet - deliveryCharge).toFixed(2));
-              await user.save();
+            const updatedUser = await User.findOneAndUpdate(
+              { _id: user._id, walletBalance: { $gte: deliveryCharge } },
+              { $inc: { walletBalance: -deliveryCharge } },
+              { new: true }
+            );
+            if (updatedUser) {
+              user.walletBalance = updatedUser.walletBalance;
+              try {
+                const { recordTransaction } = require('../services/walletService');
+                const after = Number(updatedUser.walletBalance);
+                await recordTransaction({
+                  userId: user._id,
+                  type: 'debit',
+                  amount: deliveryCharge,
+                  source: 'freight_deduction',
+                  description: `AI Agent Prepaid shipping freight`,
+                  balanceBefore: after + deliveryCharge,
+                  balanceAfter: after
+                });
+              } catch (_) {}
             } else {
               agentReply =
                 `⚠️ *Insufficient Wallet Balance for Prepaid Shipment*\n\n` +
                 `Prepaid shipment booking requires upfront courier delivery fee of *₹${deliveryCharge}*.\n\n` +
                 `💼 *Current Wallet Balance:* ₹${availableWallet}\n` +
-                `🔻 *Shortfall:* ₹${(deliveryCharge - availableWallet).toFixed(2)}\n\n` +
+                `🔻 *Shortfall:* ₹${Math.max(0, deliveryCharge - availableWallet).toFixed(2)}\n\n` +
                 `Please top up your wallet in the *Wallet* tab or switch this shipment to *COD* by replying *"edit mode"*.`;
               break;
             }
@@ -1875,7 +1904,7 @@ const handleChat = async (req, res) => {
 
   } catch (err) {
     console.error('[AGENT] handleChat error:', err);
-    res.status(500).json({ error: err.message || 'Agent error. Please try again.' });
+    res.status(500).json({ error: 'Agent error. Please try again.' });
   }
 };
 
@@ -1977,7 +2006,7 @@ const handleBulkUpload = async (req, res) => {
     let workbook;
     try {
       workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true, dense: true });
-    } catch (parseErr) {
+    } catch {
       return res.status(400).json({ error: 'Corrupted or unreadable Excel file. Please upload a valid .xlsx or .csv.' });
     }
 
@@ -2123,7 +2152,7 @@ const handleBulkUpload = async (req, res) => {
 
   } catch (err) {
     console.error('[AGENT] Bulk upload error:', err);
-    res.status(500).json({ error: 'Failed to parse Excel file: ' + err.message });
+    res.status(500).json({ error: 'Failed to parse Excel file.' });
   }
 };
 
@@ -2165,7 +2194,7 @@ const confirmBulkBooking = async (req, res) => {
 
   } catch (err) {
     console.error('[AGENT] confirmBulkBooking error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -2206,6 +2235,35 @@ async function processBulkRows(job, user) {
       let cfLink = { linkUrl: '', linkId: '' };
       const isCod = row.paymentMode === 'cod';
       const isPrepaid = row.paymentMode === 'prepaid';
+      const rowFreight = Math.max(35, Number(sel.price) || 40);
+      const rowCodCharge = isCod ? Math.max(0, Number(sel.codCharge) || 0) : 0;
+      const rowFeeToDebit = isCod ? (rowFreight + rowCodCharge) : (isPrepaid ? rowFreight : 0);
+
+      if (rowFeeToDebit > 0) {
+        const debitedUser = await User.findOneAndUpdate(
+          { _id: user._id, walletBalance: { $gte: rowFeeToDebit } },
+          { $inc: { walletBalance: -rowFeeToDebit } },
+          { new: true }
+        );
+        if (!debitedUser) {
+          throw new Error(`Insufficient wallet balance (required ₹${rowFeeToDebit}) for ${row.paymentMode.toUpperCase()} bulk booking.`);
+        }
+        user.walletBalance = debitedUser.walletBalance;
+        try {
+          const { recordTransaction } = require('../services/walletService');
+          const after = Number(debitedUser.walletBalance);
+          await recordTransaction({
+            userId: user._id,
+            type: 'debit',
+            amount: rowFeeToDebit,
+            source: isCod ? 'cod_fee_deduction' : 'freight_deduction',
+            description: `Bulk ${row.paymentMode.toUpperCase()} booking fee for ${shipmentId}`,
+            idempotencyKey: `BULK_FEE_${shipmentId}`,
+            balanceBefore: after + rowFeeToDebit,
+            balanceAfter: after
+          });
+        } catch (_) {}
+      }
 
       const bulkShipment = new Shipment({
         shipmentId,
@@ -2309,8 +2367,8 @@ const getBulkStatus = async (req, res) => {
       originalFileName: job.originalFileName,
       completedAt: job.completedAt
     });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  } catch {
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -2325,36 +2383,43 @@ const downloadBulkReport = async (req, res) => {
       return res.status(400).json({ error: 'Report only available after job is completed.' });
     }
 
-    const rows = job.parsedRows.map(r => ({
-      'Row #': r.rowNumber,
-      'Seller Order ID': r.sellerOrderId || '',
-      'Booking Status': r.shipmentId ? 'Booked ✅' : (r.bookingError ? 'Failed ❌' : 'Skipped'),
-      'SecureKaro Shipment ID': r.shipmentId || '',
-      'AWB Code': r.awbCode || '',
-      'Receiver Name': r.receiverName,
-      'Receiver Phone': r.receiverPhone,
-      'Receiver Email': r.receiverEmail || '',
-      'Delivery Address': r.receiverAddress,
-      'City': r.receiverCity || '',
-      'State': r.receiverState || '',
-      'Pincode': r.pincode,
-      'Item Description': r.description,
-      'Category': r.category || '',
-      'Weight (kg)': r.weightKg,
-      'Dimensions (HxWxL cm)': `${r.heightCm}x${r.widthCm}x${r.lengthCm}`,
-      'Quantity': r.quantity || 1,
-      'Declared Value (₹)': r.amount,
-      'Payment Mode': r.paymentMode,
-      'COD Amount (₹)': r.codAmount || '',
-      'Insurance': r.insuranceRequired ? 'Yes' : 'No',
-      'Return Allowed': r.returnAllowed ? 'Yes' : 'No',
-      'Preferred Carrier': r.preferredCarrier || 'auto',
-      'Carrier Assigned': r.carrierAssigned || '',
-      'Carrier Charge (₹)': r.carrierPrice || '',
-      'Payment Link': r.paymentLink || '',
-      'Special Instructions': r.specialInstructions || '',
-      'Error / Reason': r.bookingError || r.errors?.join('; ') || ''
-    }));
+    const safeCell = (v) => {
+      if (typeof v !== 'string') return v;
+      return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    };
+
+    const rows = job.parsedRows.map(r => Object.fromEntries(
+      Object.entries({
+        'Row #': r.rowNumber,
+        'Seller Order ID': r.sellerOrderId || '',
+        'Booking Status': r.shipmentId ? 'Booked ✅' : (r.bookingError ? 'Failed ❌' : 'Skipped'),
+        'SecureKaro Shipment ID': r.shipmentId || '',
+        'AWB Code': r.awbCode || '',
+        'Receiver Name': r.receiverName,
+        'Receiver Phone': r.receiverPhone,
+        'Receiver Email': r.receiverEmail || '',
+        'Delivery Address': r.receiverAddress,
+        'City': r.receiverCity || '',
+        'State': r.receiverState || '',
+        'Pincode': r.pincode,
+        'Item Description': r.description,
+        'Category': r.category || '',
+        'Weight (kg)': r.weightKg,
+        'Dimensions (HxWxL cm)': `${r.heightCm}x${r.widthCm}x${r.lengthCm}`,
+        'Quantity': r.quantity || 1,
+        'Declared Value (₹)': r.amount,
+        'Payment Mode': r.paymentMode,
+        'COD Amount (₹)': r.codAmount || '',
+        'Insurance': r.insuranceRequired ? 'Yes' : 'No',
+        'Return Allowed': r.returnAllowed ? 'Yes' : 'No',
+        'Preferred Carrier': r.preferredCarrier || 'auto',
+        'Carrier Assigned': r.carrierAssigned || '',
+        'Carrier Charge (₹)': r.carrierPrice || '',
+        'Payment Link': r.paymentLink || '',
+        'Special Instructions': r.specialInstructions || '',
+        'Error / Reason': r.bookingError || r.errors?.join('; ') || ''
+      }).map(([k, v]) => [k, safeCell(v)])
+    ));
 
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -2367,7 +2432,7 @@ const downloadBulkReport = async (req, res) => {
 
   } catch (err) {
     console.error('[AGENT] downloadBulkReport error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -2380,27 +2445,31 @@ const getCarrierRatesHandler = async (req, res) => {
       paymentMode, cod, declaredValue, amount, isSecureShipment, secureShipment,
       isReverse, shipmentType
     } = req.body;
-    if (!fromPincode || !toPincode) {
-      return res.status(400).json({ error: 'fromPincode and toPincode are required.' });
+    if (typeof fromPincode !== 'string' || typeof toPincode !== 'string' || !/^\d{6}$/.test(fromPincode.trim()) || !/^\d{6}$/.test(toPincode.trim())) {
+      return res.status(400).json({ error: 'Valid 6-digit fromPincode and toPincode are required.' });
+    }
+    const parsedWeight = Number(weightKg);
+    if (weightKg !== undefined && (!Number.isFinite(parsedWeight) || parsedWeight <= 0 || parsedWeight > 1000)) {
+      return res.status(400).json({ error: 'weightKg must be a valid positive number up to 1000.' });
     }
     const isReverseShipment = isReverse === true || isReverse === 'true' || shipmentType === 'reverse';
     const isCod = !isReverseShipment && (cod === 1 || cod === '1' || paymentMode === 'cod');
     const decVal = parseFloat(declaredValue || amount) || 0;
     const isSecure = isSecureShipment === true || isSecureShipment === 'true' || secureShipment === true || secureShipment === 'true' || isSecureShipment === 1;
     const dims = dimensions || (length && width && height ? { length, width, height } : null);
-    const quotes = await getCarrierRatesAsync(fromPincode, toPincode, parseFloat(weightKg) || 0.5, dims, isReverseShipment, isCod, decVal, isSecure);
-    const parsedWeight = parseFloat(weightKg) || 0.5;
-    const quotesWithBadges = attachSmartBadges(quotes, isCod, parsedWeight, decVal, toPincode);
-    const smartRecommendation = getSmartRecommendation(quotesWithBadges, isCod, parsedWeight, decVal, toPincode);
+    const safeWeight = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0.5;
+    const quotes = await getCarrierRatesAsync(fromPincode.trim(), toPincode.trim(), safeWeight, dims, isReverseShipment, isCod, decVal, isSecure);
+    const quotesWithBadges = attachSmartBadges(quotes, isCod, safeWeight, decVal, toPincode.trim());
+    const smartRecommendation = getSmartRecommendation(quotesWithBadges, isCod, safeWeight, decVal, toPincode.trim());
     res.json({
       quotes: quotesWithBadges,
       smartRecommendation,
-      fromZone: getPincodeInfo(fromPincode),
-      toZone: getPincodeInfo(toPincode),
+      fromZone: getPincodeInfo(fromPincode.trim()),
+      toZone: getPincodeInfo(toPincode.trim()),
       isReverse: isReverseShipment
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: process.env.NODE_ENV === 'production' ? 'Failed to calculate carrier rates.' : err.message });
   }
 };
 
@@ -2412,8 +2481,8 @@ const getSession = async (req, res) => {
     const session = await AgentSession.findOne({ sessionId, userId: req.user._id });
     if (!session) return res.status(404).json({ error: 'Session not found.' });
     res.json({ session });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  } catch {
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -2424,8 +2493,8 @@ const deleteSession = async (req, res) => {
       await AgentSession.deleteOne({ sessionId, userId: req.user._id });
     }
     res.json({ success: true, message: 'Session deleted successfully.' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  } catch {
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -2435,8 +2504,8 @@ const getAiStatus = async (req, res) => {
   try {
     const status = aiRouterService.getProviderStatus();
     res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  } catch {
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 

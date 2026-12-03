@@ -8,6 +8,34 @@ const carrierTracking = require('../services/carrierTracking');
 const { recordTransaction } = require('../services/walletService');
 const axios = require('axios');
 
+const TRACKING_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+const trackingSyncCooldowns = new Map();
+
+const shouldSyncTrackingOnRead = async (awbKey) => {
+  if (!awbKey || awbKey === 'N/A') return false;
+  const clean = String(awbKey).trim().toUpperCase();
+  try {
+    const { redisClient, isConnected } = require('../config/redis');
+    if (redisClient && isConnected()) {
+      const acquired = await redisClient.set(`tracking_sync:${clean}`, '1', 'EX', 300, 'NX');
+      return Boolean(acquired);
+    }
+  } catch (_) {}
+
+  const now = Date.now();
+  const prev = trackingSyncCooldowns.get(clean);
+  if (prev && (now - prev) < TRACKING_SYNC_COOLDOWN_MS) {
+    return false;
+  }
+  if (trackingSyncCooldowns.size > 5000) {
+    for (const [k, ts] of trackingSyncCooldowns) {
+      if (now - ts >= TRACKING_SYNC_COOLDOWN_MS) trackingSyncCooldowns.delete(k);
+    }
+  }
+  trackingSyncCooldowns.set(clean, now);
+  return true;
+};
+
 
 /**
  * Helper: Find receiver user by exact or normalized phone number
@@ -63,7 +91,7 @@ const getTrackingByAwb = async (req, res) => {
       const targetSlug = (shipment && shipment.carrierSlug) || 'delhivery';
       const hasMilestones = journey && journey.milestones && journey.milestones.length > 0;
 
-      if (!hasMilestones && targetAwb && targetAwb !== 'N/A') {
+      if (!hasMilestones && targetAwb && targetAwb !== 'N/A' && (await shouldSyncTrackingOnRead(targetAwb))) {
         try {
           const trackData = await carrierTracking.getTrackingDetails(targetSlug, targetAwb);
           if (trackData && trackData.activities && trackData.activities.length > 0) {
@@ -237,43 +265,53 @@ const handleWebhook = async (req, res) => {
     if (rawBillingAmount !== undefined && !isNaN(Number(rawBillingAmount)) && Number(rawBillingAmount) > 0) {
       const extraDebit = parseFloat(Number(rawBillingAmount).toFixed(2));
       const reportedWeight = parseFloat(req.body?.applied_weight || req.body?.billed_weight || req.body?.actual_weight || 0);
-      const seller = await User.findById(shipment.senderId);
-      if (seller) {
-        const balBefore = parseFloat((Number(seller.walletBalance) || 0).toFixed(2));
-        const balAfter = parseFloat((balBefore - extraDebit).toFixed(2));
-        seller.walletBalance = balAfter;
-        await seller.save();
-
-        await recordTransaction({
-          userId: seller._id,
-          type: 'debit',
-          amount: extraDebit,
-          source: 'weight_discrepancy',
-          description: `Courier weight adjustment debit for AWB ${awbCode} (${shipment.shipmentId})`,
-          paymentGateway: 'system',
-          balanceBefore: balBefore,
-          balanceAfter: balAfter,
-          metadata: {
-            shipmentId: shipment.shipmentId,
-            awbCode,
-            extraDebit,
-            reportedWeight,
-            declaredWeight: shipment.parcelWeight
-          }
-        });
-
-        shipment.weightDiscrepancyCharge = parseFloat(((shipment.weightDiscrepancyCharge || 0) + extraDebit).toFixed(2));
-        if (reportedWeight > 0) shipment.courierReportedWeightKg = reportedWeight;
-        shipment.weightDisputeStatus = 'Disputed';
-        await shipment.save();
-
-        await createNotification(
-          seller._id,
-          'payment',
-          `Weight Discrepancy Debit: -₹${extraDebit.toFixed(2)} (${shipment.shipmentId})`,
-          `Courier scanned higher weight (${reportedWeight}kg vs ${shipment.parcelWeight || 0.5}kg declared) on AWB ${awbCode}. Exact debit of ₹${extraDebit.toFixed(2)} applied to your wallet.`,
-          'payment'
+      const externalTxnId = req.body?.transaction_id || req.body?.txn_id || req.body?.invoice_id || `WH_TRACK_${awbCode}_${extraDebit}`;
+      const existingTx = await WalletTransaction.findOne({
+        gatewayPaymentId: externalTxnId,
+        status: 'success'
+      });
+      if (!existingTx) {
+        const updatedSeller = await User.findOneAndUpdate(
+          { _id: shipment.senderId },
+          { $inc: { walletBalance: -extraDebit } },
+          { new: true }
         );
+        if (updatedSeller) {
+          const balAfter = parseFloat((Number(updatedSeller.walletBalance) || 0).toFixed(2));
+          const balBefore = parseFloat((balAfter + extraDebit).toFixed(2));
+
+          await recordTransaction({
+            userId: updatedSeller._id,
+            type: 'debit',
+            amount: extraDebit,
+            source: 'weight_discrepancy',
+            description: `Courier weight adjustment debit for AWB ${awbCode} (${shipment.shipmentId})`,
+            paymentGateway: 'system',
+            gatewayPaymentId: externalTxnId,
+            balanceBefore: balBefore,
+            balanceAfter: balAfter,
+            metadata: {
+              shipmentId: shipment.shipmentId,
+              awbCode,
+              extraDebit,
+              reportedWeight,
+              declaredWeight: shipment.parcelWeight
+            }
+          });
+
+          shipment.weightDiscrepancyCharge = parseFloat(((shipment.weightDiscrepancyCharge || 0) + extraDebit).toFixed(2));
+          if (reportedWeight > 0) shipment.courierReportedWeightKg = reportedWeight;
+          shipment.weightDisputeStatus = 'Disputed';
+          await shipment.save();
+
+          await createNotification(
+            updatedSeller._id,
+            'payment',
+            `Weight Discrepancy Debit: -₹${extraDebit.toFixed(2)} (${shipment.shipmentId})`,
+            `Courier scanned higher weight (${reportedWeight}kg vs ${shipment.parcelWeight || 0.5}kg declared) on AWB ${awbCode}. Exact debit of ₹${extraDebit.toFixed(2)} applied to your wallet.`,
+            'payment'
+          );
+        }
       }
     }
 
@@ -385,10 +423,13 @@ const handleBillingWebhook = async (req, res) => {
     }
 
     // Atomic debit from seller's wallet
-    const balBefore = parseFloat((Number(seller.walletBalance) || 0).toFixed(2));
-    const balAfter = parseFloat((balBefore - exactAmount).toFixed(2));
-    seller.walletBalance = balAfter;
-    await seller.save();
+    const updatedSeller = await User.findOneAndUpdate(
+      { _id: seller._id },
+      { $inc: { walletBalance: -exactAmount } },
+      { new: true }
+    );
+    const balAfter = parseFloat((Number(updatedSeller?.walletBalance) || 0).toFixed(2));
+    const balBefore = parseFloat((balAfter + exactAmount).toFixed(2));
 
     // Record audited ledger transaction
     await recordTransaction({
@@ -454,8 +495,13 @@ const handleBillingWebhook = async (req, res) => {
  * @access  Public
  */
 const getPublicTracking = async (req, res) => {
-  const trackingId = (req.body?.trackingId || req.query?.trackingId || req.body?.shipmentId || req.query?.shipmentId || req.body?.awb || req.query?.awb || '').trim();
-  const phone = (req.body?.phone || req.query?.phone || '').trim();
+  const rawTrackingId = req.body?.trackingId || req.query?.trackingId || req.body?.shipmentId || req.query?.shipmentId || req.body?.awb || req.query?.awb || '';
+  const rawPhone = req.body?.phone || req.query?.phone || '';
+  if (typeof rawTrackingId !== 'string' || typeof rawPhone !== 'string') {
+    return res.status(400).json({ error: 'Invalid trackingId or phone format.' });
+  }
+  const trackingId = rawTrackingId.trim();
+  const phone = rawPhone.trim();
 
   if (!trackingId) {
     return res.status(400).json({ error: 'Shipment ID or AWB Tracking code is required.' });
@@ -504,7 +550,7 @@ const getPublicTracking = async (req, res) => {
     });
 
     // On-demand live fetch if milestones are missing or empty
-    if ((!journey || !journey.milestones || journey.milestones.length === 0) && shipment.awbCode && shipment.awbCode !== 'N/A') {
+    if ((!journey || !journey.milestones || journey.milestones.length === 0) && shipment.awbCode && shipment.awbCode !== 'N/A' && (await shouldSyncTrackingOnRead(shipment.awbCode))) {
       try {
         const trackData = await carrierTracking.getTrackingDetails(shipment.carrierSlug || 'delhivery', shipment.awbCode);
         if (trackData && trackData.activities && trackData.activities.length > 0) {
@@ -599,13 +645,13 @@ const getPublicTracking = async (req, res) => {
     const milestones = journey && journey.milestones && journey.milestones.length > 0
       ? journey.milestones
       : [
-          {
-            status: shipment.status || 'In Transit',
-            location: shipment.city || 'Regional Logistics Hub',
-            detail: `Parcel status is currently ${shipment.status || 'In Transit'}. Shipment verified and tracked.`,
-            time: shipment.updatedAt || shipment.createdAt || new Date()
-          }
-        ];
+        {
+          status: shipment.status || 'In Transit',
+          location: shipment.city || 'Regional Logistics Hub',
+          detail: `Parcel status is currently ${shipment.status || 'In Transit'}. Shipment verified and tracked.`,
+          time: shipment.updatedAt || shipment.createdAt || new Date()
+        }
+      ];
 
     return res.json({
       success: true,

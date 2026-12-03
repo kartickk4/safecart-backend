@@ -15,12 +15,14 @@ const SystemConfigSchema = new mongoose.Schema({
   returnWindowHours: {
     type: Number,
     default: 24,
-    min: 1
+    min: 1,
+    max: 720
   },
   confirmationWindowHours: {
     type: Number,
     default: 24,
-    min: 1
+    min: 1,
+    max: 720
   },
   cashbackEnabled: {
     type: Boolean,
@@ -33,35 +35,44 @@ const SystemConfigSchema = new mongoose.Schema({
   cashbackMarketingBonusMin: {
     type: Number,
     default: 1, // ₹1 min promotional cashback
-    min: 1
+    min: 1,
+    max: 500
   },
   cashbackMarketingBonusMax: {
     type: Number,
     default: 10, // ₹10 max promotional cashback
-    min: 1
+    min: 1,
+    max: 1000
   },
   cashbackMarketingBonusAmount: {
     type: Number,
-    default: 10
+    default: 10,
+    min: 0,
+    max: 1000
   },
   cashbackMinWithdrawal: {
     type: Number,
-    default: 50
+    default: 50,
+    min: 1,
+    max: 10000
   },
   sellerCashbackMin: {
     type: Number,
     default: 3, // ₹3 minimum seller cashback per completed shipment
-    min: 0
+    min: 0,
+    max: 500
   },
   sellerCashbackMax: {
     type: Number,
     default: 6, // ₹6 maximum seller cashback per completed shipment
-    min: 0
+    min: 0,
+    max: 1000
   },
   welcomeFirstOrderCashbackAmount: {
     type: Number,
     default: 50, // Flat ₹50 Welcome Cashback for new buyers on 1st order
-    min: 0
+    min: 0,
+    max: 1000
   },
   welcomeFirstOrderCashbackEnabled: {
     type: Boolean,
@@ -70,12 +81,14 @@ const SystemConfigSchema = new mongoose.Schema({
   paymentLinkCashbackAmount: {
     type: Number,
     default: 5, // Flat ₹5 for paying via Payment Link
-    min: 0
+    min: 0,
+    max: 500
   },
   deliveryConfirmCashbackAmount: {
     type: Number,
     default: 2, // Flat ₹2 for buyers on confirming delivery
-    min: 0
+    min: 0,
+    max: 500
   },
   buyerCashbackRate: {
     type: Number,
@@ -86,27 +99,32 @@ const SystemConfigSchema = new mongoose.Schema({
   buyerCashbackMaxCap: {
     type: Number,
     default: 10, // Max ₹10 cap for buyer rewards
-    min: 0
+    min: 0,
+    max: 1000
   },
   photoReviewFee: {
     type: Number,
     default: 2,
-    min: 0
+    min: 0,
+    max: 500
   },
   referralRewardAmount: {
     type: Number,
     default: 30, // ₹30 per friend referral reward upon first delivery
-    min: 0
+    min: 0,
+    max: 1000
   },
   undeliveredPenaltyReceiver: {
     type: Number,
     default: 40,
-    min: 0
+    min: 0,
+    max: 2000
   },
   undeliveredReliefSupplier: {
     type: Number,
     default: 20,
-    min: 0
+    min: 0,
+    max: 2000
   },
   mockCarrierEnabled: {
     type: Boolean,

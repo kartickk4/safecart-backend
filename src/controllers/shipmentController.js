@@ -8,9 +8,9 @@ const { createNotification } = require('../services/notification');
 const { grantDeliveryConfirmCashback, grantPrepaymentCashback } = require('../services/rewardService');
 const smsService = require('../services/smsService');
 const whatsappService = require('../services/whatsappService');
-const { getCarrierRates, getCarrierRatesAsync, getSmartRecommendation, attachSmartBadges, isODAPincode } = require('../services/carrierRateService');
+const { getCarrierRatesAsync, getSmartRecommendation } = require('../services/carrierRateService');
 const { autoScheduleCourierPickup } = require('../services/pickupService');
-const { calculateServiceFee, calculateSellerPayout } = require('../utils/feeConfig');
+const { calculateServiceFee } = require('../utils/feeConfig');
 const crypto = require('crypto');
 const { cacheManager } = require('../services/cacheManager');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
@@ -106,8 +106,10 @@ function redactShipmentForReceiver(doc) {
   delete obj.pickupRateComparison;
   delete obj.inboxQrToken;
   delete obj.deliveryOtp;
+  delete obj.deliveryOtpHash;
   delete obj.replacementQrToken;
   delete obj.replacementDeliveryOtp;
+  delete obj.replacementDeliveryOtpHash;
   delete obj.paymentLinkSmsText;
   if (obj.senderId && typeof obj.senderId === 'object') {
     obj.senderId = {
@@ -206,21 +208,20 @@ const getShipments = async (req, res) => {
       ]
     };
 
-    // Server-Side High-Efficiency Pagination
+    // Server-Side High-Efficiency Pagination (bounded to prevent resource exhaustion while preserving full unpaginated lists up to 1000)
     const totalCount = await Shipment.countDocuments(query);
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = req.query.limit
-      ? Math.min(100, Math.max(1, parseInt(req.query.limit, 10)))
-      : (req.query.page ? 20 : 0);
+    const page = Math.min(10000, Math.max(1, parseInt(req.query.page, 10) || 1));
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limit = req.query.limit !== undefined
+      ? Math.min(100, Math.max(1, Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50))
+      : (req.query.page !== undefined ? 20 : 1000);
 
-    let shipmentQuery = Shipment.find(query)
+    const skip = (page - 1) * limit;
+    const shipmentQuery = Shipment.find(query)
       .select('-parcelPhoto -defectPhoto')
-      .sort({ createdAt: -1 });
-
-    if (limit > 0) {
-      const skip = (page - 1) * limit;
-      shipmentQuery = shipmentQuery.skip(skip).limit(limit);
-    }
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
 
     const rawShipments = await shipmentQuery.lean();
     const shipments = rawShipments.map(s => {
@@ -346,10 +347,9 @@ function generateCleanAwbCode(carrierSlug) {
 const createShipment = async (req, res) => {
   const {
     receiverName, receiverPhone, receiverAddress, description, amount, city,
-    fundEscrow, carrierSlug, awbCode, returnAllowed, paymentMode,
-    isPrepaid, photoReviewEnabled, rtoProtectionEnabled,
+    carrierSlug, awbCode, returnAllowed, paymentMode,
+    photoReviewEnabled, rtoProtectionEnabled,
     senderPincode: bodyScenderPincode, receiverPincode: bodyReceiverPincode,
-    senderAddress: bodySenderAddress,
     parcelWeight: _bodyWeight,
     parcelLength: _bodyLength,
     parcelWidth: _bodyWidth,
@@ -442,6 +442,7 @@ const createShipment = async (req, res) => {
       }
     }
 
+    let serverMatchedCodCharge = 0;
     if (hasExplicitCarrier) {
       assignedCarrierSlug = carrierSlug.toLowerCase();
       assignedCarrierName = resolveCarrierBrandName(assignedCarrierSlug);
@@ -449,6 +450,7 @@ const createShipment = async (req, res) => {
         String(q.slug || '').toLowerCase() === assignedCarrierSlug ||
         String(q.baseSlug || '').toLowerCase() === assignedCarrierSlug
       );
+      serverMatchedCodCharge = Number(matchedQuote?.codCharge) || 0;
       // Always prefer server-calculated quote rate; enforce minimum floor so client cannot tamper fees down to ₹1
       const MIN_SERVER_RATE = 35;
       const clientRate = Number(req.body.deliveryCharge) || Number(req.body.freightCharge) || 0;
@@ -462,6 +464,7 @@ const createShipment = async (req, res) => {
         assignedCarrierSlug = cheapest.slug;
         assignedCarrierName = resolveCarrierBrandName(cheapest.slug, cheapest.name);
         selectedCarrierRate = cheapest.price;
+        serverMatchedCodCharge = Number(cheapest.codCharge) || 0;
         console.log(`[CARRIER] Auto-selected cheapest: ${assignedCarrierName} @ ₹${cheapest.price} (${senderPincodeForRate} → ${receiverPincodeForRate})`);
       } else {
         assignedCarrierSlug = (process.env.DEFAULT_CARRIER || 'delhivery').toLowerCase();
@@ -522,12 +525,14 @@ const createShipment = async (req, res) => {
       req.body.codFeePaymentMethod === 'settlement_deduction';
 
     if (isCod) {
-      // ── Security: clamp COD charge; client value used only as a hint ──
-      // codCharge must be >= 0 and cannot exceed a sane cap (₹5000).
+      // ── Security: prefer server-side matchedQuote.codCharge over client hint ──
       const clientCodCharge = Number(req.body.codCharge);
-      codCharge = (!isNaN(clientCodCharge) && clientCodCharge >= 0)
+      const fallbackCod = (!isNaN(clientCodCharge) && clientCodCharge >= 0)
         ? Math.min(clientCodCharge, 5000)
         : 0;
+      codCharge = serverMatchedCodCharge > 0
+        ? serverMatchedCodCharge
+        : fallbackCod;
 
       // ── Security: NEVER use client totalCharge as the authoritative fee ──
       // Always (re)compute totalCodFees from server-side deliveryCharge + codCharge.
@@ -535,8 +540,9 @@ const createShipment = async (req, res) => {
       // and used only when no server-computed rate is available.
       const serverBase = selectedCarrierRate || 40;
       if (req.body.freightCharge !== undefined) {
-        // Client sent an explicit freight — clamp to >= 0, use as delivery base
-        deliveryCharge = Math.max(0, Number(req.body.freightCharge) || serverBase);
+        // Client sent an explicit freight — clamp to >= serverBase so COD freight cannot be underpaid
+        const clientFC = Math.max(0, Number(req.body.freightCharge) || 0);
+        deliveryCharge = Math.max(clientFC, serverBase);
         totalCodFees = Math.round(deliveryCharge + codCharge);
       } else if (req.body.deliveryCharge !== undefined) {
         // Client sent deliveryCharge — clamp and prefer server rate if server rate is higher
@@ -1007,7 +1013,6 @@ const createShipment = async (req, res) => {
 const quoteCodFees = async (req, res) => {
   try {
     const {
-      amount = 0,
       senderPincode: bodySenderPincode,
       receiverPincode: bodyReceiverPincode,
       parcelWeight: bodyWeight = 0.5,
@@ -1086,7 +1091,7 @@ const quoteCodFees = async (req, res) => {
     });
   } catch (err) {
     console.error('Quote COD Fees Error:', err);
-    res.status(500).json({ error: err.message || 'Failed to quote COD fees' });
+    res.status(500).json({ error: 'Failed to quote COD fees' });
   }
 };
 
@@ -1106,10 +1111,10 @@ const fundShipment = async (req, res) => {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
-    // IDOR Protection: Verify caller is the intended receiver, sender, or admin
+    // IDOR & Role-Confusion Protection: Only the intended receiver or an Admin may fund/confirm buyer payment
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    if (!isReceiver && !isSender && req.user.role !== 'Admin') {
+    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin === true;
+    if (!isReceiver && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to fund this shipment' });
     }
 
@@ -1117,8 +1122,26 @@ const fundShipment = async (req, res) => {
       return res.status(400).json({ error: 'Shipment has already been funded or processed' });
     }
 
-    if (carrierSlug) shipment.carrierSlug = carrierSlug;
-    if (awbCode) shipment.awbCode = awbCode;
+    // Verify genuine gateway payment completion for non-admin callers
+    if (!isAdmin) {
+      const targetId = shipment.phonepeMerchantTransactionId;
+      if (!targetId) {
+        return res.status(400).json({ error: 'No active payment session found for this shipment. Please initiate payment.' });
+      }
+      try {
+        const linkDetails = await phonepeService.getPaymentStatus(targetId);
+        const isSuccess = linkDetails?.success && linkDetails?.code === 'PAYMENT_SUCCESS';
+        if (!isSuccess) {
+          return res.status(400).json({ error: 'Payment has not been confirmed by PhonePe gateway yet.' });
+        }
+      } catch (cfErr) {
+        console.error('[Fund Shipment] PhonePe verification error:', cfErr.message);
+        return res.status(502).json({ error: 'Unable to verify payment status with payment gateway.' });
+      }
+    }
+
+    if (carrierSlug && isAdmin) shipment.carrierSlug = carrierSlug;
+    if (awbCode && isAdmin) shipment.awbCode = awbCode;
 
     const updatedShipment = await executeOrderPaymentAndCourierBooking(shipment, req.body);
     res.json(updatedShipment);
@@ -1287,34 +1310,30 @@ const publicPayShipment = async (req, res) => {
 
     // Verify with PhonePe that the payment was genuinely completed
     const targetId = shipment.phonepeMerchantTransactionId;
-    if (process.env.NODE_ENV !== 'test') {
-      if (!targetId) {
+    if (!targetId) {
+      return res.status(400).json({
+        error: 'No active payment session found for this shipment. Please initiate payment.'
+      });
+    }
+    try {
+      const linkDetails = await phonepeService.getPaymentStatus(targetId);
+      const isSuccess = linkDetails?.success && linkDetails?.code === 'PAYMENT_SUCCESS';
+      if (!isSuccess) {
         return res.status(400).json({
-          error: 'No active payment session found for this shipment. Please initiate payment.',
-          paymentLink: shipment.paymentLink
+          error: 'Payment has not been confirmed by PhonePe gateway yet. Please complete checkout.'
         });
       }
-      try {
-        const linkDetails = await phonepeService.getPaymentStatus(targetId);
-        const isSuccess = linkDetails?.success && linkDetails?.code === 'PAYMENT_SUCCESS';
-        if (!isSuccess) {
-          return res.status(400).json({
-            error: 'Payment has not been confirmed by PhonePe gateway yet. Please complete checkout.',
-            paymentLink: shipment.paymentLink
-          });
-        }
-      } catch (cfErr) {
-        console.error('[Public Pay] PhonePe status verification error:', cfErr.message);
-        return res.status(502).json({
-          error: 'Unable to verify payment status with payment gateway. Please try again in a few moments.'
-        });
-      }
+    } catch (cfErr) {
+      console.error('[Public Pay] PhonePe status verification error:', cfErr.message);
+      return res.status(502).json({
+        error: 'Unable to verify payment status with payment gateway. Please try again in a few moments.'
+      });
     }
 
     const updatedShipment = await executeOrderPaymentAndCourierBooking(shipment, {
-      transactionRef: targetId || req.body.transactionRef || `PAY_${Date.now()}`,
-      gateway: req.body.gateway || 'integrated_gateway',
-      carrierSlug: req.body.carrierSlug
+      transactionRef: targetId,
+      gateway: 'phonepe',
+      carrierSlug: shipment.carrierSlug
     });
 
     res.status(200).json({
@@ -1403,7 +1422,7 @@ const paymentWebhookHandler = async (req, res) => {
       let phonepePayload = {};
       try {
         phonepePayload = JSON.parse(Buffer.from(base64Response, 'base64').toString('utf8'));
-      } catch (err) {
+      } catch {
         return res.status(400).json({ error: 'Malformed PhonePe payload' });
       }
 
@@ -1416,7 +1435,10 @@ const paymentWebhookHandler = async (req, res) => {
         return res.status(200).json({ status: 'OK', note: 'Non-success acknowledged' });
       }
 
-      if (phonepeTxId && (await isPhonepeEventProcessed(phonepeTxId))) {
+      if (!phonepeTxId) {
+        return res.status(400).json({ error: 'Missing gateway transactionId' });
+      }
+      if (await isPhonepeEventProcessed(phonepeTxId)) {
         console.log(`[PhonePe Webhook] Duplicate transaction ignored (idempotent): ${phonepeTxId}`);
         return res.status(200).json({ status: 'OK', note: 'Transaction already processed' });
       }
@@ -1431,23 +1453,27 @@ const paymentWebhookHandler = async (req, res) => {
       if (shipment) {
         const paidRupees = Number(data?.amount || 0) / 100;
         const expected = Number(shipment.amount || shipment.escrowAmount || 0);
-        if (expected > 0 && paidRupees > 0 && Math.abs(paidRupees - expected) > 1.0) {
+        if (expected > 0 && (paidRupees <= 0 || Math.abs(paidRupees - expected) > 1.0)) {
           console.warn(`[PhonePe Webhook Security Alert] Amount mismatch for ${shipment.shipmentId}: Paid ₹${paidRupees}, expected ₹${expected}`);
           return res.status(400).json({ error: 'Payment amount mismatch' });
         }
 
+        // Mark processed BEFORE executing booking to close concurrent webhook TOCTOU window
+        await markPhonepeEventProcessed(phonepeTxId);
+
         if (!shipment.receiverPaymentDone) {
-          shipment.phonepeTransactionId = phonepeTxId || '';
+          shipment.phonepeTransactionId = phonepeTxId;
           shipment.phonepeMerchantTransactionId = merchantTxId || '';
           await executeOrderPaymentAndCourierBooking(shipment, {
-            transactionRef: phonepeTxId || merchantTxId || `PP_${Date.now()}`,
+            transactionRef: phonepeTxId,
             gateway: 'phonepe_webhook'
           });
           console.log(`[Shipment Payment Webhook] PhonePe payment verified and courier booked for ${shipment.shipmentId}`);
         }
+      } else {
+        await markPhonepeEventProcessed(phonepeTxId);
       }
 
-      if (phonepeTxId) await markPhonepeEventProcessed(phonepeTxId);
       return res.status(200).json({ status: 'OK' });
     }
 
@@ -1606,10 +1632,11 @@ const dispatchShipment = async (req, res) => {
       }
 
       // In-app notification for receiver if registered on SecureKaro
-      if (rawPhone.length >= 10) {
+      const cleanLast10 = rawPhone.replace(/\D/g, '').slice(-10);
+      if (cleanLast10.length === 10) {
         try {
           const receiverUser = await User.findOne({
-            phone: new RegExp(rawPhone.slice(-10) + '$')
+            phone: new RegExp(cleanLast10 + '$')
           });
           if (receiverUser && receiverUser._id) {
             await createNotification(
@@ -1712,9 +1739,10 @@ const markUndelivered = async (req, res) => {
     }
 
     const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = isAuthorizedReceiver(req.user, shipment);
+    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin === true;
 
-    if (!isSender && !isReceiver && req.user.role !== 'Admin') {
+    // Only sender/supplier or Admin may mark undelivered (prevents receiver from forcing seller RTO wallet debits)
+    if (!isSender && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to report undelivered status for this shipment' });
     }
 
@@ -1810,13 +1838,23 @@ const requestReturn = async (req, res) => {
         error: 'Uploading photo proof of the package/item is mandatory for refund, partial return, and replacement requests.'
       });
     }
+    const cleanDefectPhoto = defectPhotoUrl.trim();
+    if (cleanDefectPhoto.startsWith('data:')) {
+      const { validateBase64Payload } = require('../middleware/fileSecurity');
+      const b64Check = validateBase64Payload(cleanDefectPhoto);
+      if (!b64Check.valid) {
+        return res.status(400).json({ error: b64Check.error || 'Invalid defect photo format.' });
+      }
+    } else if (!/^https?:\/\//i.test(cleanDefectPhoto) && !cleanDefectPhoto.startsWith('/api/v1/upload/file/')) {
+      return res.status(400).json({ error: 'Invalid defect photo URL protocol.' });
+    }
 
     const updatedShipment = await escrow.requestReturnEscrow(
       id,
       req.user._id,
       reason || 'Receiver requested return',
       returnType || 'full_refund',
-      defectPhotoUrl || '',
+      cleanDefectPhoto,
       defectDescription || ''
     );
     res.json(updatedShipment);
@@ -2139,8 +2177,11 @@ const closeReturnWindowHandler = async (req, res) => {
  */
 const simulateDelivered = async (req, res) => {
   try {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(403).json({ error: 'Delivery simulation is disabled in production.' });
+    }
     // H-04: simulateDelivered must ALWAYS be strictly restricted to platform administrators
-    if (!req.user?.isAdmin) {
+    if (!req.user?.isAdmin && req.user?.role !== 'Admin' && req.user?.role !== 'super_admin') {
       return res.status(403).json({ error: 'Administrative privileges required to simulate delivery.' });
     }
 
@@ -2300,10 +2341,12 @@ const getSupplierReturnOrders = async (req, res) => {
       .sort({ updatedAt: -1 })
       .lean();
 
+    const safeReturnOrders = returnShipments.map(s => redactShipmentForReceiver(s));
+
     res.json({
       success: true,
-      count: returnShipments.length,
-      returnOrders: returnShipments
+      count: safeReturnOrders.length,
+      returnOrders: safeReturnOrders
     });
   } catch (error) {
     console.error('Get Supplier Return Orders Error:', error.message);
@@ -2318,7 +2361,7 @@ const getSupplierReturnOrders = async (req, res) => {
  */
 const getReceiverReturnOrders = async (req, res) => {
   try {
-    const userPhone = req.user.phone;
+    const userPhone = req.user.isPhoneVerified ? req.user.phone : null;
     const phoneList = [];
     if (userPhone && userPhone.trim()) {
       const raw = userPhone.trim();
@@ -2351,10 +2394,12 @@ const getReceiverReturnOrders = async (req, res) => {
       .sort({ updatedAt: -1 })
       .lean();
 
+    const safeReturnOrders = returnShipments.map(s => redactShipmentForReceiver(s));
+
     res.json({
       success: true,
-      count: returnShipments.length,
-      returnOrders: returnShipments
+      count: safeReturnOrders.length,
+      returnOrders: safeReturnOrders
     });
   } catch (error) {
     console.error('Get Receiver Return Orders Error:', error.message);
@@ -2505,6 +2550,11 @@ const uploadParcelPhoto = async (req, res) => {
 
     let finalPhotoUrl = trimmedPhoto;
     if (isDataUri) {
+      const { validateBase64Payload } = require('../middleware/fileSecurity');
+      const base64Check = validateBase64Payload(trimmedPhoto);
+      if (!base64Check.valid) {
+        return res.status(400).json({ error: base64Check.error || 'Invalid or unsupported image format.' });
+      }
       try {
         const { uploadBase64ToR2 } = require('../services/r2Service');
         const uploadRes = await uploadBase64ToR2(trimmedPhoto, 'parcels');
@@ -2721,7 +2771,6 @@ const getQrLabel = async (req, res) => {
 
     if (!shipment.inboxQrToken) {
       const qrToken = crypto.randomBytes(20).toString('hex');
-      const otp = String(crypto.randomInt(100000, 1000000));
       shipment.inboxQrToken = qrToken;
       shipment.inboxQrGeneratedAt = new Date();
       shipment.inboxQrUsed = false;
@@ -2813,7 +2862,7 @@ const getReplacementQrLabel = async (req, res) => {
 const publicQrGetInfo = async (req, res) => {
   try {
     const token = req.params.token || req.query.qr || req.query.token;
-    if (!token || token === 'undefined') {
+    if (typeof token !== 'string' || !token.trim() || token === 'undefined') {
       return res.status(400).json({ error: 'Invalid QR code token.' });
     }
 
@@ -2852,7 +2901,6 @@ const publicQrGetInfo = async (req, res) => {
         inboxQrConfirmedAt: shipment.replacementQrConfirmedAt,
         receiverName: shipment.receiverName ? shipment.receiverName.split(' ')[0] : 'Receiver',
         maskedPhone,
-        last4,
         cashbackEligible: false,
         cashbackPreview: null
       });
@@ -2895,7 +2943,6 @@ const publicQrGetInfo = async (req, res) => {
       inboxQrConfirmedAt: shipment.inboxQrConfirmedAt,
       receiverName: shipment.receiverName ? shipment.receiverName.split(' ')[0] : 'Receiver',
       maskedPhone,
-      last4,
       // Cashback metadata (shown as teaser — exact amount only revealed after confirm)
       cashbackEligible: cashbackWindowOpen,
       cashbackWindowExpiresAt,
@@ -2937,12 +2984,13 @@ const publicQrSendOtp = async (req, res) => {
     const cleanInput = phone.replace(/\D/g, '');
     const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
     const fullMatch =
-      cleanInput === cleanStored ||
-      cleanInput === `91${cleanStored}` ||
-      `91${cleanInput}` === cleanStored;
-    const last4Match = cleanInput.length === 4 && cleanStored.endsWith(cleanInput);
+      cleanInput.length >= 10 && (
+        cleanInput === cleanStored ||
+        cleanInput === `91${cleanStored}` ||
+        `91${cleanInput}` === cleanStored
+      );
 
-    if (!fullMatch && !last4Match) {
+    if (!fullMatch) {
       return res.status(403).json({
         error: 'Mobile number does not match the registered receiver for this order. Please check and try again.'
       });
@@ -2960,7 +3008,7 @@ const publicQrSendOtp = async (req, res) => {
       }
       const otp = String(crypto.randomInt(100000, 1000000));
       shipment.replacementDeliveryOtp = otp;
-      shipment.replacementDeliveryOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
+      shipment.replacementDeliveryOtpExpiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 min
       shipment.replacementDeliveryOtpUsed = false;
       await shipment.save();
 
@@ -2982,7 +3030,7 @@ const publicQrSendOtp = async (req, res) => {
       return res.json({
         success: true,
         isReplacement: true,
-        message: `Replacement delivery OTP sent to your WhatsApp on number ending in ${cleanStored.slice(-4)}. Valid for 10 minutes.`,
+        message: `Replacement delivery OTP sent to your WhatsApp on number ending in ${cleanStored.slice(-4)}. Valid for 3 minutes.`,
         shipment: {
           shipmentId: shipment.shipmentId,
           receiverName: shipment.receiverName,
@@ -3012,7 +3060,7 @@ const publicQrSendOtp = async (req, res) => {
     // ── Generate & store OTP ─────────────────────────────────────────────────
     const otp = String(crypto.randomInt(100000, 1000000));
     shipment.deliveryOtp = otp;
-    shipment.deliveryOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
+    shipment.deliveryOtpExpiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 min
     shipment.deliveryOtpUsed = false;
     await shipment.save();
 
@@ -3032,7 +3080,7 @@ const publicQrSendOtp = async (req, res) => {
       console.warn('[Delivery OTP WhatsApp error]:', waErr.message);
     }
 
-    console.log(`[QR OTP] Sent OTP ${otp} to receiver of shipment ${shipment.shipmentId}`);
+    console.log(`[QR OTP] Sent OTP to receiver of shipment ${shipment.shipmentId}`);
 
     const isReturnable = shipment.returnAllowed !== false &&
       !shipment.returnWindowClosed &&
@@ -3041,7 +3089,7 @@ const publicQrSendOtp = async (req, res) => {
 
     res.json({
       success: true,
-      message: `OTP sent to your registered mobile number ending in ${cleanStored.slice(-4)}. Valid for 10 minutes.`,
+      message: `OTP sent to your registered mobile number ending in ${cleanStored.slice(-4)}. Valid for 3 minutes.`,
       shipment: {
         shipmentId: shipment.shipmentId,
         receiverName: shipment.receiverName,
@@ -3055,9 +3103,7 @@ const publicQrSendOtp = async (req, res) => {
         returnWindowClosed: shipment.returnWindowClosed,
         isReturnable,
         status: shipment.status
-      },
-      // In dev/demo mode expose OTP in response so it can be tested without SMS
-      ...(process.env.NODE_ENV !== 'production' && { _devOtp: otp })
+      }
     });
   } catch (err) {
     console.error('Public QR Send OTP Error:', err);
@@ -3107,11 +3153,12 @@ const publicQrConfirm = async (req, res) => {
       const cleanInput = phone.replace(/\D/g, '');
       const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
       const fullMatch =
-        cleanInput === cleanStored ||
-        cleanInput === `91${cleanStored}` ||
-        `91${cleanInput}` === cleanStored;
-      const last4Match = cleanInput.length === 4 && cleanStored.endsWith(cleanInput);
-      if (!fullMatch && !last4Match) {
+        cleanInput.length >= 10 && (
+          cleanInput === cleanStored ||
+          cleanInput === `91${cleanStored}` ||
+          `91${cleanInput}` === cleanStored
+        );
+      if (!fullMatch) {
         return res.status(403).json({ error: 'Phone number mismatch. Please use the same number you used to request the OTP.' });
       }
     }
@@ -3125,8 +3172,8 @@ const publicQrConfirm = async (req, res) => {
           confirmedAt: shipment.replacementQrConfirmedAt || shipment.replacementDeliveredAt
         });
       }
-      if (!shipment.replacementDeliveryOtp || shipment.replacementDeliveryOtp !== otp.trim()) {
-        return res.status(400).json({ error: 'Incorrect replacement verification OTP. Please check the code sent to your phone.' });
+      if ((shipment.replacementDeliveryOtpAttempts || 0) >= 5) {
+        return res.status(429).json({ error: 'Too many failed replacement OTP attempts. Please request a new OTP.' });
       }
       if (shipment.replacementDeliveryOtpUsed) {
         return res.status(400).json({ error: 'This replacement OTP has already been used.' });
@@ -3135,13 +3182,51 @@ const publicQrConfirm = async (req, res) => {
         return res.status(400).json({ error: 'Replacement OTP has expired. Please request a new one.' });
       }
 
-      shipment.replacementDeliveryOtpUsed = true;
-      shipment.replacementQrUsed = true;
-      shipment.replacementQrConfirmedAt = new Date();
-      await shipment.save();
+      const expectedRepHash = typeof Shipment.computeShipmentOtpHash === 'function'
+        ? Shipment.computeShipmentOtpHash(shipment.shipmentId, otp.trim())
+        : '';
+      const hasRepHash = Boolean(shipment.replacementDeliveryOtpHash && expectedRepHash);
+      const repMatches = hasRepHash
+        ? (
+            shipment.replacementDeliveryOtpHash.length === expectedRepHash.length &&
+            crypto.timingSafeEqual(Buffer.from(shipment.replacementDeliveryOtpHash), Buffer.from(expectedRepHash))
+          )
+        : Boolean(shipment.replacementDeliveryOtp && shipment.replacementDeliveryOtp === otp.trim());
+
+      if (!repMatches) {
+        const incRep = await Shipment.findOneAndUpdate(
+          { _id: shipment._id },
+          { $inc: { replacementDeliveryOtpAttempts: 1 } },
+          { new: true }
+        );
+        if (incRep && incRep.replacementDeliveryOtpAttempts >= 5) {
+          await Shipment.updateOne({ _id: shipment._id }, { $set: { replacementDeliveryOtpUsed: true } });
+          return res.status(429).json({ error: 'Too many failed replacement OTP attempts. Please request a new OTP.' });
+        }
+        return res.status(400).json({ error: 'Incorrect replacement verification OTP. Please check the code sent to your phone.' });
+      }
+
+      const consumedRep = await Shipment.findOneAndUpdate(
+        {
+          _id: shipment._id,
+          replacementDeliveryOtpUsed: { $ne: true },
+          replacementQrUsed: { $ne: true }
+        },
+        {
+          $set: {
+            replacementDeliveryOtpUsed: true,
+            replacementQrUsed: true,
+            replacementQrConfirmedAt: new Date()
+          }
+        },
+        { new: true }
+      );
+      if (!consumedRep) {
+        return res.status(400).json({ error: 'This replacement OTP has already been used.' });
+      }
 
       // Release escrow to seller and complete the replacement order
-      await escrow.confirmReplacementDelivery(shipment.shipmentId);
+      await escrow.confirmReplacementDelivery(shipment.shipmentId, null, { viaQrOtp: true });
 
       return res.json({
         success: true,
@@ -3154,8 +3239,8 @@ const publicQrConfirm = async (req, res) => {
     }
 
     // ── ORIGINAL PARCEL OTP Verification ────────────────────────────────────
-    if (!shipment.deliveryOtp || shipment.deliveryOtp !== otp.trim()) {
-      return res.status(400).json({ error: 'Incorrect OTP. Please check the code sent to your phone and try again.' });
+    if ((shipment.deliveryOtpAttempts || 0) >= 5) {
+      return res.status(429).json({ error: 'Too many failed OTP attempts. Please request a new OTP.' });
     }
     if (shipment.deliveryOtpUsed) {
       return res.status(400).json({ error: 'This OTP has already been used.' });
@@ -3164,7 +3249,42 @@ const publicQrConfirm = async (req, res) => {
       return res.status(400).json({ error: 'OTP has expired. Please go back and request a new one.' });
     }
 
-    // Mark OTP used regardless of action
+    const expectedOtpHash = typeof Shipment.computeShipmentOtpHash === 'function'
+      ? Shipment.computeShipmentOtpHash(shipment.shipmentId, otp.trim())
+      : '';
+    const hasOtpHash = Boolean(shipment.deliveryOtpHash && expectedOtpHash);
+    const otpMatches = hasOtpHash
+      ? (
+          shipment.deliveryOtpHash.length === expectedOtpHash.length &&
+          crypto.timingSafeEqual(Buffer.from(shipment.deliveryOtpHash), Buffer.from(expectedOtpHash))
+        )
+      : Boolean(shipment.deliveryOtp && shipment.deliveryOtp === otp.trim());
+
+    if (!otpMatches) {
+      const incOtp = await Shipment.findOneAndUpdate(
+        { _id: shipment._id },
+        { $inc: { deliveryOtpAttempts: 1 } },
+        { new: true }
+      );
+      if (incOtp && incOtp.deliveryOtpAttempts >= 5) {
+        await Shipment.updateOne({ _id: shipment._id }, { $set: { deliveryOtpUsed: true } });
+        return res.status(429).json({ error: 'Too many failed OTP attempts. Please request a new OTP.' });
+      }
+      return res.status(400).json({ error: 'Incorrect OTP. Please check the code sent to your phone and try again.' });
+    }
+
+    // Atomically mark OTP used so concurrent QR confirms cannot reuse the same OTP
+    const consumedDeliveryOtp = await Shipment.findOneAndUpdate(
+      {
+        _id: shipment._id,
+        deliveryOtpUsed: { $ne: true }
+      },
+      { $set: { deliveryOtpUsed: true } },
+      { new: true }
+    );
+    if (!consumedDeliveryOtp) {
+      return res.status(400).json({ error: 'This OTP has already been used.' });
+    }
     shipment.deliveryOtpUsed = true;
 
     // ── ACTION: Return Request ───────────────────────────────────────────────
@@ -3197,6 +3317,16 @@ const publicQrConfirm = async (req, res) => {
           error: 'Uploading photo proof of the package/item is mandatory for refund, partial return, and replacement requests.'
         });
       }
+      const cleanDefectPhoto = defectPhotoUrl.trim();
+      if (cleanDefectPhoto.startsWith('data:')) {
+        const { validateBase64Payload } = require('../middleware/fileSecurity');
+        const b64Check = validateBase64Payload(cleanDefectPhoto);
+        if (!b64Check.valid) {
+          return res.status(400).json({ error: b64Check.error || 'Invalid defect photo format.' });
+        }
+      } else if (!/^https?:\/\//i.test(cleanDefectPhoto) && !cleanDefectPhoto.startsWith('/api/v1/upload/file/')) {
+        return res.status(400).json({ error: 'Invalid defect photo URL protocol.' });
+      }
 
       shipment.returnRequested = true;
       shipment.returnRequestedAt = new Date();
@@ -3206,9 +3336,7 @@ const publicQrConfirm = async (req, res) => {
       shipment.returnReason = finalReason;
       shipment.returnType = finalType;
 
-      if (defectPhotoUrl) {
-        shipment.defectPhotoUrl = defectPhotoUrl;
-      }
+      shipment.defectPhotoUrl = cleanDefectPhoto;
       if (comments || defectDescription) {
         shipment.defectDescription = comments || defectDescription;
       }
@@ -3435,7 +3563,11 @@ const convertToCSV = (items, fields) => {
       if (val === null || val === undefined) val = '';
       if (val instanceof Date) val = val.toISOString().split('T')[0];
       if (typeof val === 'object') val = JSON.stringify(val);
-      val = String(val).replace(/"/g, '""');
+      let strVal = String(val);
+      if (/^[=+\-@\t\r]/.test(strVal)) {
+        strVal = `'${strVal}`;
+      }
+      val = strVal.replace(/"/g, '""');
       return `"${val}"`;
     }).join(',');
   });
@@ -3452,7 +3584,7 @@ const exportUserShipments = async (req, res) => {
     const userPhone = req.user.isPhoneVerified ? req.user.phone : null;
     const userIds = await getLinkedUserIds(req.user);
     const userIdSet = new Set(userIds.map(u => String(u)));
-    const { format = 'csv', type = 'tax' } = req.query;
+    const { format = 'csv' } = req.query;
 
     const query = {
       $or: [
@@ -3466,6 +3598,7 @@ const exportUserShipments = async (req, res) => {
       .select('-parcelPhoto -defectPhoto')
       .populate('senderId', 'fullName businessName email phone')
       .sort({ createdAt: -1 })
+      .limit(5000)
       .lean();
 
     const shipments = rawShipments.map(s => {
@@ -3527,7 +3660,7 @@ const exportUserShipments = async (req, res) => {
     });
   } catch (error) {
     console.error('Export User Shipments Error:', error);
-    res.status(500).json({ error: 'Failed to export shipments data', details: error.message });
+    res.status(500).json({ error: 'Failed to export shipments data' });
   }
 };
 
@@ -3542,7 +3675,7 @@ const exportUserShipments = async (req, res) => {
 const uploadWeightShieldProof = async (req, res) => {
   try {
     const id = req.params.id.toUpperCase();
-    const { scalePhotoUrl, weightKg, lengthCm, widthCm, heightCm } = req.body;
+    const { scalePhotoUrl, lengthCm, widthCm, heightCm } = req.body;
 
     const shipment = await Shipment.findOne({ shipmentId: id });
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
@@ -3552,8 +3685,21 @@ const uploadWeightShieldProof = async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to update Weight Shield proof for this shipment' });
     }
 
-    if (scalePhotoUrl) {
-      shipment.packingScalePhotoUrl = scalePhotoUrl;
+    if (scalePhotoUrl !== undefined && scalePhotoUrl !== null && scalePhotoUrl !== '') {
+      if (typeof scalePhotoUrl !== 'string') {
+        return res.status(400).json({ error: 'Invalid scalePhotoUrl format.' });
+      }
+      const trimmedScaleUrl = scalePhotoUrl.trim();
+      if (/^data:image\//i.test(trimmedScaleUrl)) {
+        const { validateBase64Payload } = require('../middleware/fileSecurity');
+        const check = validateBase64Payload(trimmedScaleUrl);
+        if (!check.valid) {
+          return res.status(400).json({ error: check.error || 'Invalid scale photo data URI.' });
+        }
+      } else if (!/^https?:\/\//i.test(trimmedScaleUrl)) {
+        return res.status(400).json({ error: 'scalePhotoUrl must be an http(s) URL or valid image data URI.' });
+      }
+      shipment.packingScalePhotoUrl = trimmedScaleUrl;
       shipment.packingScalePhotoUploadedAt = new Date();
     }
 
@@ -3584,7 +3730,7 @@ const uploadWeightShieldProof = async (req, res) => {
     });
   } catch (err) {
     console.error('Upload Weight Shield Proof Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3641,7 +3787,7 @@ const fileWeightDispute = async (req, res) => {
     });
   } catch (err) {
     console.error('File Weight Dispute Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3676,7 +3822,7 @@ const getWeightDisputeEvidence = async (req, res) => {
     });
   } catch (err) {
     console.error('Get Weight Dispute Evidence Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3734,7 +3880,7 @@ const triggerNdrAlert = async (req, res) => {
     });
   } catch (err) {
     console.error('Trigger NDR Alert Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3746,7 +3892,7 @@ const triggerNdrAlert = async (req, res) => {
 const publicNdrResolve = async (req, res) => {
   try {
     const id = req.params.id.toUpperCase();
-    const { choice, slot, newAddress, comments, phoneLast4, token } = req.body;
+    const { choice, slot, newAddress, phoneLast4, token } = req.body;
 
     const shipment = await Shipment.findOne({ shipmentId: id });
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
@@ -3759,6 +3905,10 @@ const publicNdrResolve = async (req, res) => {
 
     if (!hasValidPhone && !hasValidToken) {
       return res.status(403).json({ error: 'Verification required: provide the full 10-digit recipient phone number or a valid tracking token.' });
+    }
+
+    if (['Delivered', 'Released', 'Cancelled', 'Returned & Refunded', 'Refunded'].includes(shipment.status)) {
+      return res.status(400).json({ error: `Cannot reschedule NDR for shipment in '${shipment.status}' state.` });
     }
 
     shipment.ndrStatus = 'Buyer_Rescheduled';
@@ -3796,7 +3946,7 @@ const publicNdrResolve = async (req, res) => {
     });
   } catch (err) {
     console.error('Public NDR Resolve Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3820,7 +3970,7 @@ const getNdrShipments = async (req, res) => {
     });
   } catch (err) {
     console.error('Get NDR Shipments Error:', err);
-    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 
@@ -3836,9 +3986,62 @@ const { streamShippingLabelPdf } = require('../services/labelPdfService');
  * Fetches an external carrier label PDF server-side and streams it directly
  * to avoid browser CORS blocks on cross-origin 302 redirects during blob XHR downloads.
  */
+function isSafeExternalLabelUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  let host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.startsWith('::ffff:')) {
+    // Reject all IPv6-mapped IPv4 literals targeting loopback, private, link-local, or CGNAT ranges
+    const mapped = host.slice(7);
+    if (
+      /^127\.|^10\.|^192\.168\.|^169\.254\.|^0\.|^172\.(1[6-9]|2\d|3[0-1])\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(mapped) ||
+      /^7f|^0a|^c0a8:|^a9fe:|^0+:/i.test(mapped)
+    ) {
+      return false;
+    }
+    host = mapped;
+  }
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^0\./.test(host) ||
+    /^fc00:|^fd00:|^fe80:/i.test(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 async function streamRemoteLabelPdf(url, shipmentId, res) {
+  if (!isSafeExternalLabelUrl(url)) {
+    throw new Error('Blocked unsafe external label URL');
+  }
   const axios = require('axios');
-  const pdfRes = await axios.get(url, { responseType: 'arraybuffer', timeout: 15000 });
+  const pdfRes = await axios.get(url, {
+    responseType: 'arraybuffer',
+    timeout: 15000,
+    maxRedirects: 3,
+    beforeRedirect: (options) => {
+      const nextUrl = options?.href || (options?.protocol && options?.hostname ? `${options.protocol}//${options.hostname}${options.path || ''}` : '');
+      if (!isSafeExternalLabelUrl(nextUrl)) {
+        throw new Error('Blocked unsafe external label redirect');
+      }
+    }
+  });
   const contentType = String(pdfRes.headers?.['content-type'] || 'application/pdf').toLowerCase();
   if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
     throw new Error(`Unexpected label content-type: ${contentType}`);
@@ -4040,8 +4243,6 @@ const getPrintableShippingLabel = async (req, res) => {
     const safeSenderPhone  = escHtml(senderPhone);
     const safeSenderAddr   = escHtml(senderAddr);
     const safeSenderPin    = escHtml(senderPin);
-    const safeOrderAmount  = escHtml(String(shipment.orderAmount || ''));
-    const safeCity         = escHtml(shipment.city || '');
     const safeReceiverPin  = escHtml(shipment.receiverPincode || '');
 
     const html = `<!DOCTYPE html>

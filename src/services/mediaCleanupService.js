@@ -14,7 +14,7 @@ const extractR2KeyFromUrl = (url) => {
   // Don't process Base64 strings or placeholders
   if (trimmed.startsWith('data:') || trimmed.startsWith('DELETED_')) return null;
 
-  const match = trimmed.match(/(parcels|defects|labels|proofs)\/[a-zA-Z0-9_.-]+/);
+  const match = trimmed.match(/(parcels|defects|labels|proofs)\/[a-zA-Z0-9_./-]+/);
   return match ? match[0] : null;
 };
 
@@ -66,15 +66,12 @@ const cleanupCompletedShipmentPhotos = async (retentionDays = 7) => {
       s.defectPhotoUrl
     ].filter(Boolean);
 
-    let hadDeletions = false;
-
     for (const url of urlsToDelete) {
       const key = extractR2KeyFromUrl(url);
       if (key) {
         try {
           await deleteFromR2(key);
           deletedPhotosCount++;
-          hadDeletions = true;
           console.log(`[R2 MEDIA CLEANUP] Deleted key "${key}" from Cloudflare R2 for shipment #${s.shipmentId}`);
         } catch (delErr) {
           failedDeletionsCount++;

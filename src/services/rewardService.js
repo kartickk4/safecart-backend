@@ -1,7 +1,39 @@
 const User = require('../models/User');
 const Reward = require('../models/Reward');
 const SystemConfig = require('../models/SystemConfig');
+const WalletTransaction = require('../models/WalletTransaction');
 const { createNotification } = require('./notification');
+
+const recordCashbackLedger = async ({
+  userId,
+  amount,
+  balBefore,
+  balAfter,
+  category,
+  shipmentId,
+  description
+}) => {
+  try {
+    await WalletTransaction.create({
+      userId,
+      sellerId: userId,
+      walletType: 'buyer_cashback',
+      type: 'credit',
+      amount,
+      source: 'cashback_reward',
+      idempotencyKey: `CASHBACK_${category}_${shipmentId}_${userId}`,
+      description,
+      balanceBefore: balBefore,
+      balanceAfter: balAfter,
+      status: 'success',
+      metadata: { category, shipmentId }
+    });
+  } catch (txErr) {
+    if (txErr?.code !== 11000) {
+      console.warn('[Reward Service] WalletTransaction ledger note:', txErr.message);
+    }
+  }
+};
 
 /**
 /**
@@ -94,13 +126,8 @@ const grantSellerCashback = async (shipmentId) => {
       return null;
     }
 
-    // Configurable flat amount in rupees for sellers (default: ₹3 to ₹6)
-    let minAmt = 3;
-    let maxAmt = 6;
     try {
-      const config = await SystemConfig.findOne({ configKey: 'GLOBAL_CONFIG' });
-      if (config?.sellerCashbackMin !== undefined) minAmt = Number(config.sellerCashbackMin);
-      if (config?.sellerCashbackMax !== undefined) maxAmt = Number(config.sellerCashbackMax);
+      await SystemConfig.findOne({ configKey: 'GLOBAL_CONFIG' });
     } catch (cErr) {
       console.warn('[Reward Service] Config lookup fallback for seller cashback amount:', cErr.message);
     }
@@ -108,14 +135,18 @@ const grantSellerCashback = async (shipmentId) => {
     // Determine cashback amount in rupees (85% ₹7-8, 10% ₹8-9, 5% ₹10)
     const cashbackAmount = generateWeightedCashback();
 
-    // Credit seller cashback balance
-    seller.cashbackBalance = parseFloat(((seller.cashbackBalance || 0) + cashbackAmount).toFixed(2));
-    seller.totalCashbackEarned = parseFloat(((seller.totalCashbackEarned || 0) + cashbackAmount).toFixed(2));
-    await seller.save();
+    // Credit seller cashback balance atomically
+    const sellerBefore = await User.findOneAndUpdate(
+      { _id: seller._id },
+      { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
+      { new: false }
+    );
+    const balBefore = Number(sellerBefore?.cashbackBalance ?? seller.cashbackBalance) || 0;
+    const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
+    seller.cashbackBalance = balAfter;
 
     // Record on shipment model
-    shipment.supplierCashbackPaid = cashbackAmount;
-    await shipment.save();
+    await Shipment.updateOne({ _id: shipment._id }, { $set: { supplierCashbackPaid: cashbackAmount } });
 
     const reward = new Reward({
       userId: seller._id,
@@ -128,6 +159,15 @@ const grantSellerCashback = async (shipmentId) => {
       description: `🎉 Seller Shipping Cashback (₹${cashbackAmount}) for completed parcel #${shipment.shipmentId}`
     });
     await reward.save();
+    await recordCashbackLedger({
+      userId: seller._id,
+      amount: cashbackAmount,
+      balBefore,
+      balAfter,
+      category: 'SELLER_SHIPPING_CASHBACK',
+      shipmentId: shipment.shipmentId,
+      description: reward.description
+    });
 
     await createNotification(
       seller._id,
@@ -149,7 +189,7 @@ const grantSellerCashback = async (shipmentId) => {
  * Grants buyer instant cashback (Fixed ₹5 per Option B) when paying for a shipment via Payment Link.
  * Incentivizes buyers to prepay online, converting risky COD into guaranteed escrow prepaid orders.
  */
-const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, options = {}) => {
+const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options = {}) => {
   try {
     if (!receiverIdentifier || !shipmentId) return null;
 
@@ -271,9 +311,14 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, options =
       console.warn('[Reward Service] Config lookup fallback:', cErr.message);
     }
 
-    receiver.cashbackBalance = parseFloat(((receiver.cashbackBalance || 0) + cashbackAmount).toFixed(2));
-    receiver.totalCashbackEarned = parseFloat(((receiver.totalCashbackEarned || 0) + cashbackAmount).toFixed(2));
-    await receiver.save();
+    const receiverBefore = await User.findOneAndUpdate(
+      { _id: receiver._id },
+      { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
+      { new: false }
+    );
+    const balBefore = Number(receiverBefore?.cashbackBalance ?? receiver.cashbackBalance) || 0;
+    const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
+    receiver.cashbackBalance = balAfter;
 
     const reward = new Reward({
       userId: receiver._id,
@@ -286,6 +331,15 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, options =
       description: rewardDescription
     });
     await reward.save();
+    await recordCashbackLedger({
+      userId: receiver._id,
+      amount: cashbackAmount,
+      balBefore,
+      balAfter,
+      category: rewardCategory,
+      shipmentId: shipment.shipmentId,
+      description: rewardDescription
+    });
 
     try {
       await createNotification(
@@ -325,7 +379,7 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, options =
  * Grants buyer instant cashback (₹3 - ₹6, up to ₹10 for marketing) when confirming delivery via QR
  * within 24 hours of delivery, without placing a return.
  */
-const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, options = {}) => {
+const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _options = {}) => {
   try {
     if (!receiverIdentifier || !shipmentId) return null;
 
@@ -416,9 +470,14 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, opti
 
     const { amount: cashbackAmount, tier } = await generateDeliveryCashback();
 
-    receiver.cashbackBalance = parseFloat(((receiver.cashbackBalance || 0) + cashbackAmount).toFixed(2));
-    receiver.totalCashbackEarned = parseFloat(((receiver.totalCashbackEarned || 0) + cashbackAmount).toFixed(2));
-    await receiver.save();
+    const receiverBefore = await User.findOneAndUpdate(
+      { _id: receiver._id },
+      { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
+      { new: false }
+    );
+    const balBefore = Number(receiverBefore?.cashbackBalance ?? receiver.cashbackBalance) || 0;
+    const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
+    receiver.cashbackBalance = balAfter;
 
     const reward = new Reward({
       userId: receiver._id,
@@ -431,6 +490,15 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, opti
       description: `Instant Parcel Delivery Confirmation Cashback for #${shipmentId}`
     });
     await reward.save();
+    await recordCashbackLedger({
+      userId: receiver._id,
+      amount: cashbackAmount,
+      balBefore,
+      balAfter,
+      category: 'DELIVERY_CONFIRMATION_REWARD',
+      shipmentId,
+      description: reward.description
+    });
 
     try {
       await createNotification(
@@ -481,9 +549,7 @@ const computeSupplierWallet = async (userId) => {
   const shipments = await Shipment.find({ senderId: userId });
   const rewards = await Reward.find({ userId }).sort({ createdAt: -1 });
 
-  let withdrawableParcelAmount = 0;
   let withdrawableCashbackAmount = 0;
-  let pendingConfirmationParcelAmount = 0;
   let pendingConfirmationCashbackAmount = 0;
   const confirmationPipeline = [];
 
@@ -508,10 +574,8 @@ const computeSupplierWallet = async (userId) => {
           await s.save();
         }
         // SecureKaro does NOT collect or hold parcel principal amounts (buyer pays seller directly outside)
-        withdrawableParcelAmount = 0;
         withdrawableCashbackAmount += cbAmt;
       } else {
-        pendingConfirmationParcelAmount = 0;
         pendingConfirmationCashbackAmount += cbAmt;
         const remainingMs = Math.max(0, new Date(expiresAt).getTime() - Date.now());
         confirmationPipeline.push({

@@ -6,18 +6,26 @@ const getFromEmail = () => (process.env.RESEND_FROM_EMAIL || 'SecureKaro <suppor
 const getReplyToEmail = () => (process.env.RESEND_REPLY_TO || 'logistic@securekaro.in').replace(/^"|"$/g, '');
 const getLogoUrl = () => process.env.APP_LOGO_URL || 'https://securekaro.in/logo.jpg';
 
+const escapeHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 /**
  * Common HTML wrapper for branded SecureKaro emails
  */
 const getBrandedHtml = (title, bodyContent) => {
   const logoUrl = getLogoUrl();
+  const safeTitle = escapeHtml(title);
   return `
   <!DOCTYPE html>
   <html>
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title}</title>
+    <title>${safeTitle}</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 20px; color: #1e293b; }
       .container { max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
@@ -143,11 +151,14 @@ const sendEscrowAlertEmail = async (to, { title, message, shipmentId, amount }) 
 
   try {
     const subject = `[SecureKaro] ${title}`;
+    const safeHeading = escapeHtml(title);
+    const safeMessage = escapeHtml(message);
+    const safeShipmentId = shipmentId ? escapeHtml(shipmentId) : '';
     const body = `
-      <h2 style="margin-top:0; color:#0f172a;">${title}</h2>
-      <p style="color:#475569; font-size:15px; line-height:1.6;">${message}</p>
+      <h2 style="margin-top:0; color:#0f172a;">${safeHeading}</h2>
+      <p style="color:#475569; font-size:15px; line-height:1.6;">${safeMessage}</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; margin:20px 0;">
-        ${shipmentId ? `<p style="margin:4px 0;"><strong>Shipment ID:</strong> ${shipmentId}</p>` : ''}
+        ${safeShipmentId ? `<p style="margin:4px 0;"><strong>Shipment ID:</strong> ${safeShipmentId}</p>` : ''}
         ${amount ? `<p style="margin:4px 0;"><strong>Protection Amount:</strong> ₹${Number(amount).toLocaleString('en-IN')}</p>` : ''}
         <p style="margin:4px 0;"><strong>Protection Status:</strong> <span style="color:#16a34a; font-weight:600;">Verified & Protected</span></p>
       </div>

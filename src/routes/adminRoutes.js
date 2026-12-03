@@ -15,8 +15,8 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -38,6 +38,7 @@ router.get('/users', adminController.getAllUsers);
 router.get('/users/:id', adminController.getUserById);
 router.put('/users/:id/suspend', adminController.suspendUser);
 router.put('/users/:id/unsuspend', adminController.unsuspendUser);
+router.post('/users/:id/revoke-sessions', adminController.revokeUserSessions);
 router.put('/users/:id/role', adminController.updateUserRole);
 router.delete('/users/:id', adminController.deleteUser);
 router.put('/users/:id/verify', adminController.toggleUserVerification);

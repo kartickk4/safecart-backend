@@ -14,7 +14,7 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -223,7 +223,7 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
           balanceAfter: sender.walletBalance,
           metadata: { shipmentId: shipment.shipmentId }
         });
-      } catch (err) {}
+      } catch {}
       shipment.courierChargeDeducted = assignedRate;
       shipment.courierChargeDeductedFrom = 'seller_wallet';
       shipment.courierChargeStatus = 'Deducted';
@@ -476,7 +476,7 @@ const cancelCarrierShipment = async (shipment) => {
   if (typeof shipment.save === 'function') {
     try {
       await shipment.save();
-    } catch (saveErr) {}
+    } catch {}
   }
 
   return cancelResult;

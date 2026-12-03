@@ -64,44 +64,25 @@ const getRewardWallet = async (req, res) => {
  */
 const requestWithdrawal = async (req, res) => {
   try {
-    const { amount, method, payoutDetails } = req.body;
+    const { amount, method, payoutDetails, upiId } = req.body;
+    const resolvedUpiId = String(upiId || payoutDetails?.upiId || '').trim();
 
-    if (!amount || !method) {
-      return res.status(400).json({ error: 'Please provide withdrawal amount and method (BANK or UPI)' });
+    if (!amount || (!method && !resolvedUpiId)) {
+      return res.status(400).json({ error: 'Please provide withdrawal amount and UPI ID' });
+    }
+    if (!resolvedUpiId) {
+      return res.status(400).json({
+        error: 'Direct bank withdrawals via legacy rewards endpoint are disabled. Please use Wallet Payouts with a verified UPI ID.'
+      });
     }
 
-    const isMobileApp = Boolean(
-      req.headers['x-client-platform'] === 'mobile-app' ||
-      req.headers['x-request-source'] === 'mobile-app' ||
-      req.body.isMobileApp === true
-    );
-
-    const result = await rewardService.withdrawCashback(
-      req.user._id,
-      amount,
-      method,
-      payoutDetails,
-      isMobileApp
-    );
-
-    res.json({
-      message: 'Withdrawal processed successfully',
-      cashbackBalance: result.cashbackBalance,
-      withdrawal: result.withdrawal
-    });
+    // Delegate to hardened walletController.withdrawCashback (enforces lock, payoutsFrozen, cooling-off, velocity, and ledger parity)
+    req.body.upiId = resolvedUpiId;
+    const { withdrawCashback } = require('./walletController');
+    return withdrawCashback(req, res);
   } catch (error) {
     console.error('Request Withdrawal Error:', error.message);
-    const isAppDownloadRequired = error.message.includes('APP_DOWNLOAD_REQUIRED');
-    const cleanError = error.message.replace('APP_DOWNLOAD_REQUIRED: ', '');
-
-    res.status(isAppDownloadRequired ? 403 : 400).json({
-      error: cleanError,
-      appDownloadRequired: isAppDownloadRequired,
-      downloadLinks: isAppDownloadRequired ? {
-        android: 'https://play.google.com/store/apps/details?id=in.securekaro.app',
-        ios: 'https://apps.apple.com/app/securekaro/id123456789'
-      } : undefined
-    });
+    res.status(500).json({ error: 'Failed to process withdrawal' });
   }
 };
 

@@ -13,6 +13,8 @@ const recordTransaction = async ({
   paymentGateway = 'system',
   gatewayOrderId,
   gatewayPaymentId,
+  idempotencyKey,
+  codRemittanceStatus,
   gatewaySignature = '',
   balanceBefore = 0,
   balanceAfter = 0,
@@ -25,6 +27,17 @@ const recordTransaction = async ({
       return null;
     }
 
+    const derivedIdempotencyKey = idempotencyKey || (
+      source === 'escrow_settlement' && type === 'credit' && metadata?.shipmentId
+        ? `COD_SETTLE_${metadata.shipmentId}`
+        : undefined
+    );
+    const derivedRemittanceStatus = codRemittanceStatus || (
+      source === 'escrow_settlement' && type === 'credit'
+        ? 'ADVANCE_ISSUED'
+        : 'NOT_APPLICABLE'
+    );
+
     const tx = await WalletTransaction.create({
       userId,
       sellerId: userId, // for backward compatibility with existing queries
@@ -35,6 +48,8 @@ const recordTransaction = async ({
       paymentGateway,
       gatewayOrderId: gatewayOrderId || `ORD_${Date.now()}`,
       gatewayPaymentId: gatewayPaymentId || `PAY_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      ...(derivedIdempotencyKey ? { idempotencyKey: derivedIdempotencyKey } : {}),
+      codRemittanceStatus: derivedRemittanceStatus,
       gatewaySignature,
       balanceBefore: parseFloat(Number(balanceBefore).toFixed(2)),
       balanceAfter: parseFloat(Number(balanceAfter).toFixed(2)),

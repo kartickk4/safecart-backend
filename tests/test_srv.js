@@ -1,8 +1,12 @@
-﻿const mongoose = require('mongoose');
+const mongoose = require('mongoose');
 
 async function testSrv() {
-  const uri = 'mongodb+srv://Kartick_das:kartick4897@5ycrpqe.mongodb.net/securekaro?retryWrites=true&w=majority';
-  console.log('Testing SRV URI:', uri);
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    console.error('MONGODB_URI env var is required');
+    process.exit(1);
+  }
+  console.log('Testing SRV URI from MONGODB_URI env...');
   try {
     const conn = await mongoose.connect(uri, {
       useNewUrlParser: true,

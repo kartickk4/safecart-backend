@@ -9,7 +9,7 @@ const WalletTransactionSchema = new mongoose.Schema({
   sellerId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
-    required: true
+    required: false
     // index defined below as composite with createdAt
   },
   walletType: {
@@ -44,6 +44,8 @@ const WalletTransactionSchema = new mongoose.Schema({
       'withdrawal',
       'cashback_reward',
       'cashback_withdrawal',
+      'referral_reward',
+      'escrow_refund',
       'rto_freight',
       'weight_discrepancy',
       'oda_surcharge'
@@ -93,6 +95,12 @@ const WalletTransactionSchema = new mongoose.Schema({
     type: String,
     enum: ['pending', 'success', 'failed'],
     default: 'pending',
+    index: true
+  },
+  codRemittanceStatus: {
+    type: String,
+    enum: ['NOT_APPLICABLE', 'ADVANCE_ISSUED', 'COURIER_REMITTED'],
+    default: 'NOT_APPLICABLE',
     index: true
   },
   metadata: {

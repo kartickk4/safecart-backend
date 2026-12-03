@@ -6,26 +6,6 @@ const carrierTracking = require('../services/carrierTracking');
 const { createNotification } = require('../services/notification');
 
 /**
- * Helper: Find receiver user by exact or normalized phone number
- */
-const findReceiverUser = async (phone) => {
-  if (!phone) return null;
-  let receiver = await User.findOne({ phone });
-  if (!receiver) {
-    const sanitized = String(phone).replace(/\D/g, '').slice(-10);
-    if (sanitized) {
-      receiver = await User.findOne({
-        $or: [
-          { phone: sanitized },
-          { phone: `+91${sanitized}` }
-        ]
-      });
-    }
-  }
-  return receiver;
-};
-
-/**
  * Core sync logic for all active shipments
  */
 const syncAllActiveShipments = async () => {

@@ -155,6 +155,18 @@ const UserSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  payoutsFrozen: {
+    type: Boolean,
+    default: false
+  },
+  payoutsFrozenReason: {
+    type: String,
+    default: ''
+  },
+  payoutsFrozenAt: {
+    type: Date,
+    default: null
+  },
   platformType: {
     type: String,
     enum: ['independent', 'ecommerce', 'none', ''],
@@ -210,8 +222,39 @@ const UserSchema = new mongoose.Schema({
     is18Plus: { type: Boolean, default: false },
     termsAndPrivacyConsent: { type: Boolean, default: false },
     logisticsProcessingConsent: { type: Boolean, default: false },
+    marketingConsent: { type: Boolean, default: false },
+    withdrawnAt: { type: Date, default: null },
     ipAddress: { type: String, default: '' },
     userAgent: { type: String, default: '' }
+  },
+  // ─── DPDP Act, 2023 Section 14 Right to Nominate ──────────────────────────
+  nominee: {
+    name: { type: String, default: '', trim: true },
+    relationship: { type: String, default: '', trim: true },
+    email: { type: String, default: '', trim: true, lowercase: true },
+    phone: { type: String, default: '', trim: true },
+    updatedAt: { type: Date, default: null }
+  },
+  // ─── DPDP Act, 2023 Section 12(3) Erasure & Rule 8 Retention Tracking ────
+  isDeleted: {
+    type: Boolean,
+    default: false
+  },
+  deletedAt: {
+    type: Date,
+    default: null
+  },
+  deletionReason: {
+    type: String,
+    default: ''
+  },
+  lastActiveAt: {
+    type: Date,
+    default: Date.now
+  },
+  inactiveNoticeSentAt: {
+    type: Date,
+    default: null
   },
   // ──────────────────────────────────────────────────────────────────────────
   createdAt: { 

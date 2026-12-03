@@ -15,7 +15,11 @@ module.exports = [
       }
     },
     rules: {
-      'no-unused-vars': ['warn', { argsIgnorePattern: '^_|^next$|^req$|^res$' }],
+      'no-unused-vars': ['warn', {
+        argsIgnorePattern: '^_|^next$|^req$|^res$',
+        varsIgnorePattern: '^_',
+        caughtErrorsIgnorePattern: '^_'
+      }],
       'no-undef': 'error',
       'no-constant-condition': 'warn',
       'no-empty': ['warn', { allowEmptyCatch: true }]

@@ -17,7 +17,7 @@ const LOW_VALUE_THRESHOLD = 0;    // Not applicable
  * @param {number} orderAmount - The shipment/order value in INR
  * @returns {{ fee: number, rate: number, note: string }}
  */
-const calculateServiceFee = (orderAmount) => {
+const calculateServiceFee = (_orderAmount) => {
   return { fee: 0, rate: 0, note: 'SecureKaro delivery protection is 100% free — no platform fee' };
 };
 

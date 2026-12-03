@@ -21,7 +21,11 @@ router.get('/webhook', webhookLimiter, (req, res) => {
   const token     = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  const WA_VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN || 'securekaro_wh_2026';
+  const WA_VERIFY_TOKEN = process.env.WA_VERIFY_TOKEN;
+  if (!WA_VERIFY_TOKEN) {
+    console.error('[WhatsApp Webhook] WA_VERIFY_TOKEN is not configured');
+    return res.sendStatus(503);
+  }
 
   if (mode === 'subscribe' && token === WA_VERIFY_TOKEN) {
     console.log('[WhatsApp Webhook] Verification successful ✅');
@@ -43,7 +47,7 @@ function loadModel(name) {
   const p2 = path.resolve(process.cwd(), 'src', 'models', name);
   if (fs.existsSync(p1 + '.js')) return require(p1);
   if (fs.existsSync(p2 + '.js')) return require(p2);
-  try { return require(`../models/${name}`); } catch(e) {}
+  try { return require(`../models/${name}`); } catch {}
   return null;
 }
 
@@ -109,10 +113,27 @@ const verifyMetaSignature = (req) => {
     const expBuf = Buffer.from(expectedHash, 'hex');
     if (sigBuf.length !== expBuf.length) return false;
     return crypto.timingSafeEqual(sigBuf, expBuf);
-  } catch (e) {
+  } catch {
     return false;
   }
 };
+
+// Bounded in-memory replay guard for WhatsApp message IDs (10-minute TTL)
+const processedWaMessages = new Map();
+const WA_REPLAY_TTL_MS = 10 * 60 * 1000;
+function isDuplicateWaMessage(messageId) {
+  if (!messageId) return false;
+  const now = Date.now();
+  const prev = processedWaMessages.get(messageId);
+  if (prev && now - prev < WA_REPLAY_TTL_MS) return true;
+  if (processedWaMessages.size > 5000) {
+    for (const [id, ts] of processedWaMessages) {
+      if (now - ts >= WA_REPLAY_TTL_MS) processedWaMessages.delete(id);
+    }
+  }
+  processedWaMessages.set(messageId, now);
+  return false;
+}
 
 /**
  * POST /api/v1/whatsapp/webhook
@@ -133,7 +154,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     if (body.object !== 'whatsapp_business_account') return;
 
     const message = body.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-    if (!message) return;
+    if (!message || isDuplicateWaMessage(message.id)) return;
 
     const from = message.from; // e.g. "916289817321"
     const text = (message.text?.body || '').trim();

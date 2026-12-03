@@ -1,6 +1,5 @@
 const Shipment = require('../models/Shipment');
 const User = require('../models/User');
-const Reward = require('../models/Reward');
 const WalletTransaction = require('../models/WalletTransaction');
 const { createNotification } = require('./notification');
 const { calculateServiceFee } = require('../utils/feeConfig');
@@ -28,6 +27,46 @@ const findReceiverUser = async (shipment, receiverId = null) => {
     }
   }
   return receiver;
+};
+
+const isUserAdmin = async (callerId) => {
+  if (!callerId) return false;
+  if (typeof callerId === 'object' && (callerId.isAdmin || callerId.role === 'Admin' || callerId.role === 'super_admin')) {
+    return true;
+  }
+  const id = callerId._id ? callerId._id.toString() : callerId.toString();
+  const doc = await User.findById(id).select('role isAdmin').lean();
+  return Boolean(doc && (doc.isAdmin || doc.role === 'Admin' || doc.role === 'super_admin'));
+};
+
+const assertSupplierOrAdmin = async (shipment, callerId, actionLabel = 'perform this action') => {
+  if (!callerId) {
+    throw new Error(`Unauthorized: Authentication required to ${actionLabel}`);
+  }
+  const resolvedId = callerId._id ? callerId._id.toString() : callerId.toString();
+  const isSupplier = shipment.senderId && shipment.senderId.toString() === resolvedId;
+  if (isSupplier) return;
+  if (await isUserAdmin(callerId)) return;
+  throw new Error(`Unauthorized: Only the shipment supplier can ${actionLabel}`);
+};
+
+const assertReceiverOrAdmin = async (shipment, callerId, actionLabel = 'perform this action') => {
+  if (!callerId) {
+    throw new Error(`Unauthorized: Authentication required to ${actionLabel}`);
+  }
+  const resolvedId = callerId._id ? callerId._id.toString() : callerId.toString();
+  const isReceiverId = shipment.receiverId && shipment.receiverId.toString() === resolvedId;
+  if (isReceiverId) return;
+  const callerDoc = typeof callerId === 'object' && callerId.phone !== undefined
+    ? callerId
+    : await User.findById(resolvedId).select('phone role isAdmin').lean();
+  if (callerDoc) {
+    if (callerDoc.isAdmin || callerDoc.role === 'Admin' || callerDoc.role === 'super_admin') return;
+    const userPhone = (callerDoc.phone || '').replace(/\D/g, '').slice(-10);
+    const shipPhone = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    if (userPhone && shipPhone && userPhone === shipPhone) return;
+  }
+  throw new Error(`Unauthorized: Only the shipment receiver can ${actionLabel}`);
 };
 
 /**
@@ -65,7 +104,6 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   // Calculate days held
   const createdDate = shipment.createdAt ? new Date(shipment.createdAt) : new Date();
   const daysHeld = Math.max(1, Math.ceil((Date.now() - createdDate.getTime()) / (1000 * 60 * 60 * 24)));
-  const accruedInterest = 0; // No interest system
 
   // Platform service fee = 0 (SecureKaro escrow is free for all users)
   const feeCalc = calculateServiceFee(shipment.amount);
@@ -145,21 +183,45 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   shipment.escrowStage = 6;
   shipment.daysInEscrow = daysHeld;
   shipment.gatewayFeeDeducted = serviceFee;
-  shipment.gatewayFeeRate = feeCalc.rate;
-  shipment.serviceFeeDeducted = serviceFee;
-  shipment.serviceFeeRate = feeCalc.rate;
-  shipment.courierDeliveryCharge = courierFreight;
-  shipment.codHandlingCharge = codHandlingFee;
-  shipment.courierChargeDeducted = freightDeduction + codHandlingFee;
-  shipment.courierChargeDeductedFrom = isPaidOffline ? 'seller_wallet' : (isCod ? 'cod_remittance' : 'escrow_settlement');
-  shipment.courierChargeStatus = 'Deducted';
-  shipment.netSellerPayout = netPayout;
-  shipment.rtoSettlementRecoveredAmount = rtoDeductionAmount;
-  shipment.isOverMonthlyThreshold = false;
-  shipment.principalDisbursedToSupplier = netPayout;
+  const releasedAt = new Date();
+  const atomicReleased = await Shipment.findOneAndUpdate(
+    {
+      _id: shipment._id,
+      escrowStage: { $nin: [6, -1, -2] },
+      status: { $nin: ['Released', 'Cancelled', 'Refunded', 'Returned & Refunded'] }
+    },
+    {
+      $set: {
+        status: 'Released',
+        escrowStage: 6,
+        gatewayFeeDeducted: shipment.gatewayFeeDeducted,
+        gatewayFeeRate: feeCalc.rate,
+        serviceFeeDeducted: serviceFee,
+        serviceFeeRate: feeCalc.rate,
+        courierDeliveryCharge: courierFreight,
+        codHandlingCharge: codHandlingFee,
+        courierChargeDeducted: freightDeduction + codHandlingFee,
+        courierChargeDeductedFrom: isPaidOffline ? 'seller_wallet' : (isCod ? 'cod_remittance' : 'escrow_settlement'),
+        courierChargeStatus: 'Deducted',
+        netSellerPayout: netPayout,
+        rtoSettlementRecoveredAmount: rtoDeductionAmount,
+        isOverMonthlyThreshold: false,
+        principalDisbursedToSupplier: netPayout,
+        confirmationWindowClosed: true,
+        withdrawableAt: releasedAt
+      }
+    },
+    { new: true }
+  );
+
+  if (!atomicReleased) {
+    throw new Error('Order payment has already been released or locked.');
+  }
+  shipment.status = atomicReleased.status;
+  shipment.escrowStage = atomicReleased.escrowStage;
+  shipment.netSellerPayout = atomicReleased.netSellerPayout;
   shipment.confirmationWindowClosed = true;
-  shipment.withdrawableAt = new Date();
-  await shipment.save();
+  shipment.withdrawableAt = releasedAt;
 
   // Credit sender wallet balance if online escrow mode
   if (!isPaidOffline && sender) {
@@ -194,7 +256,7 @@ const releaseEscrow = async (shipmentId, receiverId) => {
           recoveredRtoShipments
         }
       });
-    } catch (e) {}
+    } catch {}
   }
 
   // ── Seller Shipping Cashback disabled ─────────────────────────────────
@@ -202,7 +264,6 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   // Generate payment summary details
   const formattedAmount = `₹${new Intl.NumberFormat('en-IN').format(shipment.amount)}`;
   const formattedNet = `₹${new Intl.NumberFormat('en-IN').format(netPayout)}`;
-  const formattedFee = `₹${new Intl.NumberFormat('en-IN').format(serviceFee)}`;
 
   // Create notifications
   if (sender) {
@@ -314,7 +375,8 @@ const releaseEscrow = async (shipmentId, receiverId) => {
           try {
             await WalletTransaction.create({
               userId: referrer._id,
-              type: 'CREDIT',
+              sellerId: referrer._id,
+              type: 'credit',
               source: 'referral_reward',
               amount: REFERRAL_REWARD,
               balanceBefore: balBefore,
@@ -641,10 +703,21 @@ const refundUndeliveredEscrow = async (shipmentId, reason = 'Carrier reported de
     throw new Error('Shipment not found');
   }
 
-  // Authorization check: Verify caller identity matches shipment participant if callerId provided
-  if (callerId && shipment.receiverId && shipment.receiverId.toString() !== callerId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== callerId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
+  // Authorization check: Verify caller identity matches shipment participant or Admin
+  if (callerId) {
+    const resolvedCallerId = callerId._id ? callerId._id.toString() : callerId.toString();
+    const isParticipant =
+      (shipment.senderId && shipment.senderId.toString() === resolvedCallerId) ||
+      (shipment.receiverId && shipment.receiverId.toString() === resolvedCallerId);
+    if (!isParticipant) {
+      let isAdminCaller = Boolean(callerId.isAdmin || callerId.role === 'Admin' || callerId.role === 'super_admin');
+      if (!isAdminCaller) {
+        const callerDoc = await User.findById(resolvedCallerId).select('role isAdmin').lean();
+        isAdminCaller = Boolean(callerDoc && (callerDoc.isAdmin || callerDoc.role === 'Admin' || callerDoc.role === 'super_admin'));
+      }
+      if (!isAdminCaller) {
+        throw new Error('Unauthorized: User is not authorized to release this shipment payment');
+      }
     }
   }
 
@@ -658,10 +731,6 @@ const refundUndeliveredEscrow = async (shipmentId, reason = 'Carrier reported de
 
   // ── Smart RTO & Undelivered Protection Calculation ────────────────────────
   const principal = Number(shipment.amount) || 0;
-  // If payment mode is COD or paid_offline, receiver never paid platform escrow before delivery
-  const isCod = shipment.paymentMode === 'cod';
-  const isPaidOffline = shipment.paymentMode === 'paid_offline';
-  const isOnlineEscrow = !isCod && !isPaidOffline;
 
   // Courier partner bills SecureKaro for the return freight (RTO).
   const rtoFreightCharge = Number(shipment.deliveryCharge) || 40;
@@ -684,29 +753,43 @@ const refundUndeliveredEscrow = async (shipmentId, reason = 'Carrier reported de
   const createdDate = shipment.createdAt ? new Date(shipment.createdAt) : new Date();
   const daysHeld = Math.max(1, Math.ceil((Date.now() - createdDate.getTime()) / (1000 * 60 * 60 * 24)));
 
-  // Persist undelivered status on the shipment record
-  shipment.status = 'Undelivered';
-  shipment.escrowStage = -3;
-  shipment.daysInEscrow = daysHeld;
-  shipment.undeliveredSupplierRelief = 0;
-  shipment.undeliveredSupplierPenalty = 0;
-  shipment.undeliveredSupplierCharge = rtoFreightCharge;
-  shipment.undeliveredReceiverPenalty = 0;
-  shipment.undeliveredPlatformCharge = 0;
-  shipment.principalRefundedToReceiver = 0;
-  shipment.undeliveredReason = reason;
-  shipment.undeliveredProcessedAt = new Date();
-
-  if (shouldDeductFromSettlement) {
-    shipment.rtoDeductFromSettlement = true;
-    shipment.rtoSettlementPending = true;
-    shipment.courierChargeDeductedFrom = 'pending_recovery';
-    shipment.courierChargeStatus = 'Pending';
-  } else {
-    shipment.courierChargeDeductedFrom = 'seller_wallet';
-    shipment.courierChargeStatus = 'Deducted';
+  // Atomic status transition to prevent concurrent double-debit of RTO freight
+  const rtoSetFields = {
+    status: 'Undelivered',
+    escrowStage: -3,
+    daysInEscrow: daysHeld,
+    undeliveredSupplierRelief: 0,
+    undeliveredSupplierPenalty: 0,
+    undeliveredSupplierCharge: rtoFreightCharge,
+    undeliveredReceiverPenalty: 0,
+    undeliveredPlatformCharge: 0,
+    principalRefundedToReceiver: 0,
+    undeliveredReason: reason,
+    undeliveredProcessedAt: new Date(),
+    ...(shouldDeductFromSettlement
+      ? {
+          rtoDeductFromSettlement: true,
+          rtoSettlementPending: true,
+          courierChargeDeductedFrom: 'pending_recovery',
+          courierChargeStatus: 'Pending'
+        }
+      : {
+          courierChargeDeductedFrom: 'seller_wallet',
+          courierChargeStatus: 'Deducted'
+        })
+  };
+  const lockedShipment = await Shipment.findOneAndUpdate(
+    {
+      _id: shipment._id,
+      status: { $nin: ['Undelivered', 'Released', 'Cancelled', 'Refunded', 'Returned & Refunded'] }
+    },
+    { $set: rtoSetFields },
+    { new: true }
+  );
+  if (!lockedShipment) {
+    throw new Error('Shipment has already been processed as undelivered, cancelled, or released');
   }
-  await shipment.save();
+  Object.assign(shipment, rtoSetFields);
 
   // ── Format helpers ─────────────────────────────────────────────────────────
   const fmt = (n) => `₹${new Intl.NumberFormat('en-IN').format(n)}`;
@@ -1114,9 +1197,20 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
     throw new Error('Return receipt has already been confirmed and refunded');
   }
 
-  // Authorization check: Verify caller identity matches shipment supplier/sender
-  if (callerId && shipment.senderId && shipment.senderId.toString() !== callerId.toString()) {
-    throw new Error('Unauthorized: Only the shipment supplier can confirm return receipt');
+  // Authorization check: Verify caller identity matches shipment supplier/sender or Admin
+  if (callerId) {
+    const resolvedCallerId = callerId._id ? callerId._id.toString() : callerId.toString();
+    const isSupplier = shipment.senderId && shipment.senderId.toString() === resolvedCallerId;
+    if (!isSupplier) {
+      let isAdminCaller = Boolean(callerId.isAdmin || callerId.role === 'Admin' || callerId.role === 'super_admin');
+      if (!isAdminCaller) {
+        const callerDoc = await User.findById(resolvedCallerId).select('role isAdmin').lean();
+        isAdminCaller = Boolean(callerDoc && (callerDoc.isAdmin || callerDoc.role === 'Admin' || callerDoc.role === 'super_admin'));
+      }
+      if (!isAdminCaller) {
+        throw new Error('Unauthorized: Only the shipment supplier can confirm return receipt');
+      }
+    }
   }
 
   // Calculate days held
@@ -1132,27 +1226,46 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
   // the old defective item back. The buyer DOES NOT get refunded — the sale is complete
   // and the escrow payment is released to the SUPPLIER.
   if (shipment.returnType === 'replacement') {
-    shipment.returnStatus = 'Completed';
     const feeCalc = calculateServiceFee(shipment.amount); // fee = 0, escrow is free
     const serviceFee = feeCalc.fee; // 0
     const netPayout = Math.max(0, parseFloat((shipment.amount - serviceFee).toFixed(2))); // full amount
+    const now = new Date();
 
-    shipment.principalDisbursedToSupplier = netPayout;
-    shipment.serviceFeeDeducted = serviceFee;
-    shipment.gatewayFeeDeducted = serviceFee;
-    shipment.gatewayFeeRate = feeCalc.rate;
-    shipment.principalRefundedToReceiver = 0;
-    shipment.confirmationWindowClosed = true;
-    shipment.withdrawableAt = new Date();
-    await shipment.save();
+    const replacementFields = {
+      returnStatus: 'Completed',
+      status: 'Released',
+      escrowStage: 6,
+      principalDisbursedToSupplier: netPayout,
+      serviceFeeDeducted: serviceFee,
+      gatewayFeeDeducted: serviceFee,
+      gatewayFeeRate: feeCalc.rate,
+      principalRefundedToReceiver: 0,
+      confirmationWindowClosed: true,
+      withdrawableAt: now
+    };
+    const updatedReplacement = await Shipment.findOneAndUpdate(
+      {
+        _id: shipment._id,
+        returnType: 'replacement',
+        returnStatus: { $ne: 'Completed' },
+        status: { $nin: ['Returned & Refunded', 'Released'] }
+      },
+      { $set: replacementFields },
+      { new: true }
+    );
+    if (!updatedReplacement) {
+      throw new Error('Replacement return receipt has already been confirmed.');
+    }
+    Object.assign(shipment, replacementFields);
 
     if (!isPaidOffline && supplier) {
-      const balBefore = Number(supplier.walletBalance) || 0;
       const updatedSupplier = await User.findOneAndUpdate(
         { _id: supplier._id },
         { $inc: { walletBalance: netPayout } },
         { new: true }
       );
+      const balAfter = updatedSupplier ? Number(updatedSupplier.walletBalance) : (Number(supplier.walletBalance) || 0) + netPayout;
+      const balBefore = parseFloat((balAfter - netPayout).toFixed(2));
       if (updatedSupplier) {
         supplier.walletBalance = updatedSupplier.walletBalance;
       }
@@ -1163,12 +1276,13 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
           type: 'credit',
           amount: netPayout,
           source: 'escrow_settlement',
+          idempotencyKey: `ESCROW_REPLACEMENT_RETURN_${shipment.shipmentId}`,
           description: `Replacement order payout for shipment ${shipment.shipmentId}`,
           balanceBefore: balBefore,
-          balanceAfter: supplier.walletBalance,
+          balanceAfter: balAfter,
           metadata: { shipmentId: shipment.shipmentId }
         });
-      } catch (e) {}
+      } catch {}
     }
 
     if (isPaidOffline) {
@@ -1225,15 +1339,29 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
   }
 
   // ── Case 2: STANDARD RETURN (FULL REFUND) ──────────────────────────────────
-  shipment.returnStatus = 'Returned & Refunded';
-  shipment.status = 'Returned & Refunded';
-  shipment.escrowStage = -5;
-  shipment.daysInEscrow = daysHeld;
-  shipment.accruedInterest = 0;
-  shipment.receiverInterestPaid = 0;
-  shipment.supplierInterestPaid = 0;
-  shipment.principalRefundedToReceiver = shipment.amount;
-  await shipment.save();
+  const refundFields = {
+    returnStatus: 'Returned & Refunded',
+    status: 'Returned & Refunded',
+    escrowStage: -5,
+    daysInEscrow: daysHeld,
+    accruedInterest: 0,
+    receiverInterestPaid: 0,
+    supplierInterestPaid: 0,
+    principalRefundedToReceiver: shipment.amount
+  };
+  const updatedRefund = await Shipment.findOneAndUpdate(
+    {
+      _id: shipment._id,
+      returnStatus: { $ne: 'Returned & Refunded' },
+      status: { $nin: ['Returned & Refunded', 'Released'] }
+    },
+    { $set: refundFields },
+    { new: true }
+  );
+  if (!updatedRefund) {
+    throw new Error('Return receipt has already been confirmed and refunded');
+  }
+  Object.assign(shipment, refundFields);
 
   if (isPaidOffline) {
     // On paid_offline, buyer paid supplier directly outside platform escrow.
@@ -1398,7 +1526,7 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
       });
       await journey.save();
     }
-  } catch (jErr) {}
+  } catch {}
 
   return {
     shipment,
@@ -1749,6 +1877,7 @@ const getSupplierMonthlyVolume = async (supplierId) => {
 const offerPartialDiscount = async (shipmentId, supplierId, discountAmount) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  await assertSupplierOrAdmin(shipment, supplierId, 'offer a partial discount');
 
   if (!discountAmount || discountAmount <= 0) throw new Error('Discount amount must be greater than 0');
   if (discountAmount > shipment.amount) throw new Error('Discount amount cannot exceed the total order amount');
@@ -1795,6 +1924,9 @@ const offerPartialDiscount = async (shipmentId, supplierId, discountAmount) => {
 const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier = false) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  if (shipment.status !== 'Return Requested') {
+    throw new Error(`Cannot respond to discount offer when shipment is in '${shipment.status}' state.`);
+  }
   shipment.returnType = 'partial_discount';
 
   if (!shipment.discountOfferedAmount || shipment.discountOfferedAmount <= 0) {
@@ -1862,24 +1994,40 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
   const discountAmount = Number(shipment.discountOfferedAmount) || 0;
 
   if (accepted) {
-    // ── ACCEPTED: split escrow / issue partial refund ────────────────────────
+    if (!shipment.receiverPaymentDone || shipment.paymentMode === 'cod' || shipment.paymentMode === 'paid_offline') {
+      throw new Error('Cannot credit wallet partial refund for an order without funded online escrow.');
+    }
+
+    // ── ACCEPTED: atomic lock + split escrow / issue partial refund ────────
     const buyerCredit = parseFloat(discountAmount.toFixed(2));
     const supplierCredit = parseFloat(Math.max(0, principal - discountAmount).toFixed(2));
 
-    shipment.discountAccepted = true;
-    shipment.discountAcceptedAt = new Date();
-    shipment.discountBuyerWalletCredited = buyerCredit;
-    shipment.discountSupplierWalletCredited = supplierCredit;
-    shipment.principalRefundedToReceiver = buyerCredit;
-    shipment.partialRefundAmount = buyerCredit;
-    shipment.partialRefundStatus = 'Refunded';
-    shipment.partialRefundAt = new Date();
-    if (responderId) shipment.partialRefundBy = responderId;
+    const acceptFields = {
+      returnType: 'partial_discount',
+      discountAccepted: true,
+      discountAcceptedAt: new Date(),
+      discountBuyerWalletCredited: buyerCredit,
+      discountSupplierWalletCredited: supplierCredit,
+      principalRefundedToReceiver: buyerCredit,
+      partialRefundAmount: buyerCredit,
+      partialRefundStatus: 'Refunded',
+      partialRefundAt: new Date(),
+      status: 'Released',
+      escrowStage: 6,
+      returnStatus: 'None',
+      ...(isSupplier ? { discountAutoCompletedBySupplier: true } : {}),
+      ...(responderId ? { partialRefundBy: responderId } : {})
+    };
 
-    shipment.status = 'Released';
-    shipment.escrowStage = 6;
-    shipment.returnStatus = 'None';
-    await shipment.save();
+    const settled = await Shipment.findOneAndUpdate(
+      { _id: shipment._id, status: 'Return Requested', discountAccepted: { $ne: true } },
+      { $set: acceptFields },
+      { new: true }
+    );
+    if (!settled) {
+      throw new Error('This discount offer has already been accepted or the shipment is no longer in Return Requested state.');
+    }
+    Object.assign(shipment, acceptFields);
 
     const receiver = await findReceiverUser(shipment);
     if (receiver) {
@@ -1952,7 +2100,7 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
         });
         await journey.save();
       }
-    } catch (jErr) {}
+    } catch {}
 
     return { 
       success: true, 
@@ -1994,6 +2142,7 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
 const approveReplacement = async (shipmentId, supplierId, courierData = {}) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  await assertSupplierOrAdmin(shipment, supplierId, 'approve a replacement');
   if (shipment.returnType !== 'replacement') throw new Error('This shipment is not a replacement return');
   if (shipment.status !== 'Return Requested') throw new Error('Replacement can only be approved when return is in Requested state');
 
@@ -2133,6 +2282,7 @@ const approveReplacement = async (shipmentId, supplierId, courierData = {}) => {
 const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  await assertSupplierOrAdmin(shipment, supplierId, 'dispatch the replacement item');
   if (shipment.returnType !== 'replacement') throw new Error('This shipment is not a replacement return');
   if (shipment.returnStatus !== 'In Return Transit' && shipment.status !== 'Return In Transit') {
     throw new Error('Replacement item can only be dispatched after return pickup is in transit or received');
@@ -2185,8 +2335,6 @@ const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => 
   shipment.replacementDispatchedOnPickupScan = true;
   shipment.status                        = 'Replacement In Transit';
   await shipment.save();
-
-  // ── CarrierJourney milestones ──────────────────────────────────────────────
   const journey = await CarrierJourney.findOne({ shipmentId: shipment.shipmentId });
   if (journey) {
     journey.milestones.push(
@@ -2205,8 +2353,6 @@ const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => 
     );
     await journey.save();
   }
-
-  const fmt = (n) => `₹${new Intl.NumberFormat('en-IN').format(n)}`;
 
   // ── Notifications ──────────────────────────────────────────────────────────
   const receiver = await findReceiverUser(shipment);
@@ -2267,9 +2413,12 @@ const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => 
  * Option 1 — Step 4: Buyer confirms receipt of the replacement item (via In-Box QR / OTP or Portal).
  * Releases original escrow principal to the supplier.
  */
-const confirmReplacementDelivery = async (shipmentId, receiverId) => {
+const confirmReplacementDelivery = async (shipmentId, receiverId, { viaQrOtp = false } = {}) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  if (!viaQrOtp) {
+    await assertReceiverOrAdmin(shipment, receiverId, 'confirm replacement delivery');
+  }
   if (shipment.returnType !== 'replacement') throw new Error('This shipment is not a replacement return');
   if (!shipment.replacementItemDispatched) {
     throw new Error('Replacement item has not been dispatched yet by the seller');
@@ -2288,42 +2437,75 @@ const confirmReplacementDelivery = async (shipmentId, receiverId) => {
   const totalDeductions = parseFloat((serviceFee + courierFreight + revCourierFreight).toFixed(2));
   const netPayout = Math.max(0, parseFloat((shipment.amount - totalDeductions).toFixed(2)));
 
-  shipment.replacementDelivered       = true;
-  shipment.replacementDeliveredAt     = new Date();
-  shipment.replacementQrUsed          = true;
-  shipment.replacementQrConfirmedAt   = new Date();
-  shipment.replacementDeliveryOtpUsed = true;
-  shipment.returnStatus               = 'Completed';
-  shipment.status                     = 'Released';
-  shipment.escrowStage                = 6;
-  shipment.daysInEscrow               = daysHeld;
-  shipment.courierDeliveryCharge      = courierFreight;
-  shipment.courierChargeDeducted      = courierFreight + revCourierFreight;
-  shipment.courierChargeDeductedFrom  = 'escrow_settlement';
-  shipment.courierChargeStatus        = 'Deducted';
-  shipment.returnShippingChargeDeducted = revCourierFreight;
-  shipment.returnShippingChargePaidBy = 'seller';
-  shipment.returnShippingChargeStatus = 'Deducted';
-  shipment.returnShippingChargeDeductedFrom = 'escrow_settlement';
-  shipment.returnShippingChargeDeductedAt = new Date();
-  shipment.netSellerPayout            = netPayout;
-  shipment.principalDisbursedToSupplier = netPayout;
-  shipment.serviceFeeDeducted         = serviceFee;
-  shipment.gatewayFeeDeducted         = serviceFee;
-  shipment.gatewayFeeRate             = feeCalc.rate;
-  shipment.confirmationWindowClosed   = true;
-  shipment.withdrawableAt             = new Date();
-  await shipment.save();
+  const now = new Date();
+  const replUpdateFields = {
+    replacementDelivered: true,
+    replacementDeliveredAt: now,
+    replacementQrUsed: true,
+    replacementQrConfirmedAt: now,
+    replacementDeliveryOtpUsed: true,
+    returnStatus: 'Completed',
+    status: 'Released',
+    escrowStage: 6,
+    daysInEscrow: daysHeld,
+    courierDeliveryCharge: courierFreight,
+    courierChargeDeducted: courierFreight + revCourierFreight,
+    courierChargeDeductedFrom: 'escrow_settlement',
+    courierChargeStatus: 'Deducted',
+    returnShippingChargeDeducted: revCourierFreight,
+    returnShippingChargePaidBy: 'seller',
+    returnShippingChargeStatus: 'Deducted',
+    returnShippingChargeDeductedFrom: 'escrow_settlement',
+    returnShippingChargeDeductedAt: now,
+    netSellerPayout: netPayout,
+    principalDisbursedToSupplier: netPayout,
+    serviceFeeDeducted: serviceFee,
+    gatewayFeeDeducted: serviceFee,
+    gatewayFeeRate: feeCalc.rate,
+    confirmationWindowClosed: true,
+    withdrawableAt: now
+  };
+  const settledRepl = await Shipment.findOneAndUpdate(
+    {
+      _id: shipment._id,
+      returnType: 'replacement',
+      replacementDelivered: { $ne: true },
+      status: { $nin: ['Released', 'Refunded', 'Returned & Refunded'] }
+    },
+    { $set: replUpdateFields },
+    { new: true }
+  );
+  if (!settledRepl) {
+    throw new Error('Replacement delivery has already been confirmed or settled.');
+  }
+  Object.assign(shipment, replUpdateFields);
 
   const isPaidOffline = shipment.paymentMode === 'paid_offline';
   const receiver = await findReceiverUser(shipment, receiverId);
   const supplier = await User.findById(shipment.senderId);
 
   if (!isPaidOffline && supplier) {
-    await User.findOneAndUpdate(
+    const updatedSupplier = await User.findOneAndUpdate(
       { _id: supplier._id },
-      { $inc: { walletBalance: netPayout } }
+      { $inc: { walletBalance: netPayout } },
+      { new: true }
     );
+    const balAfter = updatedSupplier ? Number(updatedSupplier.walletBalance) : (Number(supplier.walletBalance) || 0) + netPayout;
+    const balBefore = parseFloat((balAfter - netPayout).toFixed(2));
+    try {
+      const { recordTransaction } = require('./walletService');
+      await recordTransaction({
+        userId: supplier._id,
+        type: 'credit',
+        amount: netPayout,
+        source: 'escrow_settlement',
+        idempotencyKey: `ESCROW_REPLACEMENT_DELIVERY_${shipment.shipmentId}`,
+        description: `Replacement delivery escrow settlement for ${shipment.shipmentId}`,
+        balanceBefore: balBefore,
+        balanceAfter: balAfter,
+        metadata: { shipmentId: shipment.shipmentId }
+      });
+    } catch {}
   }
 
   // Add CarrierJourney milestone
@@ -2339,7 +2521,7 @@ const confirmReplacementDelivery = async (shipmentId, receiverId) => {
       });
       await journey.save();
     }
-  } catch (jErr) {}
+  } catch {}
 
   // Notifications
   if (receiver) {
@@ -2374,6 +2556,7 @@ const confirmReplacementDelivery = async (shipmentId, receiverId) => {
 const rejectReplacement = async (shipmentId, supplierId, rejectReason = 'Supplier unable to fulfil replacement') => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
   if (!shipment) throw new Error('Shipment not found');
+  await assertSupplierOrAdmin(shipment, supplierId, 'reject a replacement');
   if (shipment.returnType !== 'replacement') throw new Error('This shipment is not a replacement return');
   if (shipment.status !== 'Return Requested') throw new Error('Replacement can only be rejected when return is in Requested state');
 

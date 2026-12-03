@@ -15,8 +15,8 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -38,16 +38,17 @@ const protect = async (req, res, next) => {
 
   if (
     (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) ||
-    token ||
-    (req.query && req.query.token)
+    token
   ) {
     try {
       if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
         token = req.headers.authorization.split(' ')[1];
-      } else if (req.query && req.query.token) {
-        token = req.query.token;
       }
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, JWT_SECRET, {
+        algorithms: ['HS256'],
+        issuer: 'securekaro-api',
+        audience: 'securekaro-app'
+      });
 
       req.user = await User.findById(decoded.id).select('-passwordHash');
 
@@ -98,16 +99,17 @@ const optionalAuth = async (req, res, next) => {
 
   if (
     (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) ||
-    token ||
-    (req.query && req.query.token)
+    token
   ) {
     try {
       if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
         token = req.headers.authorization.split(' ')[1];
-      } else if (req.query && req.query.token) {
-        token = req.query.token;
       }
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, JWT_SECRET, {
+        algorithms: ['HS256'],
+        issuer: 'securekaro-api',
+        audience: 'securekaro-app'
+      });
       const user = await User.findById(decoded.id).select('-passwordHash');
       if (user && !user.isSuspended && (decoded.tokenVersion ?? 0) === (user.tokenVersion || 0)) {
         req.user = user;
@@ -122,8 +124,7 @@ const optionalAuth = async (req, res, next) => {
 const admin = (req, res, next) => {
   // SECURITY: Admin privileges must be confirmed from database records.
   // Supports dual-role accounts where role is 'Supplier'/'Receiver' but user has isAdmin=true or adminRole assigned.
-  const isSuperAdminEmail = req.user?.email && (
-    req.user.email.toLowerCase().trim() === 'kartickdas6289@gmail.com' ||
+  const isSuperAdminEmail = req.user?.email && req.user?.isEmailVerified === true && (
     (process.env.ADMIN_EMAIL && req.user.email.toLowerCase().trim() === process.env.ADMIN_EMAIL.toLowerCase().trim()) ||
     (process.env.SUPER_ADMIN_EMAIL && req.user.email.toLowerCase().trim() === process.env.SUPER_ADMIN_EMAIL.toLowerCase().trim())
   );
@@ -139,11 +140,17 @@ const admin = (req, res, next) => {
   if (hasAdminPrivileges) {
     req.user.isAdmin = true;
     if (!req.user.adminRole) {
-      req.user.adminRole = 'super_admin';
+      req.user.adminRole = (isSuperAdminEmail || req.user.role === 'super_admin') ? 'super_admin' : 'support_admin';
     }
     return next();
   }
 
+  const { logSecurityEvent } = require('../utils/securityMonitor');
+  logSecurityEvent({
+    event: 'UNAUTHORIZED_ADMIN_ACCESS',
+    severity: 'high',
+    req
+  });
   return res.status(403).json({ error: 'Access denied: Requires administrative privileges.' });
 };
 
@@ -158,11 +165,15 @@ const admin = (req, res, next) => {
 //   3. Server validates TOTP → returns a short-lived "2fa-session" token
 //   4. Admin sends BOTH Bearer JWT + X-2FA-Token header on sensitive admin calls
 //   5. requireAdmin2FA validates the 2fa-session token from the header
-const speakeasy = require('speakeasy');
-
 const requireAdmin2FA = async (req, res, next) => {
-  // If this admin hasn't enabled 2FA at all — allow through (optional)
+  // Enforce mandatory 2FA enrollment in production (or when ENFORCE_ADMIN_2FA=true)
   if (!req.user.is2FAEnabled) {
+    if (process.env.NODE_ENV === 'production' || process.env.ENFORCE_ADMIN_2FA === 'true') {
+      return res.status(403).json({
+        error: 'Admin 2FA setup is mandatory before accessing administrative endpoints.',
+        require2FASetup: true
+      });
+    }
     return next();
   }
 
@@ -177,9 +188,19 @@ const requireAdmin2FA = async (req, res, next) => {
 
   // Validate the 2FA session token (signed with JWT_SECRET + totp suffix)
   try {
-    const decoded = jwt.verify(twoFAToken, JWT_SECRET + '_2fa');
-    // Must belong to the same user and not be stale (token TTL = 8 hours)
-    if (decoded.id !== req.user._id.toString()) {
+    const decoded = jwt.verify(twoFAToken, JWT_SECRET + '_2fa', {
+      algorithms: ['HS256'],
+      issuer: 'securekaro-api',
+      audience: 'securekaro-app'
+    });
+    // Must be a 2fa_session token belonging to the same user and current tokenVersion
+    if (
+      decoded.type !== '2fa_session' ||
+      decoded.id !== req.user._id.toString() ||
+      (decoded.tokenVersion ?? 0) !== (req.user.tokenVersion || 0)
+    ) {
+      const { logSecurityEvent } = require('../utils/securityMonitor');
+      logSecurityEvent({ event: 'INVALID_2FA_TOKEN_MISMATCH', severity: 'high', req });
       return res.status(403).json({ error: '2FA token does not match session user.' });
     }
     // All good — attach 2FA info and continue
@@ -192,6 +213,8 @@ const requireAdmin2FA = async (req, res, next) => {
         require2FA: true
       });
     }
+    const { logSecurityEvent } = require('../utils/securityMonitor');
+    logSecurityEvent({ event: 'INVALID_2FA_TOKEN', severity: 'high', req });
     return res.status(403).json({ error: 'Invalid 2FA token.' });
   }
 };

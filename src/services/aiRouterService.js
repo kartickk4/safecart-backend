@@ -88,7 +88,7 @@ function makeHttpsRequest({ hostname, path, method = 'POST', headers = {}, body,
             err.response = parsed;
             reject(err);
           }
-        } catch (e) {
+        } catch {
           if (res.statusCode >= 200 && res.statusCode < 300) {
             resolve(data);
           } else {
@@ -507,7 +507,7 @@ async function transcribeAudio(audioBuffer, mimeType = 'audio/wav') {
           res.on('end', () => {
             try {
               resolve(JSON.parse(data));
-            } catch (e) {
+            } catch {
               reject(new Error(`Failed to parse Groq Whisper response: ${data}`));
             }
           });
@@ -547,7 +547,7 @@ async function transcribeAudio(audioBuffer, mimeType = 'audio/wav') {
           res.on('end', () => {
             try {
               resolve(JSON.parse(data));
-            } catch (e) {
+            } catch {
               reject(new Error(`Failed to parse Cloudflare Whisper response: ${data}`));
             }
           });

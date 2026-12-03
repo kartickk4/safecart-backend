@@ -22,6 +22,11 @@ const OtpSchema = new mongoose.Schema({
     enum: ['User', 'Supplier', 'Receiver', 'Admin'],
     default: 'Receiver'
   },
+  purpose: {
+    type: String,
+    default: 'auth',
+    trim: true
+  },
   attempts: {
     type: Number,
     default: 0
@@ -30,7 +35,7 @@ const OtpSchema = new mongoose.Schema({
   createdAt: {
     type: Date,
     default: Date.now,
-    expires: 300 // Automatically removed from MongoDB after 5 minutes (300 seconds)
+    expires: 180 // Automatically removed from MongoDB after 3 minutes (180 seconds)
   }
 });
 

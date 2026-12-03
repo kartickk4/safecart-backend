@@ -185,7 +185,7 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
  * Realistic fallback NimbusPost rates based on Nimbus live negotiated tier card
  * Used when Nimbus credentials are still pending OTP/profile verification
  */
-function getRealisticNimbusQuotes(fromPincode, toPincode, weightKg = 0.5, isCod = false, declaredValue = 0, isSecureShipment = true, isReverse = false) {
+function getRealisticNimbusQuotes(fromPincode, toPincode, weightKg = 0.5, isCod = false, _declaredValue = 0, isSecureShipment = true, isReverse = false) {
   const weightSlabs = Math.max(1, Math.ceil(weightKg / 0.5));
 
   if (isReverse) {

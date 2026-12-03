@@ -202,7 +202,7 @@ class CacheManager {
       let RedisModule = null;
       try {
         RedisModule = require('ioredis');
-      } catch (e) {
+      } catch {
         console.info('[CacheManager] ioredis not installed. Operating with L1 In-Memory LRU cache.');
         return;
       }
@@ -358,7 +358,7 @@ class CacheManager {
       }
       this.metrics.misses++;
       return null;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       this.metrics.fallbacks++;
       return null;
@@ -379,7 +379,7 @@ class CacheManager {
         await this.redisClient.set(key, JSON.stringify(value), 'EX', ttlSeconds);
       }
       return true;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       return false;
     }
@@ -397,7 +397,7 @@ class CacheManager {
         await this.redisClient.del(key);
       }
       return true;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       return false;
     }
@@ -411,7 +411,7 @@ class CacheManager {
       const count = this.memoryStore.deleteByTag(tag);
       this.metrics.invalidations += count;
       return count;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       return 0;
     }
@@ -433,7 +433,7 @@ class CacheManager {
         }
       }
       return count;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       return 0;
     }
@@ -451,7 +451,7 @@ class CacheManager {
         await this.redisClient.flushdb();
       }
       return count;
-    } catch (err) {
+    } catch {
       this.metrics.errors++;
       return 0;
     }

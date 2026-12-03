@@ -18,11 +18,7 @@ const CLEANUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
  * Strips IPv4-mapped IPv6 prefix (::ffff:) so IPv4/IPv6 representations share one bucket.
  */
 function getClientIp(req) {
-  const cfIp = req.headers && req.headers['cf-connecting-ip'];
-  const xff = req.headers && typeof req.headers['x-forwarded-for'] === 'string'
-    ? req.headers['x-forwarded-for'].split(',')[0].trim()
-    : null;
-  const raw = cfIp || xff || req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  const raw = req.ip || req.socket?.remoteAddress || '127.0.0.1';
   return String(raw).trim().replace(/^::ffff:/, '') || '127.0.0.1';
 }
 

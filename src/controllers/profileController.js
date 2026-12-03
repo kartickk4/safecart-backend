@@ -14,6 +14,9 @@ const generateAccessToken = (userOrId, tokenVersion = 0) => {
   }
   return jwt.sign({ id, tokenVersion: version }, JWT_SECRET, {
     expiresIn: '7d',
+    algorithm: 'HS256',
+    issuer: 'securekaro-api',
+    audience: 'securekaro-app'
   });
 };
 
@@ -42,14 +45,15 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
 const User = loadMod('models', 'User');
 const Shipment = loadMod('models', 'Shipment');
 const WalletTransaction = loadMod('models', 'WalletTransaction');
+const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
 
 /**
  * @desc    Get current user profile details
@@ -65,10 +69,10 @@ const getProfile = async (req, res) => {
         isEmailVerified: true,
         isPro: true
       });
-      if (proSibling) {
+      if (proSibling && proSibling.proUpgradedAt && (Date.now() - new Date(proSibling.proUpgradedAt).getTime()) < 30 * 24 * 60 * 60 * 1000) {
         req.user.isPro = true;
         req.user.proPlan = proSibling.proPlan || 'Pro';
-        req.user.proUpgradedAt = proSibling.proUpgradedAt || new Date();
+        req.user.proUpgradedAt = proSibling.proUpgradedAt;
         await req.user.save();
       }
     }
@@ -100,9 +104,10 @@ const getProfile = async (req, res) => {
           req.user.totalShipments = totalShipments;
           await req.user.save();
         }
-      } catch (cntErr) {}
+      } catch {}
     }
     const userJson = req.user.toObject ? req.user.toObject() : { ...req.user };
+    if (userJson.bankDetails) userJson.bankDetails = maskBankDetails(userJson.bankDetails);
     userJson.totalShipments = totalShipments;
     userJson.shipmentsCount = totalShipments;
     res.json(userJson);
@@ -135,6 +140,17 @@ const updateProfile = async (req, res) => {
     }
     if (req.body.platformType !== undefined) {
       user.platformType = req.body.platformType;
+    }
+
+    // DPDP Act, 2023 Section 14 Right to Nominate
+    if (req.body.nominee && typeof req.body.nominee === 'object') {
+      user.nominee = {
+        name: String(req.body.nominee.name || '').trim().slice(0, 120),
+        relationship: String(req.body.nominee.relationship || '').trim().slice(0, 60),
+        email: String(req.body.nominee.email || '').trim().toLowerCase().slice(0, 120),
+        phone: String(req.body.nominee.phone || '').trim().slice(0, 20),
+        updatedAt: new Date()
+      };
     }
 
     // SECURITY: Require current password confirmation before changing critical identifiers (email/phone) (#15)
@@ -300,13 +316,22 @@ const updateProfile = async (req, res) => {
     if ((isEmailChanging && !isOtpPlaceholderEmail) || isPhoneChanging) {
       // Invalidate existing session tokens so stolen tokens cannot persist after identity change (#11 & #16)
       user.tokenVersion = (user.tokenVersion || 0) + 1;
+      const { logSecurityEvent } = require('../utils/securityMonitor');
+      logSecurityEvent({
+        event: 'SENSITIVE_ACCOUNT_CHANGE',
+        severity: 'medium',
+        userId: user._id,
+        req,
+        details: { emailChanged: Boolean(isEmailChanging && !isOtpPlaceholderEmail), phoneChanged: Boolean(isPhoneChanging) }
+      });
     }
 
     const updatedUser = await user.save();
 
-    // Exclude password hash from response
-    const userResponse = updatedUser.toObject();
+    // Exclude password hash from response and mask bank account number
+    const userResponse = updatedUser.toObject ? updatedUser.toObject() : { ...updatedUser };
     delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
 
     // Issue refreshed accessToken with updated tokenVersion so current valid session is not interrupted
     const freshToken = generateAccessToken(updatedUser);
@@ -316,7 +341,7 @@ const updateProfile = async (req, res) => {
     res.json(userResponse);
   } catch (error) {
     console.error('Update Profile Error:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: process.env.NODE_ENV === 'production' ? 'Failed to update profile.' : (error.message || 'Internal Server Error') });
   }
 };
 
@@ -340,25 +365,62 @@ const upgradeProPlan = async (req, res) => {
     const creditsToApply = Math.min(availableCredits, PRO_PRICE);
     const finalPrice = PRO_PRICE - creditsToApply;
 
-    // Deduct credits used
-    user.referralCredits = parseFloat((availableCredits - creditsToApply).toFixed(2));
-    user.referralCreditUsed = parseFloat(((Number(user.referralCreditUsed) || 0) + creditsToApply).toFixed(2));
+    // Atomic upgrade: prevents concurrent double-charge or double-spending referralCredits
+    const now = new Date();
+    const upgradedUser = await User.findOneAndUpdate(
+      {
+        _id: req.user._id,
+        isPro: { $ne: true },
+        walletBalance: { $gte: finalPrice },
+        referralCredits: { $gte: creditsToApply }
+      },
+      {
+        $inc: {
+          walletBalance: -finalPrice,
+          referralCredits: -creditsToApply,
+          referralCreditUsed: creditsToApply
+        },
+        $set: {
+          isPro: true,
+          proPlan: 'Pro',
+          proUpgradedAt: now
+        }
+      },
+      { new: true }
+    );
 
-    // Upgrade to Pro
-    user.isPro = true;
-    user.proPlan = 'Pro';
-    user.proUpgradedAt = new Date();
+    if (!upgradedUser) {
+      return res.status(402).json({
+        error: `Unable to complete Pro upgrade (already upgraded or insufficient balance: ₹${finalPrice.toFixed(2)}).`,
+        requiredAmount: finalPrice
+      });
+    }
 
-    await user.save();
+    if (finalPrice > 0) {
+      try {
+        const { recordTransaction } = loadMod('services', 'walletService');
+        const after = Number(upgradedUser.walletBalance);
+        await recordTransaction({
+          userId: upgradedUser._id,
+          type: 'debit',
+          amount: finalPrice,
+          source: 'freight_deduction',
+          description: `Pro Plan upgrade fee (after ₹${creditsToApply} referral credit)`,
+          idempotencyKey: `PRO_UPGRADE_${upgradedUser._id}_${Date.now()}`,
+          balanceBefore: after + finalPrice,
+          balanceAfter: after
+        });
+      } catch (_) {}
+    }
 
-    if (user.email) {
+    if (upgradedUser.email && upgradedUser.isEmailVerified === true) {
       await User.updateMany(
-        { email: user.email.toLowerCase().trim() },
-        { $set: { isPro: true, proPlan: 'Pro', proUpgradedAt: user.proUpgradedAt } }
+        { email: upgradedUser.email.toLowerCase().trim(), isEmailVerified: true },
+        { $set: { isPro: true, proPlan: 'Pro', proUpgradedAt: now } }
       );
     }
 
-    const userResponse = user.toObject();
+    const userResponse = upgradedUser.toObject();
     delete userResponse.passwordHash;
 
     console.log(`[PRO UPGRADE] ${user.fullName} upgraded to Pro. Credits used: ₹${creditsToApply}, Final price: ₹${finalPrice}`);
@@ -394,28 +456,36 @@ const getReferralStats = async (req, res) => {
       await user.save();
     }
 
-    // Auto-credit any existing legacy referral credits directly to user's walletBalance
+    // Auto-credit any existing legacy referral credits directly to user's walletBalance atomically
     if (Number(user.referralCredits) > 0) {
       const creditsToTransfer = Number(user.referralCredits);
-      const balBefore = Number(user.walletBalance) || 0;
-      const balAfter = parseFloat((balBefore + creditsToTransfer).toFixed(2));
-      user.walletBalance = balAfter;
-      user.referralCredits = 0;
-      await user.save();
+      const userBefore = await User.findOneAndUpdate(
+        { _id: user._id, referralCredits: creditsToTransfer },
+        { $inc: { walletBalance: creditsToTransfer }, $set: { referralCredits: 0 } },
+        { new: false }
+      );
+      if (userBefore) {
+        const balBefore = Number(userBefore.walletBalance) || 0;
+        const balAfter = parseFloat((balBefore + creditsToTransfer).toFixed(2));
+        user.walletBalance = balAfter;
+        user.referralCredits = 0;
 
-      try {
-        await WalletTransaction.create({
-          userId: user._id,
-          type: 'CREDIT',
-          source: 'referral_reward',
-          amount: creditsToTransfer,
-          balanceBefore: balBefore,
-          balanceAfter: balAfter,
-          description: `Referral Reward credited to Wallet (withdrawable or shipping use)`,
-          referenceId: `REF_${Date.now()}`
-        });
-      } catch (txErr) {
-        console.warn('[REFERRAL] Migration tx error:', txErr.message);
+        try {
+          await WalletTransaction.create({
+            userId: user._id,
+            sellerId: user._id,
+            type: 'credit',
+            source: 'referral_reward',
+            amount: creditsToTransfer,
+            balanceBefore: balBefore,
+            balanceAfter: balAfter,
+            description: 'Referral Reward credited to Wallet (withdrawable or shipping use)',
+            idempotencyKey: `REF_MIGRATE_${user._id}_${Date.now()}`,
+            referenceId: `REF_${Date.now()}`
+          });
+        } catch (txErr) {
+          console.warn('[REFERRAL] Migration tx error:', txErr.message);
+        }
       }
     }
 
@@ -555,9 +625,8 @@ const sendPhoneVerificationOtp = async (req, res) => {
     }
 
     return res.json({
-      message: `Verification OTP sent to ${normalizedPhone}. Valid for 5 minutes.`,
-      isOldPhoneStep,
-      ...(process.env.NODE_ENV !== 'production' && { debugOtp: otpCode })
+      message: `Verification OTP sent to ${normalizedPhone}. Valid for 3 minutes.`,
+      isOldPhoneStep
     });
   } catch (error) {
     console.error('Send Phone OTP Error:', error);
@@ -594,7 +663,8 @@ const verifyPhoneOtp = async (req, res) => {
       type: 'phone'
     }).sort({ createdAt: -1 });
 
-    if (!validOtp) {
+    if (!validOtp || (Date.now() - new Date(validOtp.createdAt).getTime() > 3 * 60 * 1000)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
       return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
     }
 
@@ -615,20 +685,46 @@ const verifyPhoneOtp = async (req, res) => {
     }
 
     if (!isMatch) {
-      validOtp.attempts = (validOtp.attempts || 0) + 1;
-      await validOtp.save();
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
     }
 
-    // Delete used OTP
-    await Otp.deleteOne({ _id: validOtp._id });
+    // Atomically consume OTP so concurrent requests cannot reuse it
+    const consumedPhoneOtp = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumedPhoneOtp) {
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
+    }
 
-    // STEP 1: If verifying old phone, return success token without changing user profile phone
+    // STEP 1: If verifying old phone, return short-lived signed proof token without changing user profile phone
     if (isOld) {
+      const oldPhoneToken = jwt.sign(
+        { id: req.user._id.toString(), purpose: 'old_phone_verified' },
+        JWT_SECRET,
+        { expiresIn: '10m' }
+      );
       return res.json({
         message: 'Current mobile number verified! Please proceed to enter and verify your new mobile number.',
-        oldPhoneVerified: true
+        oldPhoneVerified: true,
+        oldPhoneToken
       });
+    }
+
+    // STEP 2: If user already had a verified phone, require valid Step-1 oldPhoneToken
+    const currentUserDoc = await User.findById(req.user._id).select('phone isPhoneVerified');
+    if (currentUserDoc?.phone && currentUserDoc.isPhoneVerified) {
+      const { oldPhoneToken } = req.body;
+      if (oldPhoneToken) {
+        try {
+          const decodedStep1 = jwt.verify(String(oldPhoneToken), JWT_SECRET);
+          if (decodedStep1.id !== req.user._id.toString() || decodedStep1.purpose !== 'old_phone_verified') {
+            return res.status(403).json({ error: 'Invalid old phone verification token.' });
+          }
+        } catch (_) {
+          return res.status(403).json({ error: 'Expired or invalid old phone verification token. Please verify your current number again.' });
+        }
+      } else {
+        return res.status(403).json({ error: 'Current mobile number verification (Step 1) is required before changing your phone number.' });
+      }
     }
 
     // STEP 2: Verifying new phone number and committing to profile
@@ -655,19 +751,23 @@ const verifyPhoneOtp = async (req, res) => {
     user.isPhoneVerified = true;
     await user.save();
 
-    // Sync sibling account with same email if exists
-    if (user.email) {
+    // Sync sibling account only when email is verified on both sides
+    if (user.email && user.isEmailVerified === true) {
       await User.updateMany(
-        { email: user.email.toLowerCase().trim(), _id: { $ne: user._id } },
+        { email: user.email.toLowerCase().trim(), isEmailVerified: true, _id: { $ne: user._id } },
         { $set: { phone: normalizedPhone, isPhoneVerified: true } }
       );
     }
+
+    const userResponse = user.toObject ? user.toObject() : { ...user };
+    delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
 
     return res.json({
       message: 'Mobile number updated and verified successfully!',
       isPhoneVerified: true,
       phone: user.phone,
-      user
+      user: userResponse
     });
   } catch (error) {
     console.error('Verify Phone OTP Error:', error);
@@ -718,15 +818,97 @@ const applyReferralCode = async (req, res) => {
       );
     }
 
+    const userResponse = user.toObject ? user.toObject() : { ...user };
+    delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
+
     return res.json({
       success: true,
       message: `🎉 Referral code ${cleanCode} applied! Linked with ${referrer.fullName || 'merchant'}.`,
       referrerName: referrer.fullName || 'Referrer',
-      user
+      user: userResponse
     });
   } catch (error) {
     console.error('Apply Referral Error:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
+  }
+};
+
+/**
+ * @desc    Export personal data summary (DPDP Act, 2023 - Section 11 Right to Access)
+ * @route   GET /api/v1/profile/export
+ * @access  Private
+ */
+const exportPersonalData = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).lean();
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    let shipmentsSummary = [];
+    if (Shipment) {
+      try {
+        shipmentsSummary = await Shipment.find({
+          $or: [{ senderId: user._id }, { supplier: user._id }, { receiverId: user._id }]
+        })
+          .select('trackingId carrier status createdAt deliveryAddress.city deliveryAddress.state')
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .lean();
+      } catch (_) {}
+    }
+
+    const maskValue = (val) => {
+      if (!val || typeof val !== 'string') return '';
+      const trimmed = val.trim();
+      return trimmed.length > 4 ? `${'X'.repeat(trimmed.length - 4)}${trimmed.slice(-4)}` : trimmed;
+    };
+
+    return res.json({
+      exportedAt: new Date().toISOString(),
+      framework: 'Digital Personal Data Protection Act, 2023 (Section 11 - Right to Access)',
+      dataFiduciary: {
+        name: 'SecureKaro Logistics',
+        grievanceEmail: 'logistic@securekaro.in'
+      },
+      personalData: {
+        id: user._id,
+        fullName: user.fullName,
+        email: user.email,
+        phone: user.phone || '',
+        role: user.role,
+        address: user.address || '',
+        city: user.city || '',
+        state: user.state || '',
+        pincode: user.pincode || '',
+        pickupAddress: user.pickupAddress || {},
+        bankDetailsMasked: {
+          accountHolderName: user.bankDetails?.accountHolderName || '',
+          accountNumber: maskValue(user.bankDetails?.accountNumber),
+          ifscCode: user.bankDetails?.ifscCode || '',
+          bankName: user.bankDetails?.bankName || '',
+          upiId: user.bankDetails?.upiId || ''
+        },
+        nominee: user.nominee || null,
+        createdAt: user.createdAt
+      },
+      consentAuditTrail: user.consentRecord || null,
+      thirdPartyProcessors: [
+        'Delhivery (Courier & Carriage)',
+        'Blue Dart Express (Courier & Carriage)',
+        'DTDC Express (Courier & Carriage)',
+        'Shadowfax Technologies (Courier & Carriage)',
+        'PhonePe Payment Services Pvt. Ltd. (Payment Aggregator)'
+      ],
+      shipmentsSummary: {
+        totalReturned: shipmentsSummary.length,
+        records: shipmentsSummary
+      }
+    });
+  } catch (error) {
+    console.error('DPDP Export Data Error:', error);
+    return res.status(500).json({ error: 'Failed to export personal data summary.' });
   }
 };
 
@@ -746,12 +928,27 @@ const deleteAccount = async (req, res) => {
     let Shipment;
     try {
       Shipment = loadMod('models', 'Shipment');
-    } catch (e) {}
+    } catch {}
 
     if (Shipment) {
       const activeShipment = await Shipment.findOne({
-        $or: [{ supplier: user._id }, { receiverId: user._id }],
-        status: { $in: ['FUNDED', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'RETURN_REQUESTED', 'RETURN_APPROVED', 'RETURN_IN_TRANSIT'] }
+        $or: [{ senderId: user._id }, { receiverId: user._id }],
+        status: {
+          $in: [
+            'Created',
+            'Funded',
+            'Picked Up',
+            'Dispatched',
+            'In Transit',
+            'Reached Destination Hub',
+            'Out for Delivery',
+            'Delivered',
+            'Return Requested',
+            'Return In Transit',
+            'Replacement In Transit',
+            'Locked'
+          ]
+        }
       });
 
       if (activeShipment) {
@@ -786,8 +983,12 @@ const deleteAccount = async (req, res) => {
     user.isDeleted = true;
     user.deletedAt = new Date();
     user.deletionReason = req.body?.reason || 'User requested erasure under DPDP Act 2023';
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
 
     await user.save();
+    res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'none' });
+    const { logSecurityEvent } = require('../utils/securityMonitor');
+    logSecurityEvent({ event: 'ACCOUNT_ERASED_DPDP', severity: 'medium', userId: deletedId, req });
 
     return res.json({
       success: true,
@@ -807,5 +1008,6 @@ module.exports = {
   sendPhoneVerificationOtp,
   verifyPhoneOtp,
   applyReferralCode,
+  exportPersonalData,
   deleteAccount
 };

@@ -60,9 +60,13 @@ const sanitizeString = (str, fieldName = '') => {
 };
 
 const sanitizeInput = (req, res, next) => {
+  let depthExceeded = false;
   const sanitize = (obj, depth = 0) => {
     // Limit recursion depth to prevent DoS via deeply nested objects
-    if (depth > 10) return {};
+    if (depth > 10) {
+      depthExceeded = true;
+      return;
+    }
     if (obj && typeof obj === 'object') {
       for (const key in obj) {
         // Allow Meta WhatsApp Cloud API webhook parameters (hub.mode, hub.challenge, hub.verify_token)
@@ -93,6 +97,10 @@ const sanitizeInput = (req, res, next) => {
   sanitize(req.body);
   sanitize(req.query);
   sanitize(req.params);
+
+  if (depthExceeded) {
+    return res.status(400).json({ error: 'Request payload nesting exceeds maximum allowed depth.' });
+  }
 
   next();
 };

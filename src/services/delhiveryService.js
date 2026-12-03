@@ -8,13 +8,11 @@
 
 const axios = require('axios');
 
-const DELHIVERY_API_KEY = process.env.DELHIVERY_API_KEY || '3e01738c62ef844146b08fffb95dd5e584bf36b7';
+const DELHIVERY_API_KEY = process.env.DELHIVERY_API_KEY || '';
 const DELHIVERY_ENV = process.env.DELHIVERY_ENV || 'PROD';
 const BASE_URL = DELHIVERY_ENV === 'PROD' 
   ? 'https://track.delhivery.com' 
   : 'https://staging-express.delhivery.com';
-
-const CLIENT_NAME = process.env.DELHIVERY_CLIENT_NAME || 'SECUREKARO';
 
 /**
  * Fetch live shipping rates directly from Delhivery Invoice Charges API.
@@ -256,7 +254,7 @@ const ensureDelhiveryWarehouse = async (senderUser, shipment) => {
   const sellerRegisteredName = (senderUser?.businessName || senderUser?.fullName || 'SecureKaro Merchant').trim();
 
   try {
-    const res = await axios.post(`${BASE_URL}/api/backend/clientwarehouse/create/`, {
+    await axios.post(`${BASE_URL}/api/backend/clientwarehouse/create/`, {
       name: warehouseName,
       registered_name: sellerRegisteredName,
       email: sellerEmail,
@@ -281,7 +279,7 @@ const ensureDelhiveryWarehouse = async (senderUser, shipment) => {
     registeredWarehouses.add(warehouseName);
     console.log(`✅ [Delhivery Warehouse]: Registered seller pickup warehouse in Delhivery HQ: ${warehouseName} (${sellerAddress}, Pin: ${sellerPincode})`);
     return warehouseName;
-  } catch (err) {
+  } catch {
     // If warehouse already exists, Delhivery returns 400 with 'already exists' - reuse it
     registeredWarehouses.add(warehouseName);
     return warehouseName;

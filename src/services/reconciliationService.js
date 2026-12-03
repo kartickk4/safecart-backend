@@ -1,5 +1,170 @@
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
+const Shipment = require('../models/Shipment');
+const Claim = require('../models/Claim');
+
+const round2 = (n) => parseFloat((Number(n) || 0).toFixed(2));
+const RETURN_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Real-time Pre-Withdrawal Verification Gate:
+ * 1. Computes source-of-truth ledger balance from WalletTransaction (counting 'pending' debits as committed).
+ * 2. Detects positive cache drift (User.walletBalance > ledgerBalance) to block unbacked withdrawals.
+ * 3. Computes 24h return-window hold on recent escrow_settlement credits whose return window is not yet closed.
+ *
+ * @param {string|ObjectId} userId
+ * @returns {Promise<Object>}
+ */
+const verifyUserWithdrawableLedger = async (userId) => {
+  const user = await User.findById(userId).select('walletBalance cashbackBalance fullName email role');
+  if (!user) return { error: 'User not found' };
+
+  const userMatch = { $or: [{ sellerId: user._id }, { userId: user._id }] };
+  const cutoff24h = new Date(Date.now() - RETURN_WINDOW_MS);
+
+  const [sellerCreditsAgg, sellerDebitsAgg, cashbackCreditsAgg, cashbackDebitsAgg, recentEscrowCredits] = await Promise.all([
+    WalletTransaction.aggregate([
+      { $match: { ...userMatch, walletType: 'seller', type: 'credit', status: 'success' } },
+      { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]),
+    WalletTransaction.aggregate([
+      { $match: { ...userMatch, walletType: 'seller', type: 'debit', status: { $in: ['success', 'pending'] } } },
+      { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]),
+    WalletTransaction.aggregate([
+      { $match: { ...userMatch, walletType: 'buyer_cashback', type: 'credit', status: 'success' } },
+      { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]),
+    WalletTransaction.aggregate([
+      { $match: { ...userMatch, walletType: 'buyer_cashback', type: 'debit', status: { $in: ['success', 'pending'] } } },
+      { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]),
+    WalletTransaction.find({
+      ...userMatch,
+      walletType: 'seller',
+      type: 'credit',
+      source: 'escrow_settlement',
+      status: 'success',
+      createdAt: { $gte: cutoff24h }
+    }).select('amount createdAt metadata.shipmentId').lean()
+  ]);
+
+  const sellerCredits = round2(sellerCreditsAgg[0]?.total || 0);
+  const sellerDebits = round2(sellerDebitsAgg[0]?.total || 0);
+  const ledgerSellerBalance = round2(sellerCredits - sellerDebits);
+
+  const cashbackCredits = round2(cashbackCreditsAgg[0]?.total || 0);
+  const cashbackDebits = round2(cashbackDebitsAgg[0]?.total || 0);
+  const ledgerCashbackBalance = round2(cashbackCredits - cashbackDebits);
+
+  const cachedWalletBalance = round2(user.walletBalance);
+  const cachedCashbackBalance = round2(user.cashbackBalance);
+
+  // Positive drift means the cached balance shown to the user is higher than the ledger proves
+  const walletDrift = round2(cachedWalletBalance - ledgerSellerBalance);
+  const cashbackDrift = round2(cachedCashbackBalance - ledgerCashbackBalance);
+  const hasPositiveWalletDrift = walletDrift > 0.01;
+  const hasPositiveCashbackDrift = cashbackDrift > 0.01;
+
+  // 24h Return-Window Hold: lock recent escrow_settlement credits until returnWindowClosed === true or 24h elapses
+  let returnWindowHold = 0;
+  if (recentEscrowCredits.length > 0) {
+    const shipmentIds = recentEscrowCredits
+      .map(tx => tx.metadata?.shipmentId)
+      .filter(Boolean);
+    const shipments = shipmentIds.length > 0
+      ? await Shipment.find({ shipmentId: { $in: shipmentIds } })
+          .select('shipmentId returnWindowClosed returnWindowExpiresAt returnStatus')
+          .lean()
+      : [];
+    const shipmentMap = new Map(shipments.map(s => [s.shipmentId, s]));
+    const now = Date.now();
+
+    for (const tx of recentEscrowCredits) {
+      const sId = tx.metadata?.shipmentId;
+      const ship = sId ? shipmentMap.get(sId) : null;
+      if (ship) {
+        const windowClosed = ship.returnWindowClosed === true ||
+          (ship.returnWindowExpiresAt && new Date(ship.returnWindowExpiresAt).getTime() <= now);
+        const hasActiveReturn = ['Requested', 'Approved', 'In Return Transit'].includes(ship.returnStatus);
+        if (!windowClosed || hasActiveReturn) {
+          returnWindowHold = round2(returnWindowHold + (Number(tx.amount) || 0));
+        }
+      } else {
+        // No linked shipment record found: enforce full 24h hold from credit timestamp
+        if (now - new Date(tx.createdAt).getTime() < RETURN_WINDOW_MS) {
+          returnWindowHold = round2(returnWindowHold + (Number(tx.amount) || 0));
+        }
+      }
+    }
+  }
+
+  // Open Buyer Claims Hold & Self-Shipping Collusion Check
+  let openClaimsHold = 0;
+  let collusionFlag = false;
+  try {
+    const sellerShipments = await Shipment.find({
+      $or: [{ senderId: user._id }, { supplier: user._id }],
+      status: { $nin: ['Cancelled', 'Returned & Refunded'] }
+    })
+      .select('shipmentId amount senderPhone receiverPhone createdAt')
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+
+    if (sellerShipments.length > 0) {
+      const shipIds = sellerShipments.map(s => s.shipmentId).filter(Boolean);
+      const openClaims = await Claim.find({
+        shipmentId: { $in: shipIds },
+        status: 'Under Review'
+      }).select('shipmentId').lean();
+
+      if (openClaims.length > 0) {
+        const claimedIds = new Set(openClaims.map(c => c.shipmentId));
+        for (const s of sellerShipments) {
+          if (claimedIds.has(s.shipmentId)) {
+            openClaimsHold = round2(openClaimsHold + (Number(s.amount) || 0));
+          }
+        }
+      }
+
+      // Flag self-shipping collusion if sender and receiver share the same 10-digit phone
+      const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      for (const s of sellerShipments) {
+        if (s.createdAt && new Date(s.createdAt).getTime() >= sevenDaysAgo) {
+          const sp = String(s.senderPhone || '').replace(/\D/g, '').slice(-10);
+          const rp = String(s.receiverPhone || '').replace(/\D/g, '').slice(-10);
+          if (sp.length === 10 && sp === rp) {
+            collusionFlag = true;
+            break;
+          }
+        }
+      }
+    }
+  } catch (claimErr) {
+    console.warn('[FINTECH AUDIT] Open claims check warning:', claimErr.message);
+  }
+
+  const verifiedSellerBalance = Math.max(0, Math.min(cachedWalletBalance, ledgerSellerBalance));
+  const verifiedCashbackBalance = Math.max(0, Math.min(cachedCashbackBalance, ledgerCashbackBalance));
+
+  return {
+    userId: user._id,
+    cachedWalletBalance,
+    ledgerSellerBalance,
+    verifiedSellerBalance,
+    walletDrift,
+    hasPositiveWalletDrift,
+    cachedCashbackBalance,
+    ledgerCashbackBalance,
+    verifiedCashbackBalance,
+    cashbackDrift,
+    hasPositiveCashbackDrift,
+    returnWindowHold,
+    openClaimsHold,
+    collusionFlag
+  };
+};
 
 /**
  * Reconcile a single user's wallet against their immutable transaction ledger
@@ -112,6 +277,7 @@ const reconcileAllWallets = async () => {
 
 module.exports = {
   reconcileUserWallet,
-  reconcileAllWallets
+  reconcileAllWallets,
+  verifyUserWithdrawableLedger
 };
 

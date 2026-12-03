@@ -16,8 +16,8 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -29,6 +29,7 @@ const {
   sendPhoneVerificationOtp,
   verifyPhoneOtp,
   applyReferralCode,
+  exportPersonalData,
   deleteAccount
 } = loadMod('controllers', 'profileController');
 const { protect } = loadMod('middleware', 'auth');
@@ -61,6 +62,9 @@ const otpStrictLimiter = rateLimit({
 router.route('/')
   .get(protect, getProfile)
   .put(protect, updateProfile);
+
+router.route('/export')
+  .get(protect, exportPersonalData);
 
 router.route('/account')
   .delete(protect, deleteAccount);

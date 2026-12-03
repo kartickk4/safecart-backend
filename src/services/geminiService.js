@@ -50,7 +50,7 @@ async function callGemini(model, body) {
             err.statusCode = res.statusCode;
             reject(err);
           }
-        } catch (e) {
+        } catch {
           reject(new Error(`Failed to parse Gemini response: ${data.slice(0, 200)}`));
         }
       });

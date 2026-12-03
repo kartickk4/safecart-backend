@@ -30,11 +30,14 @@ const isReceiverMatch = (userPhone, shipmentPhone) => {
  * @access  Private
  */
 const fileClaim = async (req, res) => {
-  const { shipmentId, role, reason, description, evidenceUrls } = req.body;
+  const { shipmentId, reason, description, evidenceUrls } = req.body;
 
   try {
-    if (!shipmentId || !reason) {
-      return res.status(400).json({ error: 'shipmentId and reason are required' });
+    if (typeof shipmentId !== 'string' || !shipmentId.trim() || typeof reason !== 'string' || !reason.trim()) {
+      return res.status(400).json({ error: 'Valid shipmentId and reason strings are required' });
+    }
+    if (reason.trim().length > 500 || (typeof description === 'string' && description.trim().length > 2000)) {
+      return res.status(400).json({ error: 'Reason or description exceeds maximum allowed length.' });
     }
 
     const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
@@ -53,6 +56,12 @@ const fileClaim = async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to file a claim on this shipment' });
     }
 
+    if (['Released', 'Cancelled', 'Returned & Refunded', 'Undelivered', 'Refunded'].includes(shipment.status) || shipment.escrowStage === 6) {
+      return res.status(400).json({
+        error: `Cannot file a new claim because shipment is already in '${shipment.status}' state.`
+      });
+    }
+
     // Check if a claim already exists for this shipment
     const existingClaim = await Claim.findOne({ shipmentId: shipmentId.toUpperCase() });
     if (existingClaim) {
@@ -63,7 +72,7 @@ const fileClaim = async (req, res) => {
       });
     }
 
-    const claimRole = role ? role.toLowerCase() : (isSender ? 'supplier' : 'receiver');
+    const claimRole = isSender ? 'supplier' : 'receiver';
     const cleanDesc = (description && description.trim()) ? description.trim() : reason;
 
     // Lock the escrow in DB if active

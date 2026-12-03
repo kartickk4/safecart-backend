@@ -40,10 +40,18 @@ const AuditLogSchema = new mongoose.Schema({
   }
 });
 
-// Auto-expire audit logs after 180 days (aligned with DPDP Act data retention schedule)
-AuditLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 180 * 24 * 60 * 60 });
+// Auto-expire audit logs after 365 days (1 year minimum required under DPDP Rules, 2025 Rule 6)
+AuditLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 365 * 24 * 60 * 60 });
 AuditLogSchema.index({ action: 1 });
 AuditLogSchema.index({ targetType: 1, targetId: 1 });
 AuditLogSchema.index({ adminEmail: 1 });
+
+// Protect audit logs against modification or deletion at the Mongoose layer
+const blockAuditMutation = function () {
+  throw new Error('AuditLog records are immutable and cannot be modified or deleted.');
+};
+for (const hook of ['updateOne', 'updateMany', 'findOneAndUpdate', 'deleteOne', 'deleteMany', 'findOneAndDelete']) {
+  AuditLogSchema.pre(hook, blockAuditMutation);
+}
 
 module.exports = mongoose.model('AuditLog', AuditLogSchema);

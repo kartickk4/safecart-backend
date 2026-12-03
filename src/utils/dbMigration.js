@@ -2,9 +2,6 @@
  * SecureKaro Database Migration & Schema Alignment Utility
  * Ensures all collections, indexes, and document fields match latest system rules.
  */
-const path = require('path');
-const fs = require('fs');
-
 async function runDatabaseMigrations(db) {
   console.log('🔄 [DB MIGRATION] Starting database schema & index validation...');
   const results = {

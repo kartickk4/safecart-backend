@@ -1,16 +1,81 @@
 const UPI_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
-const crypto = require('crypto');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const phonepeService = require('../services/phonepeService');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
 const {
   checkCoolingPeriod,
-  checkWithdrawalVelocity,
-  USER_DAILY_LIMIT,
-  HIGH_VALUE_APPROVAL_THRESHOLD
+  checkWithdrawalVelocity
 } = require('../middleware/walletSecurity');
 const { createNotification } = require('../services/notification');
+const { verifyUserWithdrawableLedger } = require('../services/reconciliationService');
+const AuditLog = require('../models/AuditLog');
+const { redisClient, isConnected: isRedisConnected } = require('../config/redis');
+
+// Per-user withdrawal mutex (Redis NX PX with in-memory fallback)
+const localWalletLocks = new Map();
+const acquireUserWalletLock = async (userId, ttlMs = 15000) => {
+  const key = `lock:wallet:${userId}`;
+  const token = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  if (redisClient && isRedisConnected()) {
+    try {
+      const ok = await redisClient.set(key, token, 'PX', ttlMs, 'NX');
+      return ok === 'OK' ? token : null;
+    } catch (_) {}
+  }
+  const existing = localWalletLocks.get(key);
+  if (existing && Date.now() < existing.expiresAt) {
+    return null;
+  }
+  localWalletLocks.set(key, { token, expiresAt: Date.now() + ttlMs });
+  return token;
+};
+
+const releaseUserWalletLock = async (userId, token) => {
+  if (!token) return;
+  const key = `lock:wallet:${userId}`;
+  if (redisClient && isRedisConnected()) {
+    try {
+      const current = await redisClient.get(key);
+      if (current === token) await redisClient.del(key);
+    } catch (_) {}
+  }
+  const existing = localWalletLocks.get(key);
+  if (existing && existing.token === token) {
+    localWalletLocks.delete(key);
+  }
+};
+
+const freezeUserPayoutsOnDrift = async (user, ledgerCheck, req) => {
+  const reason = `Auto-frozen: cached wallet (₹${ledgerCheck.cachedWalletBalance}) > ledger (₹${ledgerCheck.ledgerSellerBalance}), drift=₹${ledgerCheck.walletDrift}`;
+  try {
+    await User.findByIdAndUpdate(user._id, {
+      $set: {
+        payoutsFrozen: true,
+        payoutsFrozenReason: reason,
+        payoutsFrozenAt: new Date()
+      }
+    });
+    await AuditLog.create({
+      adminId: user._id,
+      adminEmail: user.email || 'system@securekaro.in',
+      action: 'PAYOUT_AUTO_FROZEN_LEDGER_DRIFT',
+      targetType: 'User',
+      targetId: user._id.toString(),
+      details: {
+        cachedWalletBalance: ledgerCheck.cachedWalletBalance,
+        ledgerSellerBalance: ledgerCheck.ledgerSellerBalance,
+        walletDrift: ledgerCheck.walletDrift,
+        cachedCashbackBalance: ledgerCheck.cachedCashbackBalance,
+        ledgerCashbackBalance: ledgerCheck.ledgerCashbackBalance,
+        cashbackDrift: ledgerCheck.cashbackDrift
+      },
+      ipAddress: req?.ip || ''
+    });
+  } catch (err) {
+    console.error('[FINTECH AUDIT] Failed to persist payout freeze / AuditLog:', err.message);
+  }
+};
 
 /**
  * @desc    Create a payment order for recharging seller wallet
@@ -20,13 +85,16 @@ const { createNotification } = require('../services/notification');
 const createRechargeOrder = async (req, res) => {
   try {
     const { amount, paymentMethod = 'upi' } = req.body;
-    const numAmount = parseFloat(amount);
+    const numAmount = Number(amount);
 
-    if (isNaN(numAmount) || numAmount < 1) {
+    if (!Number.isFinite(numAmount) || numAmount < 1) {
       return res.status(400).json({ error: 'Minimum recharge amount is ₹1.' });
     }
     if (numAmount > 100000) {
       return res.status(400).json({ error: 'Maximum single recharge limit is ₹1,00,000.' });
+    }
+    if (typeof paymentMethod !== 'string') {
+      return res.status(400).json({ error: 'Invalid payment method.' });
     }
 
     const user = await User.findById(req.user._id);
@@ -39,9 +107,33 @@ const createRechargeOrder = async (req, res) => {
     // Fee logic: 1.9% surcharge for Card & NetBanking, 0% for UPI Instant
     const normalizedMethod = (paymentMethod || '').toLowerCase();
     const isCardOrNetbanking = normalizedMethod === 'card' || normalizedMethod === 'netbanking' || normalizedMethod === 'debit';
-    const feeRate = isCardOrNetbanking ? 0.019 : 0;
     const gatewayFee = isCardOrNetbanking ? parseFloat((numAmount * 0.019).toFixed(2)) : 0;
     const totalPayable = parseFloat((numAmount + gatewayFee).toFixed(2));
+
+    // Persist pending order so verifyPayment binds paymentMode & amount server-side
+    await WalletTransaction.create({
+      userId: req.user._id,
+      sellerId: req.user._id,
+      walletType: 'seller',
+      type: 'credit',
+      amount: numAmount,
+      source: 'recharge',
+      description: `Pending wallet top-up of ₹${numAmount.toFixed(2)} via ${normalizedMethod.toUpperCase() || 'UPI'}`,
+      paymentGateway: 'phonepe',
+      gatewayOrderId: orderId,
+      idempotencyKey: `RECHARGE_${orderId}`,
+      balanceBefore: 0,
+      balanceAfter: 0,
+      status: 'pending',
+      metadata: {
+        paymentMode: normalizedMethod || 'upi',
+        rechargeAmount: numAmount,
+        gatewayFee,
+        totalPaid: totalPayable,
+        feeRate: isCardOrNetbanking ? '1.9%' : '0%',
+        timestamp: new Date().toISOString()
+      }
+    });
 
     // Return order details for checkout
     res.json({
@@ -79,13 +171,11 @@ const verifyPayment = async (req, res) => {
       amount, 
       gateway = 'phonepe',
       signature,
-      paymentMode = 'UPI',
-      fee,
-      totalPaid
+      paymentMode = 'UPI'
     } = req.body;
 
-    const numAmount = parseFloat(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
+    const numAmount = Number(amount);
+    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 100000) {
       return res.status(400).json({ error: 'Invalid payment amount.' });
     }
 
@@ -94,11 +184,26 @@ const verifyPayment = async (req, res) => {
     }
     const effectivePaymentId = paymentId.trim();
 
-    // Server-side fee calculation (ignore client-supplied fee/totalPaid to prevent surcharge bypass)
-    const normalizedMode = (paymentMode || '').toLowerCase();
-    const isCardOrNetbanking = normalizedMode === 'card' || normalizedMode === 'netbanking' || normalizedMode === 'debit';
-    const calculatedFee = isCardOrNetbanking ? parseFloat((numAmount * 0.019).toFixed(2)) : 0;
-    const calculatedTotal = parseFloat((numAmount + calculatedFee).toFixed(2));
+    if (orderId !== undefined && orderId !== null && typeof orderId !== 'string') {
+      return res.status(400).json({ error: 'Invalid orderId format.' });
+    }
+    const cleanOrderId = orderId ? orderId.trim() : '';
+    const userPrefix = `WRECH_${req.user._id.toString().slice(-6)}_`;
+    if (
+      (cleanOrderId && cleanOrderId.startsWith('WRECH_') && !cleanOrderId.startsWith(userPrefix)) ||
+      (effectivePaymentId.startsWith('WRECH_') && !effectivePaymentId.startsWith(userPrefix))
+    ) {
+      return res.status(403).json({ error: 'Order reference does not belong to your account.' });
+    }
+
+    // Prevent replaying a Shipment escrow transaction into Wallet recharge
+    const Shipment = require('../models/Shipment');
+    const shipmentTxMatch = await Shipment.findOne({
+      phonepeMerchantTransactionId: { $in: [effectivePaymentId, cleanOrderId].filter(Boolean) }
+    }).select('_id').lean();
+    if (shipmentTxMatch) {
+      return res.status(409).json({ error: 'Shipment payment references cannot be credited to wallet.' });
+    }
 
     // 1. Idempotency Check: scope to current user & prevent duplicate crediting of same paymentId or orderId
     const txDedupeOr = [{ gatewayPaymentId: effectivePaymentId }];
@@ -122,6 +227,25 @@ const verifyPayment = async (req, res) => {
       });
     }
 
+    // Bind paymentMode & amount to persisted pending order when present (prevents client surcharge bypass)
+    const pendingOrderTx = cleanOrderId
+      ? await WalletTransaction.findOne({
+          gatewayOrderId: cleanOrderId,
+          userId: req.user._id,
+          status: 'pending'
+        })
+      : null;
+    if (pendingOrderTx && Number(pendingOrderTx.amount) !== numAmount) {
+      return res.status(400).json({ error: 'Payment amount does not match the initiated recharge order.' });
+    }
+    const effectivePaymentMode = pendingOrderTx?.metadata?.paymentMode || paymentMode;
+
+    // Server-side fee calculation (ignore client-supplied fee/totalPaid to prevent surcharge bypass)
+    const normalizedMode = (effectivePaymentMode || '').toLowerCase();
+    const isCardOrNetbanking = normalizedMode === 'card' || normalizedMode === 'netbanking' || normalizedMode === 'debit';
+    const calculatedFee = isCardOrNetbanking ? parseFloat((numAmount * 0.019).toFixed(2)) : 0;
+    const calculatedTotal = parseFloat((numAmount + calculatedFee).toFixed(2));
+
     // 2. Gateway Verification: Never trust client-side claims alone (PhonePe Gateway)
     const verification = await phonepeService.verifyPaymentWithGateway({
       orderId: orderId || effectivePaymentId,
@@ -137,35 +261,66 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // 3. Create unique pending WalletTransaction BEFORE crediting wallet to defeat TOCTOU concurrent double-credits
+    // 3. Claim pending WalletTransaction atomically (or create unique pending record) BEFORE crediting wallet
+    const resolvedOrderId = orderId ? String(orderId).trim() : `ORD_${Date.now()}`;
+    const resolvedGatewayPaymentId = String(verification.payment?.transactionId || effectivePaymentId).trim();
+    const rechargeIdempotencyKey = `RECHARGE_${orderId ? resolvedOrderId : resolvedGatewayPaymentId}`;
     let transaction;
     try {
-      transaction = await WalletTransaction.create({
-        userId: req.user._id,
-        sellerId: req.user._id,
-        walletType: 'seller',
-        type: 'credit',
-        amount: numAmount,
-        source: 'recharge',
-        description: isCardOrNetbanking
-          ? `Wallet top-up of ₹${numAmount.toFixed(2)} via ${paymentMode.toUpperCase()} (₹${calculatedFee.toFixed(2)} gateway fee applied)`
-          : `Wallet top-up of ₹${numAmount.toFixed(2)} via UPI Instant (Zero Fee)`,
-        paymentGateway: gateway,
-        gatewayOrderId: orderId || `ORD_${Date.now()}`,
-        gatewayPaymentId: effectivePaymentId,
-        gatewaySignature: signature || '',
-        balanceBefore: 0,
-        balanceAfter: 0,
-        status: 'pending',
-        metadata: {
-          paymentMode,
-          rechargeAmount: numAmount,
-          gatewayFee: calculatedFee,
-          totalPaid: calculatedTotal,
-          feeRate: isCardOrNetbanking ? '1.9%' : '0%',
-          timestamp: new Date().toISOString()
+      if (pendingOrderTx) {
+        transaction = await WalletTransaction.findOneAndUpdate(
+          { _id: pendingOrderTx._id, status: 'pending' },
+          {
+            $set: {
+              gatewayPaymentId: resolvedGatewayPaymentId,
+              gatewaySignature: signature || '',
+              paymentGateway: gateway,
+              description: isCardOrNetbanking
+                ? `Wallet top-up of ₹${numAmount.toFixed(2)} via ${effectivePaymentMode.toUpperCase()} (₹${calculatedFee.toFixed(2)} gateway fee applied)`
+                : `Wallet top-up of ₹${numAmount.toFixed(2)} via UPI Instant (Zero Fee)`,
+              status: 'processing'
+            }
+          },
+          { new: true }
+        );
+        if (!transaction) {
+          const user = await User.findById(req.user._id).select('walletBalance');
+          return res.json({
+            success: true,
+            alreadyProcessed: true,
+            walletBalance: user ? user.walletBalance : 0,
+            message: 'Payment already verified and credited.'
+          });
         }
-      });
+      } else {
+        transaction = await WalletTransaction.create({
+          userId: req.user._id,
+          sellerId: req.user._id,
+          walletType: 'seller',
+          type: 'credit',
+          amount: numAmount,
+          source: 'recharge',
+          description: isCardOrNetbanking
+            ? `Wallet top-up of ₹${numAmount.toFixed(2)} via ${effectivePaymentMode.toUpperCase()} (₹${calculatedFee.toFixed(2)} gateway fee applied)`
+            : `Wallet top-up of ₹${numAmount.toFixed(2)} via UPI Instant (Zero Fee)`,
+          paymentGateway: gateway,
+          gatewayOrderId: resolvedOrderId,
+          gatewayPaymentId: resolvedGatewayPaymentId,
+          idempotencyKey: rechargeIdempotencyKey,
+          gatewaySignature: signature || '',
+          balanceBefore: 0,
+          balanceAfter: 0,
+          status: 'pending',
+          metadata: {
+            paymentMode: effectivePaymentMode,
+            rechargeAmount: numAmount,
+            gatewayFee: calculatedFee,
+            totalPaid: calculatedTotal,
+            feeRate: isCardOrNetbanking ? '1.9%' : '0%',
+            timestamp: new Date().toISOString()
+          }
+        });
+      }
     } catch (dupErr) {
       if (dupErr && dupErr.code === 11000) {
         const user = await User.findById(req.user._id).select('walletBalance');
@@ -254,7 +409,7 @@ const getWalletBalance = async (req, res) => {
     }
 
     // Always fetch fresh from database to prevent stale middleware cache on first attempt
-    const user = await User.findById(targetId).select('walletBalance cashbackBalance fullName email role');
+    const user = await User.findById(targetId).select('walletBalance cashbackBalance payoutsFrozen fullName email role');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -282,13 +437,27 @@ const getWalletBalance = async (req, res) => {
 
     const currentBalance = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
     const cashback = parseFloat((Number(user.cashbackBalance) || 0).toFixed(2));
-    const activeShipmentsCount = await getActiveShipmentsCount(user._id);
+    const [activeShipmentsCount, ledgerCheck] = await Promise.all([
+      getActiveShipmentsCount(user._id),
+      verifyUserWithdrawableLedger(user._id)
+    ]);
     const securityReserve = calculateSecurityReserve(activeShipmentsCount);
-    const withdrawableDirectCredits = Math.max(0, parseFloat((currentBalance - securityReserve).toFixed(2)));
-    const withdrawableBalance = parseFloat((withdrawableDirectCredits + cashback).toFixed(2));
+    const returnWindowHold = ledgerCheck?.returnWindowHold || 0;
+    const openClaimsHold = ledgerCheck?.openClaimsHold || 0;
+    const effectiveSellerBalance = ledgerCheck?.hasPositiveWalletDrift
+      ? ledgerCheck.verifiedSellerBalance
+      : currentBalance;
+    const effectiveCashback = ledgerCheck?.hasPositiveCashbackDrift
+      ? ledgerCheck.verifiedCashbackBalance
+      : cashback;
+    const withdrawableDirectCredits = Math.max(
+      0,
+      parseFloat((Math.max(0, effectiveSellerBalance) - securityReserve - returnWindowHold - openClaimsHold).toFixed(2))
+    );
+    const withdrawableBalance = parseFloat((withdrawableDirectCredits + effectiveCashback).toFixed(2));
     const totalWalletBalance = parseFloat((currentBalance + cashback).toFixed(2));
     const isSuppRole = (activeRole === 'supplier' || user.role === 'Supplier');
-    const responseWithdrawable = isSuppRole ? withdrawableDirectCredits : totalWalletBalance;
+    const responseWithdrawable = isSuppRole ? withdrawableDirectCredits : withdrawableBalance;
 
     res.json({
       success: true,
@@ -298,6 +467,10 @@ const getWalletBalance = async (req, res) => {
         isNegative: currentBalance < 0,
         activeShipmentsCount,
         securityReserve,
+        returnWindowHold,
+        openClaimsHold,
+        payoutsFrozen: Boolean(user.payoutsFrozen),
+        ledgerVerified: !ledgerCheck?.hasPositiveWalletDrift,
         withdrawableBalance: withdrawableDirectCredits,
         withdrawableTotal: withdrawableBalance,
         reservePerShipment: 100,
@@ -308,13 +481,19 @@ const getWalletBalance = async (req, res) => {
       buyerWallet: {
         walletBalance: currentBalance,
         cashbackBalance: cashback,
-        withdrawableBalance: parseFloat((currentBalance + cashback).toFixed(2))
+        returnWindowHold,
+        openClaimsHold,
+        withdrawableBalance: withdrawableBalance
       },
       // ── Backward-Compatible Top-Level Keys ────────────────────────────────
       walletBalance: currentBalance,
       isNegative: currentBalance < 0,
       activeShipmentsCount,
       securityReserve,
+      returnWindowHold,
+      openClaimsHold,
+      payoutsFrozen: Boolean(user.payoutsFrozen),
+      ledgerVerified: !ledgerCheck?.hasPositiveWalletDrift,
       withdrawableBalance: responseWithdrawable,
       totalWalletBalance,
       reservePerShipment: 100,
@@ -381,15 +560,23 @@ const getTransactions = async (req, res) => {
  * @access  Private (Buyer / Receiver role)
  */
 const withdrawCashback = async (req, res) => {
+  let lockToken = null;
   try {
     const { amount, upiId } = req.body;
-    const requested = parseFloat(amount);
+    const requested = Number(amount);
 
-    if (isNaN(requested) || requested <= 0) {
+    if (!Number.isFinite(requested) || requested <= 0) {
       return res.status(400).json({ error: 'Invalid withdrawal amount.' });
     }
-    if (!upiId || !UPI_REGEX.test(upiId.trim())) {
+    if (typeof upiId !== 'string' || !UPI_REGEX.test(upiId.trim())) {
       return res.status(400).json({ error: 'Please provide a valid UPI ID (e.g., name@okhdfcbank, mobile@upi).' });
+    }
+
+    lockToken = await acquireUserWalletLock(req.user._id);
+    if (!lockToken) {
+      return res.status(429).json({
+        error: 'Another withdrawal or wallet update is currently in progress. Please wait a few seconds and retry.'
+      });
     }
 
     // ── Fee Logic ────────────────────────────────────────────────────────────
@@ -409,6 +596,12 @@ const withdrawCashback = async (req, res) => {
     const currentSnapshot = await User.findById(req.user._id);
     if (!currentSnapshot) {
       return res.status(404).json({ error: 'User not found.' });
+    }
+    if (currentSnapshot.payoutsFrozen) {
+      return res.status(403).json({
+        error: 'Withdrawals are temporarily paused on your account pending automated security/ledger review. Please contact support.',
+        payoutsFrozen: true
+      });
     }
 
     // ── Banking Security 1: Payout Destination Cooling-Off Period ─────────
@@ -435,6 +628,7 @@ const withdrawCashback = async (req, res) => {
     const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey || `IDEMP_CB_${req.user._id}_${requested}_${upiId}_${Math.floor(Date.now() / 300000)}`;
     const existingTx = await WalletTransaction.findOne({
       idempotencyKey,
+      userId: req.user._id,
       status: { $in: ['success', 'pending'] }
     });
     if (existingTx) {
@@ -446,13 +640,31 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    const currentCashback = Number(currentSnapshot.cashbackBalance) || 0;
-    const currentWallet = Number(currentSnapshot.walletBalance) || 0;
+    // ── Pre-Withdrawal Ledger Verification Gate ───────────────────────────
+    const ledgerCheck = await verifyUserWithdrawableLedger(req.user._id);
+    if (ledgerCheck.hasPositiveWalletDrift || ledgerCheck.hasPositiveCashbackDrift) {
+      console.warn(
+        `[FINTECH SECURITY ALERT] Blocked cashback withdrawal for ${req.user._id}: ` +
+        `walletDrift=₹${ledgerCheck.walletDrift}, cashbackDrift=₹${ledgerCheck.cashbackDrift}`
+      );
+      await freezeUserPayoutsOnDrift(currentSnapshot, ledgerCheck, req);
+      return res.status(409).json({
+        error: 'Withdrawal paused: your wallet balance is undergoing automated ledger verification. Please contact support if this persists.',
+        ledgerVerificationRequired: true,
+        payoutsFrozen: true
+      });
+    }
+
+    const currentCashback = ledgerCheck.verifiedCashbackBalance;
+    const totalHolds = (ledgerCheck.returnWindowHold || 0) + (ledgerCheck.openClaimsHold || 0);
+    const currentWallet = Math.max(0, parseFloat((ledgerCheck.verifiedSellerBalance - totalHolds).toFixed(2)));
     const totalAvailable = parseFloat((currentCashback + currentWallet).toFixed(2));
 
     if (requested > totalAvailable) {
       return res.status(400).json({
-        error: `Insufficient available balance. Available to withdraw: ₹${totalAvailable.toFixed(2)}`
+        error: `Insufficient withdrawable balance. Available to withdraw: ₹${totalAvailable.toFixed(2)}${
+          ledgerCheck.returnWindowHold > 0 ? ` (₹${ledgerCheck.returnWindowHold.toFixed(2)} held in 24h return window)` : ''
+        }`
       });
     }
 
@@ -563,6 +775,8 @@ const withdrawCashback = async (req, res) => {
   } catch (error) {
     console.error('[Wallet Controller] withdrawCashback error:', error);
     res.status(500).json({ error: 'Failed to process cashback withdrawal.' });
+  } finally {
+    await releaseUserWalletLock(req.user._id, lockToken);
   }
 };
 
@@ -573,15 +787,23 @@ const withdrawCashback = async (req, res) => {
  * @access  Private (Seller role)
  */
 const withdrawWallet = async (req, res) => {
+  let lockToken = null;
   try {
     const { amount, upiId } = req.body;
-    const requested = parseFloat(amount);
+    const requested = Number(amount);
 
-    if (isNaN(requested) || requested <= 0) {
+    if (!Number.isFinite(requested) || requested <= 0) {
       return res.status(400).json({ error: 'Invalid withdrawal amount.' });
     }
-    if (!upiId || !UPI_REGEX.test(upiId.trim())) {
+    if (typeof upiId !== 'string' || !UPI_REGEX.test(upiId.trim())) {
       return res.status(400).json({ error: 'Please provide a valid UPI ID (e.g., name@okhdfcbank, mobile@upi).' });
+    }
+
+    lockToken = await acquireUserWalletLock(req.user._id);
+    if (!lockToken) {
+      return res.status(429).json({
+        error: 'Another withdrawal or wallet update is currently in progress. Please wait a few seconds and retry.'
+      });
     }
 
     // ── Fee Logic ────────────────────────────────────────────────────────────
@@ -606,6 +828,12 @@ const withdrawWallet = async (req, res) => {
     const currentSnapshot = await User.findById(req.user._id);
     if (!currentSnapshot) {
       return res.status(404).json({ error: 'User not found.' });
+    }
+    if (currentSnapshot.payoutsFrozen) {
+      return res.status(403).json({
+        error: 'Withdrawals are temporarily paused on your account pending automated security/ledger review. Please contact support.',
+        payoutsFrozen: true
+      });
     }
 
     // ── Banking Security 1: Payout Destination Cooling-Off Period ─────────
@@ -632,6 +860,7 @@ const withdrawWallet = async (req, res) => {
     const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey || `IDEMP_W_${req.user._id}_${requested}_${upiId}_${Math.floor(Date.now() / 300000)}`;
     const existingTx = await WalletTransaction.findOne({
       idempotencyKey,
+      userId: req.user._id,
       status: { $in: ['success', 'pending'] }
     });
     if (existingTx) {
@@ -643,17 +872,47 @@ const withdrawWallet = async (req, res) => {
       });
     }
 
-    const currentBalance = Number(currentSnapshot.walletBalance) || 0;
-    const maxWithdrawable = Math.max(0, currentBalance);
-
-    if (requested > maxWithdrawable) {
-      return res.status(400).json({
-        error: `Cannot withdraw ₹${requested}. Maximum withdrawable balance is ₹${maxWithdrawable.toFixed(2)}.`
+    // ── Pre-Withdrawal Ledger Verification Gate & 24h Return-Window Hold ──
+    const ledgerCheck = await verifyUserWithdrawableLedger(req.user._id);
+    if (ledgerCheck.hasPositiveWalletDrift) {
+      console.warn(
+        `[FINTECH SECURITY ALERT] Blocked seller withdrawal for ${req.user._id}: ` +
+        `cached=₹${ledgerCheck.cachedWalletBalance} > ledger=₹${ledgerCheck.ledgerSellerBalance} (drift=₹${ledgerCheck.walletDrift})`
+      );
+      await freezeUserPayoutsOnDrift(currentSnapshot, ledgerCheck, req);
+      return res.status(409).json({
+        error: 'Withdrawal paused: your wallet balance is undergoing automated ledger verification. Please contact support if this persists.',
+        ledgerVerificationRequired: true,
+        payoutsFrozen: true
       });
     }
 
-    // High value threshold: amounts > ₹10,000 flagged for admin security verification
-    const requiresAdminApproval = velocity.requiresAdminApproval;
+    const verifiedBalance = ledgerCheck.verifiedSellerBalance;
+    const returnWindowHold = ledgerCheck.returnWindowHold || 0;
+    const openClaimsHold = ledgerCheck.openClaimsHold || 0;
+    const maxWithdrawable = Math.max(
+      0,
+      parseFloat((verifiedBalance - requiredReserve - returnWindowHold - openClaimsHold).toFixed(2))
+    );
+
+    if (requested > maxWithdrawable) {
+      const holdNotes = [];
+      if (returnWindowHold > 0) holdNotes.push(`₹${returnWindowHold.toFixed(2)} locked in 24h return window`);
+      if (openClaimsHold > 0) holdNotes.push(`₹${openClaimsHold.toFixed(2)} held for open buyer claim(s)`);
+      if (requiredReserve > 0) holdNotes.push(`₹${requiredReserve.toFixed(2)} active shipment security reserve`);
+      return res.status(400).json({
+        error: `Cannot withdraw ₹${requested}. Maximum withdrawable balance is ₹${maxWithdrawable.toFixed(2)}${
+          holdNotes.length ? ` (${holdNotes.join(', ')})` : ''
+        }.`,
+        maxWithdrawable,
+        returnWindowHold,
+        openClaimsHold,
+        requiredReserve
+      });
+    }
+
+    // High value threshold (> ₹10,000) or collusion flag queued for admin security verification
+    const requiresAdminApproval = velocity.requiresAdminApproval || Boolean(ledgerCheck.collusionFlag);
     const initialStatus = requiresAdminApproval ? 'pending' : 'success';
 
     // Atomic deduction: prevents double-spending race conditions
@@ -744,6 +1003,8 @@ const withdrawWallet = async (req, res) => {
   } catch (error) {
     console.error('[Wallet Controller] withdrawWallet error:', error);
     res.status(500).json({ error: 'Failed to process wallet withdrawal.' });
+  } finally {
+    await releaseUserWalletLock(req.user._id, lockToken);
   }
 };
 

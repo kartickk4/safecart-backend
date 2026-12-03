@@ -15,7 +15,7 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
@@ -67,7 +67,7 @@ const {
   getNdrShipments
 } = loadMod('controllers', 'shipmentController');
 const { getSupportedCouriersList, getPincodeInfo } = loadMod('services', 'carrierRateService');
-const { protect, optionalAuth } = loadMod('middleware', 'auth');
+const { protect, admin } = loadMod('middleware', 'auth');
 const { getClientIp, createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
 
 const rateLimit = require('express-rate-limit');
@@ -86,6 +86,26 @@ const publicOtpLimiter = rateLimit({
   keyGenerator: (req) => getClientIp(req),
   validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many OTP requests. Please wait 1 minute before requesting another code.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const expensiveOpLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => (req.user?._id ? req.user._id.toString() : getClientIp(req)),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many requests. Please slow down and try again shortly.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const publicPayLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => getClientIp(req),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many payment verification attempts. Please wait a minute.' },
   standardHeaders: true,
   legacyHeaders: false
 });
@@ -115,20 +135,20 @@ router.get('/serviceability/pincode/:pincode', async (req, res) => {
 
 // ── Public Payment & Gateway Webhooks (no login required) ───────────────────
 router.route('/public/pay/:id')
-  .post(publicPayShipment);
+  .post(publicPayLimiter, publicPayShipment);
 
 router.route('/webhook/payment')
   .post(paymentWebhookHandler);
 
 router.route('/')
   .get(protect, getShipments)
-  .post(protect, createShipment);
+  .post(protect, expensiveOpLimiter, createShipment);
 
 router.route('/quote-cod')
   .post(protect, quoteCodFees);
 
 router.route('/export')
-  .get(protect, exportUserShipments);
+  .get(protect, expensiveOpLimiter, exportUserShipments);
 
 router.route('/returns/supplier')
   .get(protect, getSupplierReturnOrders);
@@ -157,7 +177,7 @@ router.route('/:id/trigger-ndr')
   .post(protect, triggerNdrAlert);
 
 router.route('/public/ndr-resolve/:id')
-  .post(publicNdrResolve);
+  .post(publicQrTokenBucket, publicOtpLimiter, publicNdrResolve);
 
 // ── Public Delivery Sign-Off (no login required) ───────────────────────────
 // STEP 0: Preview parcel details & masked phone hint
@@ -238,7 +258,7 @@ router.route('/:id/toggle-return')
   .put(protect, toggleReturnOption);
 
 router.route('/:id/simulate-delivered')
-  .put(protect, simulateDelivered);
+  .put(protect, admin, simulateDelivered);
 
 router.route('/:id/photo-review-pay')
   .post(protect, optInPhotoReview);

@@ -15,14 +15,15 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
 const User = loadMod('models', 'User');
 const Shipment = loadMod('models', 'Shipment');
 const Claim = loadMod('models', 'Claim');
+const WalletTransaction = loadMod('models', 'WalletTransaction');
 const Notification = loadMod('models', 'Notification');
 const AuditLog = loadMod('models', 'AuditLog');
 const Reward = loadMod('models', 'Reward');
@@ -31,6 +32,20 @@ const SystemConfig = loadMod('models', 'SystemConfig');
 const CarrierJourney = loadMod('models', 'CarrierJourney');
 const { createNotification } = loadMod('services', 'notification');
 const { cacheManager } = loadMod('services', 'cacheManager');
+const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
+
+/** Enforce admin sub-role RBAC on sensitive admin endpoints. */
+const requireAdminSubRole = (req, res, allowedRoles, errorMessage) => {
+  const adminRole = req.user?.adminRole;
+  const role = req.user?.role;
+  if (role === 'super_admin' || adminRole === 'super_admin' || allowedRoles.includes(adminRole)) {
+    return true;
+  }
+  res.status(403).json({
+    error: errorMessage || `Access denied: Requires ${allowedRoles.join(' or ')} privilege.`
+  });
+  return false;
+};
 
 /** Escape regex metacharacters and cap length to prevent ReDoS on search queries. */
 function buildSafeSearchRegex(rawSearch) {
@@ -55,6 +70,15 @@ const logAudit = async (req, action, targetType, targetId, details) => {
       targetId: String(targetId || ''),
       details: details || {},
       ipAddress
+    });
+
+    const { logSecurityEvent } = require('../utils/securityMonitor');
+    logSecurityEvent({
+      event: `ADMIN_${action}`,
+      severity: ['SUSPEND_USER', 'UPDATE_USER_ROLE', 'DELETE_USER', 'WALLET_ADJUST', 'ADJUST_USER_BALANCE', 'UPDATE_SYSTEM_CONFIG', 'REVOKE_USER_SESSIONS'].includes(action) ? 'high' : 'medium',
+      userId: adminId,
+      req,
+      details: { targetType, targetId: String(targetId || '') }
     });
   } catch (err) {
     console.error('Audit Log Error:', err.message);
@@ -211,7 +235,7 @@ const getAnalyticsDashboard = async (req, res) => {
     res.json(analyticsData);
   } catch (error) {
     console.error('Admin Analytics Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve admin analytics', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve admin analytics' });
   }
 };
 
@@ -281,6 +305,7 @@ const getAllUsers = async (req, res) => {
 
     const enrichedUsers = usersList.map(u => ({
       ...u,
+      bankDetails: maskBankDetails(u.bankDetails),
       shipmentCount: countMap[u._id.toString()]?.count || 0,
       totalGmv: countMap[u._id.toString()]?.gmv || 0
     }));
@@ -295,7 +320,7 @@ const getAllUsers = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin GetAllUsers Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve users', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve users' });
   }
 };
 
@@ -306,14 +331,15 @@ const getAllUsers = async (req, res) => {
  */
 const getUserById = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id).select('-passwordHash').lean();
+    const user = await User.findById(req.params.id).select('-passwordHash -totpSecret').lean();
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
+    user.bankDetails = maskBankDetails(user.bankDetails);
 
     const [sentShipments, claimsFiled, auditHistory] = await Promise.all([
       Shipment.find({ senderId: user._id }).sort({ createdAt: -1 }).limit(20).lean(),
-      Claim.find({ filedBy: user._id }).sort({ createdAt: -1 }).lean(),
+      Claim.find({ filedBy: user._id }).sort({ createdAt: -1 }).limit(50).lean(),
       AuditLog.find({ targetId: user._id.toString() }).sort({ createdAt: -1 }).limit(15).lean()
     ]);
 
@@ -328,7 +354,7 @@ const getUserById = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin GetUserById Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve user details', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve user details' });
   }
 };
 
@@ -346,8 +372,18 @@ const suspendUser = async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
+    if (user._id.toString() === req.user._id.toString()) {
+      return res.status(403).json({ error: 'Cannot suspend your own administrator account' });
+    }
     if (user.email === 'kartickdas6289@gmail.com') {
       return res.status(403).json({ error: 'Cannot suspend primary Super Admin account' });
+    }
+    if (
+      (user.role === 'super_admin' || user.adminRole === 'super_admin' || user.isAdmin || user.role === 'Admin') &&
+      req.user?.adminRole !== 'super_admin' &&
+      req.user?.role !== 'super_admin'
+    ) {
+      return res.status(403).json({ error: 'Super Admin privilege required to suspend an administrator account' });
     }
 
     user.isSuspended = true;
@@ -383,7 +419,7 @@ const suspendUser = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin SuspendUser Error:', error);
-    res.status(500).json({ error: 'Failed to suspend user', details: error.message });
+    res.status(500).json({ error: 'Failed to suspend user' });
   }
 };
 
@@ -394,6 +430,7 @@ const suspendUser = async (req, res) => {
  */
 const unsuspendUser = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
     const user = await User.findById(req.params.id);
 
     if (!user) {
@@ -430,7 +467,7 @@ const unsuspendUser = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin UnsuspendUser Error:', error);
-    res.status(500).json({ error: 'Failed to unsuspend user', details: error.message });
+    res.status(500).json({ error: 'Failed to unsuspend user' });
   }
 };
 
@@ -441,11 +478,20 @@ const unsuspendUser = async (req, res) => {
  */
 const updateUserRole = async (req, res) => {
   try {
+    if (req.user?.adminRole !== 'super_admin' && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Super Admin privilege required to modify user roles.' });
+    }
     const { role, isAdmin, adminRole, isPro } = req.body;
     const user = await User.findById(req.params.id);
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+    if (user._id.toString() === req.user._id.toString()) {
+      return res.status(403).json({ error: 'Administrators cannot modify their own role or privileges' });
+    }
+    if (user.email === 'kartickdas6289@gmail.com' && req.user.email !== 'kartickdas6289@gmail.com') {
+      return res.status(403).json({ error: 'Primary Super Administrator role cannot be modified' });
     }
 
     const prevRole = { role: user.role, isAdmin: user.isAdmin, adminRole: user.adminRole, isPro: user.isPro };
@@ -496,7 +542,7 @@ const updateUserRole = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin UpdateUserRole Error:', error);
-    res.status(500).json({ error: 'Failed to update user role', details: error.message });
+    res.status(500).json({ error: 'Failed to update user role' });
   }
 };
 
@@ -573,7 +619,7 @@ const getAllShipments = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin GetAllShipments Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve shipments', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve shipments' });
   }
 };
 
@@ -584,6 +630,7 @@ const getAllShipments = async (req, res) => {
  */
 const overrideShipmentStatus = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { newStatus, notes } = req.body;
     const shipment = await Shipment.findOne({
       $or: [
@@ -642,7 +689,7 @@ const overrideShipmentStatus = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin OverrideShipmentStatus Error:', error);
-    res.status(500).json({ error: 'Failed to override status', details: error.message });
+    res.status(500).json({ error: 'Failed to override status' });
   }
 };
 
@@ -653,6 +700,9 @@ const overrideShipmentStatus = async (req, res) => {
  */
 const forceReleaseEscrow = async (req, res) => {
   try {
+    if (!['super_admin', 'finance_admin', 'operations_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Finance or Operations Admin privilege required.' });
+    }
     const { reason } = req.body;
     const shipment = await Shipment.findOne({
       $or: [
@@ -668,27 +718,63 @@ const forceReleaseEscrow = async (req, res) => {
     if (shipment.escrowStage === 6 && shipment.status === 'Released') {
       return res.status(400).json({ error: 'Order payment has already been disbursed' });
     }
+    if (['Refunded', 'Returned & Refunded', 'Cancelled'].includes(shipment.status) || shipment.escrowStage === -2) {
+      return res.status(400).json({ error: `Cannot release escrow for shipment in '${shipment.status}' status.` });
+    }
 
     const principal = Number(shipment.amount) || 0;
     const previousStatus = shipment.status;
+    const now = new Date();
 
-    // Force unlock and release
-    shipment.status = 'Released';
-    shipment.escrowStage = 6;
-    shipment.principalDisbursedToSupplier = principal;
-    // NOTE: Do NOT zero gatewayFeeDeducted / gatewayFeeRate here.
-    // Those are historical records of what was originally charged and must
-    // be preserved for the financial audit trail. The full principal is
-    // credited to the supplier regardless of any fee waiver decision.
-    shipment.confirmationWindowClosed = true;
-    shipment.withdrawableAt = new Date();
-    await shipment.save();
+    // Atomic transition: guard against concurrent release/refund
+    const updatedShipment = await Shipment.findOneAndUpdate(
+      {
+        _id: shipment._id,
+        status: { $nin: ['Released', 'Refunded', 'Returned & Refunded', 'Cancelled'] },
+        escrowStage: { $nin: [6, -2] }
+      },
+      {
+        $set: {
+          status: 'Released',
+          escrowStage: 6,
+          principalDisbursedToSupplier: principal,
+          // NOTE: Do NOT zero gatewayFeeDeducted / gatewayFeeRate here.
+          confirmationWindowClosed: true,
+          withdrawableAt: now
+        }
+      },
+      { new: true }
+    );
+    if (!updatedShipment) {
+      return res.status(409).json({ error: 'Escrow state changed or already settled.' });
+    }
 
-    // Credit supplier wallet balance if seller exists
-    const supplier = await User.findById(shipment.senderId);
+    // Credit supplier wallet balance atomically if seller exists
+    const supplier = shipment.senderId
+      ? await User.findOneAndUpdate(
+          { _id: shipment.senderId },
+          { $inc: { walletBalance: principal } },
+          { new: true }
+        )
+      : null;
     if (supplier) {
-      supplier.walletBalance = (supplier.walletBalance || 0) + principal;
-      await supplier.save();
+      const balAfter = Number(supplier.walletBalance) || 0;
+      const balBefore = parseFloat((balAfter - principal).toFixed(2));
+      try {
+        await WalletTransaction.create({
+          userId: supplier._id,
+          sellerId: supplier._id,
+          type: 'credit',
+          amount: principal,
+          source: 'escrow_settlement',
+          idempotencyKey: `ADMIN_FORCE_RELEASE_${shipment.shipmentId}`,
+          description: `Admin force-release escrow for #${shipment.shipmentId}`,
+          balanceBefore: balBefore,
+          balanceAfter: balAfter,
+          status: 'success',
+          metadata: { shipmentId: shipment.shipmentId, reason }
+        });
+      } catch (_) {}
     }
 
     // If there were any active claims for this shipment, mark them resolved
@@ -740,7 +826,7 @@ const forceReleaseEscrow = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin ForceReleaseEscrow Error:', error);
-    res.status(500).json({ error: 'Failed to force release payment', details: error.message });
+    res.status(500).json({ error: 'Failed to force release payment' });
   }
 };
 
@@ -751,6 +837,9 @@ const forceReleaseEscrow = async (req, res) => {
  */
 const forceRefundEscrow = async (req, res) => {
   try {
+    if (!['super_admin', 'finance_admin', 'operations_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Finance or Operations Admin privilege required.' });
+    }
     const { reason } = req.body;
     const shipment = await Shipment.findOne({
       $or: [
@@ -766,16 +855,33 @@ const forceRefundEscrow = async (req, res) => {
     if (shipment.status === 'Refunded' || shipment.escrowStage === -2) {
       return res.status(400).json({ error: 'Shipment has already been refunded' });
     }
+    if (shipment.status === 'Released' || shipment.escrowStage === 6) {
+      return res.status(400).json({ error: 'Cannot refund a shipment whose escrow has already been released.' });
+    }
 
     const principal = Number(shipment.amount) || 0;
     const previousStatus = shipment.status;
 
-    // Force refund status
-    shipment.status = 'Refunded';
-    shipment.escrowStage = -2;
-    await shipment.save();
+    // Atomic refund transition
+    const updatedShipment = await Shipment.findOneAndUpdate(
+      {
+        _id: shipment._id,
+        status: { $nin: ['Refunded', 'Released'] },
+        escrowStage: { $nin: [-2, 6] }
+      },
+      {
+        $set: {
+          status: 'Refunded',
+          escrowStage: -2
+        }
+      },
+      { new: true }
+    );
+    if (!updatedShipment) {
+      return res.status(409).json({ error: 'Escrow state changed or already settled.' });
+    }
 
-    // Credit receiver wallet if registered
+    // Credit receiver wallet atomically if registered
     let receiver = await User.findOne({ phone: shipment.receiverPhone });
     if (!receiver && shipment.receiverPhone) {
       const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
@@ -785,8 +891,31 @@ const forceRefundEscrow = async (req, res) => {
     }
 
     if (receiver) {
-      receiver.walletBalance = (receiver.walletBalance || 0) + principal;
-      await receiver.save();
+      const updatedReceiver = await User.findOneAndUpdate(
+        { _id: receiver._id },
+        { $inc: { walletBalance: principal } },
+        { new: true }
+      );
+      if (updatedReceiver) {
+        receiver = updatedReceiver;
+      }
+      const balAfter = Number(receiver.walletBalance) || 0;
+      const balBefore = parseFloat((balAfter - principal).toFixed(2));
+      try {
+        await WalletTransaction.create({
+          userId: receiver._id,
+          sellerId: shipment.senderId || receiver._id,
+          type: 'credit',
+          amount: principal,
+          source: 'escrow_refund',
+          idempotencyKey: `ADMIN_FORCE_REFUND_${shipment.shipmentId}`,
+          description: `Admin force-refund escrow for #${shipment.shipmentId}`,
+          balanceBefore: balBefore,
+          balanceAfter: balAfter,
+          status: 'success',
+          metadata: { shipmentId: shipment.shipmentId, reason }
+        });
+      } catch (_) {}
     }
 
     // Mark active claims as Approved for buyer
@@ -839,7 +968,7 @@ const forceRefundEscrow = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin ForceRefundEscrow Error:', error);
-    res.status(500).json({ error: 'Failed to force refund payment', details: error.message });
+    res.status(500).json({ error: 'Failed to force refund payment' });
   }
 };
 
@@ -851,6 +980,10 @@ const forceRefundEscrow = async (req, res) => {
 const getAllDisputes = async (req, res) => {
   try {
     const { status } = req.query;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+
     const filter = {};
     if (status && status !== 'all') {
       filter.status = status;
@@ -859,6 +992,8 @@ const getAllDisputes = async (req, res) => {
     const claims = await Claim.find(filter)
       .populate('filedBy', 'fullName email phone role')
       .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
       .lean();
 
     // Map shipment details for each claim
@@ -877,13 +1012,14 @@ const getAllDisputes = async (req, res) => {
       shipment: shipmentMap[c.shipmentId] || null
     }));
 
-    // Also find any shipments locked without an explicit claim
+    // Also find any shipments locked without an explicit claim (bounded)
     const lockedShipments = await Shipment.find({
       $or: [{ status: 'Locked' }, { escrowStage: -1 }],
       shipmentId: { $nin: shipmentIds }
     })
       .populate('senderId', 'fullName email phone')
       .sort({ createdAt: -1 })
+      .limit(100)
       .lean();
 
     res.json({
@@ -894,7 +1030,7 @@ const getAllDisputes = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin GetAllDisputes Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve disputes', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve disputes' });
   }
 };
 
@@ -905,37 +1041,108 @@ const getAllDisputes = async (req, res) => {
  */
 const resolveDispute = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin', 'operations_admin'], 'Access denied: Finance or Operations Admin privilege required.')) return;
     const { decision, arbitratorNotes, splitSupplierAmount, splitReceiverAmount } = req.body;
-    const claim = await Claim.findById(req.params.id);
+    const notes = arbitratorNotes || `Arbitration resolved in favor of ${decision}`;
 
-    if (!claim) {
-      return res.status(404).json({ error: 'Dispute claim not found' });
+    if (!['favor_seller', 'favor_buyer', 'split'].includes(decision)) {
+      return res.status(400).json({ error: 'Invalid decision type. Choose: favor_seller, favor_buyer, or split' });
     }
 
-    const shipment = await Shipment.findOne({ shipmentId: claim.shipmentId.toUpperCase() });
+    const sellerAmt = Number(splitSupplierAmount) || 0;
+    const buyerAmt = Number(splitReceiverAmount) || 0;
+    if (decision === 'split' && (sellerAmt < 0 || buyerAmt < 0 || !Number.isFinite(sellerAmt) || !Number.isFinite(buyerAmt))) {
+      return res.status(400).json({ error: 'Split amounts must be non-negative.' });
+    }
+
+    const existingClaim = await Claim.findOne({ _id: req.params.id, status: 'Under Review' });
+    if (!existingClaim) {
+      return res.status(409).json({ error: 'Dispute claim not found or already resolved.' });
+    }
+
+    const shipment = await Shipment.findOne({ shipmentId: existingClaim.shipmentId.toUpperCase() });
     if (!shipment) {
       return res.status(404).json({ error: 'Associated shipment not found' });
     }
 
     const principal = Number(shipment.amount) || 0;
-    const notes = arbitratorNotes || `Arbitration resolved in favor of ${decision}`;
+    if (decision === 'split' && sellerAmt + buyerAmt > principal) {
+      return res.status(400).json({ error: `Invalid split amounts (seller: ₹${sellerAmt}, buyer: ₹${buyerAmt}, principal: ₹${principal})` });
+    }
+
+    const claimNotes = decision === 'split'
+      ? `Split Settlement: ₹${sellerAmt} to Seller, ₹${buyerAmt} to Buyer. ${notes}`
+      : notes;
+
+    const claim = await Claim.findOneAndUpdate(
+      { _id: req.params.id, status: 'Under Review' },
+      {
+        $set: {
+          status: decision === 'favor_seller' ? 'Rejected' : 'Approved',
+          arbitratorNotes: claimNotes
+        }
+      },
+      { new: true }
+    );
+
+    if (!claim) {
+      return res.status(409).json({ error: 'Dispute claim not found or already resolved.' });
+    }
+
+    const findReceiver = async () => {
+      let r = await User.findOne({ phone: shipment.receiverPhone });
+      if (!r && shipment.receiverPhone) {
+        const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
+        r = await User.findOne({ $or: [{ phone: sanitized }, { phone: `+91${sanitized}` }] });
+      }
+      return r;
+    };
+
+    const escrowGuard = {
+      _id: shipment._id,
+      status: { $nin: ['Released', 'Refunded', 'Returned & Refunded', 'Cancelled'] },
+      escrowStage: { $nin: [6, -2] }
+    };
+
+    let updatedShipment = shipment;
 
     if (decision === 'favor_seller') {
-      claim.status = 'Rejected'; // Buyer's claim rejected
-      claim.arbitratorNotes = notes;
-      await claim.save();
+      updatedShipment = await Shipment.findOneAndUpdate(
+        escrowGuard,
+        {
+          $set: {
+            status: 'Released',
+            escrowStage: 6,
+            principalDisbursedToSupplier: principal,
+            confirmationWindowClosed: true
+          }
+        },
+        { new: true }
+      );
+      if (!updatedShipment) {
+        return res.status(409).json({ error: 'Escrow state changed or already settled.' });
+      }
 
-      shipment.status = 'Released';
-      shipment.escrowStage = 6;
-      shipment.principalDisbursedToSupplier = principal;
-      shipment.confirmationWindowClosed = true;
-      await shipment.save();
-
-      // Credit supplier
-      const supplier = await User.findById(shipment.senderId);
-      if (supplier) {
-        supplier.walletBalance = (supplier.walletBalance || 0) + principal;
-        await supplier.save();
+      const supplier = shipment.senderId
+        ? await User.findOneAndUpdate({ _id: shipment.senderId }, { $inc: { walletBalance: principal } }, { new: true })
+        : null;
+      if (supplier && principal > 0) {
+        const balAfter = Number(supplier.walletBalance) || 0;
+        try {
+          await WalletTransaction.create({
+            userId: supplier._id,
+            sellerId: supplier._id,
+            type: 'credit',
+            amount: principal,
+            source: 'escrow_settlement',
+            idempotencyKey: `DISPUTE_SELLER_${claim._id}_${shipment.shipmentId}`,
+            description: `Dispute resolved in favor of seller for #${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - principal).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
+          });
+        } catch (_) {}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -954,13 +1161,7 @@ const resolveDispute = async (req, res) => {
         shipment.shipmentId
       );
 
-      let receiver = await User.findOne({ phone: shipment.receiverPhone });
-      if (!receiver && shipment.receiverPhone) {
-        const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
-        receiver = await User.findOne({
-          $or: [{ phone: sanitized }, { phone: `+91${sanitized}` }]
-        });
-      }
+      const receiver = await findReceiver();
       if (receiver) {
         await createNotification(
           receiver._id,
@@ -972,26 +1173,42 @@ const resolveDispute = async (req, res) => {
         );
       }
     } else if (decision === 'favor_buyer') {
-      claim.status = 'Approved';
-      claim.arbitratorNotes = notes;
-      await claim.save();
-
-      shipment.status = 'Refunded';
-      shipment.escrowStage = -2;
-      await shipment.save();
-
-      // Credit receiver
-      let receiver = await User.findOne({ phone: shipment.receiverPhone });
-      if (!receiver && shipment.receiverPhone) {
-        const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
-        receiver = await User.findOne({
-          $or: [{ phone: sanitized }, { phone: `+91${sanitized}` }]
-        });
+      updatedShipment = await Shipment.findOneAndUpdate(
+        escrowGuard,
+        {
+          $set: {
+            status: 'Refunded',
+            escrowStage: -2,
+            principalRefundedToReceiver: principal
+          }
+        },
+        { new: true }
+      );
+      if (!updatedShipment) {
+        return res.status(409).json({ error: 'Escrow state changed or already settled.' });
       }
 
-      if (receiver) {
-        receiver.walletBalance = (receiver.walletBalance || 0) + principal;
-        await receiver.save();
+      const receiverDoc = await findReceiver();
+      const receiver = receiverDoc
+        ? await User.findOneAndUpdate({ _id: receiverDoc._id }, { $inc: { walletBalance: principal } }, { new: true })
+        : null;
+      if (receiver && principal > 0) {
+        const balAfter = Number(receiver.walletBalance) || 0;
+        try {
+          await WalletTransaction.create({
+            userId: receiver._id,
+            sellerId: shipment.senderId || receiver._id,
+            type: 'credit',
+            amount: principal,
+            source: 'escrow_refund',
+            idempotencyKey: `DISPUTE_BUYER_${claim._id}_${shipment.shipmentId}`,
+            description: `Dispute refund for #${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - principal).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
+          });
+        } catch (_) {}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1021,40 +1238,66 @@ const resolveDispute = async (req, res) => {
         shipment.shipmentId
       );
     } else if (decision === 'split') {
-      const sellerAmt = Number(splitSupplierAmount) || 0;
-      const buyerAmt = Number(splitReceiverAmount) || 0;
-
-      if (sellerAmt + buyerAmt > principal) {
-        return res.status(400).json({ error: `Split amounts (₹${sellerAmt + buyerAmt}) exceed total principal (₹${principal})` });
+      updatedShipment = await Shipment.findOneAndUpdate(
+        escrowGuard,
+        {
+          $set: {
+            status: 'Released',
+            escrowStage: 6,
+            principalDisbursedToSupplier: sellerAmt,
+            principalRefundedToReceiver: buyerAmt,
+            confirmationWindowClosed: true
+          }
+        },
+        { new: true }
+      );
+      if (!updatedShipment) {
+        return res.status(409).json({ error: 'Escrow state changed or already settled.' });
       }
 
-      claim.status = 'Approved';
-      claim.arbitratorNotes = `Split Settlement: ₹${sellerAmt} to Seller, ₹${buyerAmt} to Buyer. ${notes}`;
-      await claim.save();
-
-      shipment.status = 'Released';
-      shipment.escrowStage = 6;
-      shipment.principalDisbursedToSupplier = sellerAmt;
-      await shipment.save();
-
-      // Credit supplier
-      const supplier = await User.findById(shipment.senderId);
+      const supplier = (shipment.senderId && sellerAmt > 0)
+        ? await User.findOneAndUpdate({ _id: shipment.senderId }, { $inc: { walletBalance: sellerAmt } }, { new: true })
+        : (shipment.senderId ? await User.findById(shipment.senderId) : null);
       if (supplier && sellerAmt > 0) {
-        supplier.walletBalance = (supplier.walletBalance || 0) + sellerAmt;
-        await supplier.save();
+        const balAfter = Number(supplier.walletBalance) || 0;
+        try {
+          await WalletTransaction.create({
+            userId: supplier._id,
+            sellerId: supplier._id,
+            type: 'credit',
+            amount: sellerAmt,
+            source: 'escrow_settlement',
+            idempotencyKey: `DISPUTE_SPLIT_SELLER_${claim._id}_${shipment.shipmentId}`,
+            description: `Dispute split settlement (seller) for #${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - sellerAmt).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
+          });
+        } catch (_) {}
       }
 
-      // Credit receiver — normalize phone format (same logic as favor_buyer case)
-      let receiver = await User.findOne({ phone: shipment.receiverPhone });
-      if (!receiver && shipment.receiverPhone) {
-        const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
-        receiver = await User.findOne({
-          $or: [{ phone: sanitized }, { phone: `+91${sanitized}` }]
-        });
-      }
+      const receiverDoc = await findReceiver();
+      const receiver = (receiverDoc && buyerAmt > 0)
+        ? await User.findOneAndUpdate({ _id: receiverDoc._id }, { $inc: { walletBalance: buyerAmt } }, { new: true })
+        : receiverDoc;
       if (receiver && buyerAmt > 0) {
-        receiver.walletBalance = (receiver.walletBalance || 0) + buyerAmt;
-        await receiver.save();
+        const balAfter = Number(receiver.walletBalance) || 0;
+        try {
+          await WalletTransaction.create({
+            userId: receiver._id,
+            sellerId: shipment.senderId || receiver._id,
+            type: 'credit',
+            amount: buyerAmt,
+            source: 'escrow_refund',
+            idempotencyKey: `DISPUTE_SPLIT_BUYER_${claim._id}_${shipment.shipmentId}`,
+            description: `Dispute split settlement (buyer) for #${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - buyerAmt).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
+          });
+        } catch (_) {}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1086,19 +1329,17 @@ const resolveDispute = async (req, res) => {
           shipment.shipmentId
         );
       }
-    } else {
-      return res.status(400).json({ error: 'Invalid decision type. Choose: favor_seller, favor_buyer, or split' });
     }
 
     res.json({
       success: true,
       message: `Dispute claim #${claim.claimId} resolved (${decision})`,
       claim,
-      shipment
+      shipment: updatedShipment
     });
   } catch (error) {
     console.error('Admin ResolveDispute Error:', error);
-    res.status(500).json({ error: 'Failed to resolve dispute', details: error.message });
+    res.status(500).json({ error: 'Failed to resolve dispute' });
   }
 };
 
@@ -1181,7 +1422,7 @@ const getFinancialSummary = async (req, res) => {
     res.json(finPayload);
   } catch (error) {
     console.error('Admin FinancialSummary Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve financial summary', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve financial summary' });
   }
 };
 
@@ -1194,30 +1435,55 @@ const getFinancialSummary = async (req, res) => {
  */
 const adjustWalletBalance = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'], 'Access denied: Finance Admin or Super Admin privilege required.')) return;
     const { userId, type, amount, reason } = req.body;
     const numAmount = Number(amount);
 
-    if (!userId || !type || isNaN(numAmount) || numAmount <= 0) {
-      return res.status(400).json({ error: 'Valid userId, type (credit|debit), and positive amount required' });
+    if (!userId || !['credit', 'debit'].includes(type) || !Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 10000000) {
+      return res.status(400).json({ error: 'Valid userId, type (credit|debit), and finite positive amount (<= 1,00,00,000) required' });
     }
 
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const delta = type === 'credit' ? numAmount : -numAmount;
+    const filter = type === 'debit'
+      ? { _id: userId, walletBalance: { $gte: numAmount } }
+      : { _id: userId };
+
+    const updatedUser = await User.findOneAndUpdate(
+      filter,
+      { $inc: { walletBalance: delta } },
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      const existingUser = await User.findById(userId).select('walletBalance').lean();
+      if (!existingUser) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      return res.status(400).json({ error: `Cannot debit ₹${numAmount}. User wallet balance is only ₹${existingUser.walletBalance || 0}.` });
     }
 
-    const prevBalance = user.walletBalance || 0;
-    if (type === 'debit' && prevBalance < numAmount) {
-      return res.status(400).json({ error: `Cannot debit ₹${numAmount}. User wallet balance is only ₹${prevBalance}.` });
-    }
+    const newBalance = Number(updatedUser.walletBalance) || 0;
+    const prevBalance = parseFloat((newBalance - delta).toFixed(2));
 
-    const newBalance = type === 'credit' ? prevBalance + numAmount : prevBalance - numAmount;
-    user.walletBalance = newBalance;
-    await user.save();
+    try {
+      await WalletTransaction.create({
+        userId: updatedUser._id,
+        sellerId: updatedUser._id,
+        type,
+        amount: numAmount,
+        source: 'admin_adjustment',
+        paymentGateway: 'admin',
+        idempotencyKey: `ADMIN_WALLET_${updatedUser._id}_${Date.now()}`,
+        description: reason || 'Administrative balance adjustment',
+        balanceBefore: prevBalance,
+        balanceAfter: newBalance,
+        status: 'success'
+      });
+    } catch (_) {}
 
-    await logAudit(req, 'WALLET_ADJUST', 'Wallet', user._id, {
-      userEmail: user.email,
-      fullName: user.fullName,
+    await logAudit(req, 'WALLET_ADJUST', 'Wallet', updatedUser._id, {
+      userEmail: updatedUser.email,
+      fullName: updatedUser.fullName,
       adjustmentType: type,
       amount: numAmount,
       prevBalance,
@@ -1229,7 +1495,7 @@ const adjustWalletBalance = async (req, res) => {
     const fmtAmt = `₹${new Intl.NumberFormat('en-IN').format(numAmount)}`;
     const fmtBal = `₹${new Intl.NumberFormat('en-IN').format(newBalance)}`;
     await createNotification(
-      user._id,
+      updatedUser._id,
       'wallet',
       `Wallet Balance ${type === 'credit' ? 'Credited' : 'Debited'}: ${fmtAmt}`,
       `Your SecureKaro wallet has been ${type === 'credit' ? 'credited with' : 'debited by'} ${fmtAmt}. Current balance: ${fmtBal}. Reason: ${reason || 'Administrative adjustment'}.`,
@@ -1238,16 +1504,16 @@ const adjustWalletBalance = async (req, res) => {
 
     res.json({
       success: true,
-      message: `Successfully ${type === 'credit' ? 'credited' : 'debited'} ${fmtAmt} for ${user.email}`,
+      message: `Successfully ${type === 'credit' ? 'credited' : 'debited'} ${fmtAmt} for ${updatedUser.email}`,
       user: {
-        id: user._id,
-        email: user.email,
-        walletBalance: user.walletBalance
+        id: updatedUser._id,
+        email: updatedUser.email,
+        walletBalance: updatedUser.walletBalance
       }
     });
   } catch (error) {
     console.error('Admin AdjustWallet Error:', error);
-    res.status(500).json({ error: 'Failed to adjust wallet balance', details: error.message });
+    res.status(500).json({ error: 'Failed to adjust wallet balance' });
   }
 };
 
@@ -1258,6 +1524,7 @@ const adjustWalletBalance = async (req, res) => {
  */
 const broadcastNotification = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { title, message, targetRole, icon, type } = req.body;
 
     if (!title || !message) {
@@ -1300,7 +1567,7 @@ const broadcastNotification = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin BroadcastNotification Error:', error);
-    res.status(500).json({ error: 'Failed to broadcast notification', details: error.message });
+    res.status(500).json({ error: 'Failed to broadcast notification' });
   }
 };
 
@@ -1355,7 +1622,7 @@ const getAuditLogs = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin GetAuditLogs Error:', error);
-    res.status(500).json({ error: 'Failed to retrieve audit logs', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve audit logs' });
   }
 };
 
@@ -1371,7 +1638,11 @@ const convertToCSV = (items, fields) => {
       if (val === null || val === undefined) val = '';
       if (val instanceof Date) val = val.toISOString();
       if (typeof val === 'object') val = JSON.stringify(val);
-      val = String(val).replace(/"/g, '""');
+      let strVal = String(val);
+      if (/^[=+\-@\t\r]/.test(strVal)) {
+        strVal = `'${strVal}`;
+      }
+      val = strVal.replace(/"/g, '""');
       return `"${val}"`;
     }).join(',');
   });
@@ -1399,6 +1670,10 @@ const getSingleShipment = async (req, res) => {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
+    if (shipment.senderId && shipment.senderId.bankDetails) {
+      shipment.senderId.bankDetails = maskBankDetails(shipment.senderId.bankDetails);
+    }
+
     const [claims, journeys] = await Promise.all([
       Claim.find({ shipmentId: shipment.shipmentId }).populate('filedBy', 'fullName email phone').sort({ createdAt: -1 }).lean(),
       CarrierJourney ? CarrierJourney.find({ awbCode: shipment.awbCode }).sort({ timestamp: -1 }).lean() : []
@@ -1412,7 +1687,7 @@ const getSingleShipment = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getSingleShipment error:', error);
-    res.status(500).json({ error: 'Failed to retrieve shipment details', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve shipment details' });
   }
 };
 
@@ -1423,59 +1698,92 @@ const getSingleShipment = async (req, res) => {
  */
 const cancelShipmentAdmin = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { reason } = req.body;
 
-    const shipment = await Shipment.findOne({
+    const existing = await Shipment.findOne({
       $or: [
         { shipmentId: id.toUpperCase() },
         ...(mongoose.Types.ObjectId.isValid(id) ? [{ _id: id }] : [])
       ]
     });
 
-    if (!shipment) {
+    if (!existing) {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
-    if (shipment.status === 'Cancelled') {
+    if (existing.status === 'Cancelled') {
       return res.status(400).json({ error: 'Shipment is already cancelled' });
     }
 
-    const previousStatus = shipment.status;
-    shipment.status = 'Cancelled';
-    const wasEscrowHeld = shipment.escrowStage >= 2 && shipment.escrowStage < 6;
-    shipment.escrowStage = -1;
+    const previousStatus = existing.status;
+    const wasEscrowHeld = existing.escrowStage >= 2 && existing.escrowStage < 6;
+    const refundAmount = (wasEscrowHeld && existing.amount > 0) ? Number(existing.amount) : 0;
 
-    // If escrow was held, refund receiver
-    if (wasEscrowHeld && shipment.amount > 0) {
-      shipment.principalRefundedToReceiver = (shipment.principalRefundedToReceiver || 0) + shipment.amount;
-      const receiver = await User.findOne({
+    const shipment = await Shipment.findOneAndUpdate(
+      { _id: existing._id, status: { $ne: 'Cancelled' } },
+      {
+        $set: {
+          status: 'Cancelled',
+          escrowStage: -1
+        },
+        ...(refundAmount > 0 ? { $inc: { principalRefundedToReceiver: refundAmount } } : {})
+      },
+      { new: true }
+    );
+
+    if (!shipment) {
+      return res.status(409).json({ error: 'Shipment is already cancelled' });
+    }
+
+    // If escrow was held, refund receiver atomically
+    if (refundAmount > 0) {
+      const receiverDoc = await User.findOne({
         $or: [
           { phone: shipment.receiverPhone },
           { email: shipment.receiverEmail || '' }
         ]
       });
 
-      if (receiver) {
-        receiver.walletBalance = (receiver.walletBalance || 0) + shipment.amount;
-        await receiver.save();
+      if (receiverDoc) {
+        const receiver = await User.findOneAndUpdate(
+          { _id: receiverDoc._id },
+          { $inc: { walletBalance: refundAmount } },
+          { new: true }
+        );
+        const balAfter = Number(receiver?.walletBalance || 0);
+        try {
+          await WalletTransaction.create({
+            userId: receiverDoc._id,
+            sellerId: shipment.senderId || receiverDoc._id,
+            type: 'credit',
+            amount: refundAmount,
+            source: 'escrow_refund',
+            paymentGateway: 'admin',
+            idempotencyKey: `ADMIN_CANCEL_REFUND_${shipment.shipmentId}`,
+            description: `Admin cancelled order refund for shipment ${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - refundAmount).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, reason }
+          });
+        } catch (_) {}
 
         if (Reward) {
           await Reward.create({
-            userId: receiver._id,
+            userId: receiverDoc._id,
             shipmentId: shipment.shipmentId,
             type: 'CASHBACK_EARNED',
             category: 'PREPAYMENT_REWARD',
             role: 'Receiver',
-            amount: shipment.amount,
+            amount: refundAmount,
             status: 'CREDITED',
             description: `Admin cancelled order refund for shipment ${shipment.shipmentId}`
           });
         }
       }
     }
-
-    await shipment.save();
 
     await logAudit(req, 'CANCEL_SHIPMENT', 'Shipment', shipment.shipmentId, {
       previousStatus,
@@ -1499,7 +1807,7 @@ const cancelShipmentAdmin = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin cancelShipment error:', error);
-    res.status(500).json({ error: 'Failed to cancel shipment', details: error.message });
+    res.status(500).json({ error: 'Failed to cancel shipment' });
   }
 };
 
@@ -1510,6 +1818,7 @@ const cancelShipmentAdmin = async (req, res) => {
  */
 const confirmDeliveryManually = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { notes } = req.body;
 
@@ -1552,7 +1861,7 @@ const confirmDeliveryManually = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin confirmDeliveryManually error:', error);
-    res.status(500).json({ error: 'Failed to confirm delivery', details: error.message });
+    res.status(500).json({ error: 'Failed to confirm delivery' });
   }
 };
 
@@ -1563,6 +1872,7 @@ const confirmDeliveryManually = async (req, res) => {
  */
 const toggleShipmentLock = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'finance_admin'])) return;
     const { id } = req.params;
     const { lock, reason } = req.body;
 
@@ -1598,7 +1908,7 @@ const toggleShipmentLock = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin toggleShipmentLock error:', error);
-    res.status(500).json({ error: 'Failed to toggle protection lock', details: error.message });
+    res.status(500).json({ error: 'Failed to toggle protection lock' });
   }
 };
 
@@ -1609,6 +1919,7 @@ const toggleShipmentLock = async (req, res) => {
  */
 const editShipmentDetails = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { receiverName, receiverPhone, amount, description, city } = req.body;
 
@@ -1657,7 +1968,7 @@ const editShipmentDetails = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin editShipmentDetails error:', error);
-    res.status(500).json({ error: 'Failed to edit shipment details', details: error.message });
+    res.status(500).json({ error: 'Failed to edit shipment details' });
   }
 };
 
@@ -1668,6 +1979,7 @@ const editShipmentDetails = async (req, res) => {
  */
 const manageInboxQr = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { action } = req.body; // 'regenerate' | 'invalidate'
 
@@ -1715,7 +2027,7 @@ const manageInboxQr = async (req, res) => {
     }
   } catch (error) {
     console.error('Admin manageInboxQr error:', error);
-    res.status(500).json({ error: 'Failed to manage In-Box QR', details: error.message });
+    res.status(500).json({ error: 'Failed to manage In-Box QR' });
   }
 };
 
@@ -1755,7 +2067,9 @@ const getAllReturns = async (req, res) => {
       }
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const safePage = Math.min(10000, Math.max(1, parseInt(page, 10) || 1));
+    const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (safePage - 1) * safeLimit;
 
     const [totalReturns, returns] = await Promise.all([
       Shipment.countDocuments(filter),
@@ -1764,21 +2078,21 @@ const getAllReturns = async (req, res) => {
         .populate('senderId', 'fullName email phone')
         .sort({ returnRequestedAt: -1, updatedAt: -1 })
         .skip(skip)
-        .limit(Number(limit))
+        .limit(safeLimit)
         .lean()
     ]);
 
     res.json({
       success: true,
       total: totalReturns,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(totalReturns / Number(limit)),
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.ceil(totalReturns / safeLimit),
       returns
     });
   } catch (error) {
     console.error('Admin getAllReturns error:', error);
-    res.status(500).json({ error: 'Failed to retrieve return orders', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve return orders' });
   }
 };
 
@@ -1789,6 +2103,7 @@ const getAllReturns = async (req, res) => {
  */
 const overrideReturnStatus = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'finance_admin'])) return;
     const { id } = req.params;
     const { returnStatus, notes } = req.body;
 
@@ -1797,45 +2112,74 @@ const overrideReturnStatus = async (req, res) => {
       return res.status(400).json({ error: `Invalid returnStatus. Must be one of: ${validStatuses.join(', ')}` });
     }
 
-    const shipment = await Shipment.findOne({
+    const existing = await Shipment.findOne({
       $or: [
         { shipmentId: id.toUpperCase() },
         ...(mongoose.Types.ObjectId.isValid(id) ? [{ _id: id }] : [])
       ]
     });
 
-    if (!shipment) {
+    if (!existing) {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
-    const prevReturnStatus = shipment.returnStatus;
-    shipment.returnStatus = returnStatus;
+    const prevReturnStatus = existing.returnStatus;
+    const setFields = { returnStatus };
+    let filter = { _id: existing._id };
+    const shouldRefund = returnStatus === 'Returned & Refunded' && existing.amount > 0 && !existing.principalRefundedToReceiver;
 
     if (returnStatus === 'Approved') {
-      shipment.returnApprovedAt = shipment.returnApprovedAt || new Date();
+      setFields.returnApprovedAt = existing.returnApprovedAt || new Date();
     } else if (returnStatus === 'In Return Transit') {
-      shipment.status = 'Return In Transit';
-      shipment.escrowStage = -2;
+      setFields.status = 'Return In Transit';
+      setFields.escrowStage = -2;
     } else if (returnStatus === 'Returned & Refunded') {
-      shipment.status = 'Returned & Refunded';
-      shipment.escrowStage = -3;
-      // Refund buyer wallet if not already done
-      if (shipment.amount > 0 && !shipment.principalRefundedToReceiver) {
-        shipment.principalRefundedToReceiver = shipment.amount;
-        const receiver = await User.findOne({ phone: shipment.receiverPhone });
-        if (receiver) {
-          receiver.walletBalance = (receiver.walletBalance || 0) + shipment.amount;
-          await receiver.save();
-        }
+      filter = { _id: existing._id, returnStatus: { $ne: 'Returned & Refunded' } };
+      setFields.status = 'Returned & Refunded';
+      setFields.escrowStage = -3;
+      if (shouldRefund) {
+        setFields.principalRefundedToReceiver = existing.amount;
       }
     } else if (returnStatus === 'Rejected') {
-      if (shipment.status === 'Return Requested') {
-        shipment.status = 'Delivered';
-        shipment.escrowStage = 4;
+      if (existing.status === 'Return Requested') {
+        setFields.status = 'Delivered';
+        setFields.escrowStage = 4;
       }
     }
 
-    await shipment.save();
+    const shipment = await Shipment.findOneAndUpdate(filter, { $set: setFields }, { new: true });
+    if (!shipment) {
+      return res.status(409).json({ error: 'Return status has already been updated to Returned & Refunded.' });
+    }
+
+    if (shouldRefund) {
+      const receiverDoc = await User.findOne({ phone: shipment.receiverPhone });
+      if (receiverDoc) {
+        const refundAmt = Number(shipment.amount);
+        const receiver = await User.findOneAndUpdate(
+          { _id: receiverDoc._id },
+          { $inc: { walletBalance: refundAmt } },
+          { new: true }
+        );
+        const balAfter = Number(receiver?.walletBalance || 0);
+        try {
+          await WalletTransaction.create({
+            userId: receiverDoc._id,
+            sellerId: shipment.senderId || receiverDoc._id,
+            type: 'credit',
+            amount: refundAmt,
+            source: 'escrow_refund',
+            paymentGateway: 'admin',
+            idempotencyKey: `ADMIN_RETURN_REFUND_${shipment.shipmentId}`,
+            description: `Admin return override refund for #${shipment.shipmentId}`,
+            balanceBefore: parseFloat((balAfter - refundAmt).toFixed(2)),
+            balanceAfter: balAfter,
+            status: 'success',
+            metadata: { shipmentId: shipment.shipmentId, notes }
+          });
+        } catch (_) {}
+      }
+    }
 
     await logAudit(req, 'OVERRIDE_RETURN_STATUS', 'Shipment', shipment.shipmentId, {
       prevReturnStatus,
@@ -1850,7 +2194,7 @@ const overrideReturnStatus = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin overrideReturnStatus error:', error);
-    res.status(500).json({ error: 'Failed to override return status', details: error.message });
+    res.status(500).json({ error: 'Failed to override return status' });
   }
 };
 
@@ -1861,6 +2205,7 @@ const overrideReturnStatus = async (req, res) => {
  */
 const forceApproveReturn = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { returnAwbCode, returnCarrierSlug, notes } = req.body;
 
@@ -1908,7 +2253,7 @@ const forceApproveReturn = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin forceApproveReturn error:', error);
-    res.status(500).json({ error: 'Failed to approve return', details: error.message });
+    res.status(500).json({ error: 'Failed to approve return' });
   }
 };
 
@@ -1919,6 +2264,7 @@ const forceApproveReturn = async (req, res) => {
  */
 const forceRejectReturn = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { reason } = req.body;
 
@@ -1950,7 +2296,7 @@ const forceRejectReturn = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin forceRejectReturn error:', error);
-    res.status(500).json({ error: 'Failed to reject return', details: error.message });
+    res.status(500).json({ error: 'Failed to reject return' });
   }
 };
 
@@ -1961,6 +2307,7 @@ const forceRejectReturn = async (req, res) => {
  */
 const setReturnAwb = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { returnAwbCode, returnCarrierSlug, returnCarrierName } = req.body;
 
@@ -2000,7 +2347,7 @@ const setReturnAwb = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin setReturnAwb error:', error);
-    res.status(500).json({ error: 'Failed to set return AWB', details: error.message });
+    res.status(500).json({ error: 'Failed to set return AWB' });
   }
 };
 
@@ -2011,6 +2358,7 @@ const setReturnAwb = async (req, res) => {
  */
 const setReplacementAwb = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { replacementAwbCode, replacementCarrierSlug, replacementCarrierName } = req.body;
 
@@ -2049,7 +2397,7 @@ const setReplacementAwb = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin setReplacementAwb error:', error);
-    res.status(500).json({ error: 'Failed to set replacement AWB', details: error.message });
+    res.status(500).json({ error: 'Failed to set replacement AWB' });
   }
 };
 
@@ -2060,6 +2408,9 @@ const setReplacementAwb = async (req, res) => {
  */
 const deleteUser = async (req, res) => {
   try {
+    if (req.user?.adminRole !== 'super_admin' && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Super Admin privilege required to delete users.' });
+    }
     const { id } = req.params;
 
     const user = await User.findById(id);
@@ -2068,10 +2419,13 @@ const deleteUser = async (req, res) => {
     }
 
     // Safety checks
+    if (user._id.toString() === req.user._id.toString()) {
+      return res.status(403).json({ error: 'Administrators cannot delete their own account' });
+    }
     if (user.email === 'kartickdas6289@gmail.com') {
       return res.status(403).json({ error: 'Primary Super Administrator cannot be deleted' });
     }
-    if (user.adminRole === 'super_admin' && req.user.email !== 'kartickdas6289@gmail.com') {
+    if ((user.adminRole === 'super_admin' || user.role === 'super_admin') && req.user.email !== 'kartickdas6289@gmail.com') {
       return res.status(403).json({ error: 'Only Primary Super Admin can delete a Super Admin' });
     }
 
@@ -2091,7 +2445,7 @@ const deleteUser = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin deleteUser error:', error);
-    res.status(500).json({ error: 'Failed to delete user', details: error.message });
+    res.status(500).json({ error: 'Failed to delete user' });
   }
 };
 
@@ -2102,6 +2456,7 @@ const deleteUser = async (req, res) => {
  */
 const toggleUserVerification = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
     const { id } = req.params;
     const { isPhoneVerified, isEmailVerified } = req.body;
 
@@ -2132,7 +2487,7 @@ const toggleUserVerification = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin toggleUserVerification error:', error);
-    res.status(500).json({ error: 'Failed to update verification', details: error.message });
+    res.status(500).json({ error: 'Failed to update verification' });
   }
 };
 
@@ -2143,6 +2498,7 @@ const toggleUserVerification = async (req, res) => {
  */
 const updateUserProfileFields = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { id } = req.params;
     const { fullName, phone, address, city, state, pincode, bankDetails } = req.body;
 
@@ -2170,18 +2526,23 @@ const updateUserProfileFields = async (req, res) => {
 
     await user.save();
 
+    const maskedBank = maskBankDetails(user.bankDetails);
     await logAudit(req, 'EDIT_USER_PROFILE', 'User', id, {
-      updatedFields: { fullName: user.fullName, phone: user.phone, city: user.city, bankDetails: user.bankDetails }
+      updatedFields: { fullName: user.fullName, phone: user.phone, city: user.city, bankDetails: maskedBank }
     });
+
+    const userResponse = user.toObject ? user.toObject() : { ...user };
+    delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskedBank;
 
     res.json({
       success: true,
       message: 'User profile updated successfully',
-      user
+      user: userResponse
     });
   } catch (error) {
     console.error('Admin updateUserProfileFields error:', error);
-    res.status(500).json({ error: 'Failed to update profile fields', details: error.message });
+    res.status(500).json({ error: 'Failed to update profile fields' });
   }
 };
 
@@ -2214,7 +2575,7 @@ const sendDirectNotification = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin sendDirectNotification error:', error);
-    res.status(500).json({ error: 'Failed to send notification', details: error.message });
+    res.status(500).json({ error: 'Failed to send notification' });
   }
 };
 
@@ -2225,17 +2586,16 @@ const sendDirectNotification = async (req, res) => {
  */
 const adjustUserBalances = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'], 'Access denied: Finance Admin or Super Admin privilege required.')) return;
     const { id } = req.params;
     const { balanceType = 'wallet', action = 'credit', amount, reason } = req.body;
 
-    const numAmount = Number(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      return res.status(400).json({ error: 'Valid positive amount is required' });
+    if (!['credit', 'debit'].includes(action)) {
+      return res.status(400).json({ error: 'Action must be credit or debit' });
     }
-
-    const user = await User.findById(id);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const numAmount = Number(amount);
+    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 10000000) {
+      return res.status(400).json({ error: 'Valid finite positive amount (<= 1,00,00,000) is required' });
     }
 
     const fieldMap = {
@@ -2245,17 +2605,48 @@ const adjustUserBalances = async (req, res) => {
     };
 
     const targetField = fieldMap[balanceType] || 'walletBalance';
-    const previousBalance = user[targetField] || 0;
+    const delta = action === 'credit' ? numAmount : -numAmount;
+    const filter = action === 'debit'
+      ? { _id: id, [targetField]: { $gte: numAmount } }
+      : { _id: id };
 
-    if (action === 'debit' && previousBalance < numAmount) {
+    const user = await User.findOneAndUpdate(
+      filter,
+      { $inc: { [targetField]: delta } },
+      { new: true }
+    );
+
+    if (!user) {
+      const existingUser = await User.findById(id).select(targetField).lean();
+      if (!existingUser) {
+        return res.status(404).json({ error: 'User not found' });
+      }
       return res.status(400).json({
-        error: `Insufficient balance for debit. Current ${balanceType} balance is ₹${previousBalance}`
+        error: `Insufficient balance for debit. Current ${balanceType} balance is ₹${existingUser[targetField] || 0}`
       });
     }
 
-    const delta = action === 'credit' ? numAmount : -numAmount;
-    user[targetField] = Math.max(0, previousBalance + delta);
-    await user.save();
+    const newBalance = Number(user[targetField]) || 0;
+    const previousBalance = parseFloat((newBalance - delta).toFixed(2));
+
+    if (balanceType === 'wallet' || balanceType === 'cashback') {
+      try {
+        await WalletTransaction.create({
+          userId: user._id,
+          sellerId: user._id,
+          walletType: balanceType === 'cashback' ? 'buyer_cashback' : 'seller',
+          type: action,
+          amount: numAmount,
+          source: 'admin_adjustment',
+          paymentGateway: 'admin',
+          idempotencyKey: `ADMIN_BAL_${balanceType}_${user._id}_${Date.now()}`,
+          description: reason || `Admin ${action} of ₹${numAmount} to ${balanceType}`,
+          balanceBefore: previousBalance,
+          balanceAfter: newBalance,
+          status: 'success'
+        });
+      } catch (_) {}
+    }
 
     // Create Reward ledger entry if wallet or cashback adjusted
     if (Reward && (balanceType === 'wallet' || balanceType === 'cashback')) {
@@ -2275,13 +2666,13 @@ const adjustUserBalances = async (req, res) => {
       action,
       amount: numAmount,
       previousBalance,
-      newBalance: user[targetField],
+      newBalance,
       reason: reason || 'Admin adjustment'
     });
 
     res.json({
       success: true,
-      message: `${balanceType.toUpperCase()} balance ${action}ed by ₹${numAmount}. New balance: ₹${user[targetField]}`,
+      message: `${balanceType.toUpperCase()} balance ${action}ed by ₹${numAmount}. New balance: ₹${newBalance}`,
       user: {
         id: user._id,
         walletBalance: user.walletBalance,
@@ -2291,7 +2682,7 @@ const adjustUserBalances = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin adjustUserBalances error:', error);
-    res.status(500).json({ error: 'Failed to adjust balance', details: error.message });
+    res.status(500).json({ error: 'Failed to adjust balance' });
   }
 };
 
@@ -2313,7 +2704,7 @@ const getUserTransactions = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getUserTransactions error:', error);
-    res.status(500).json({ error: 'Failed to retrieve transactions', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve transactions' });
   }
 };
 
@@ -2331,6 +2722,7 @@ const getLiveEscrowBreakdown = async (req, res) => {
       .select('-parcelPhoto -defectPhoto')
       .populate('senderId', 'fullName email phone')
       .sort({ createdAt: -1 })
+      .limit(500)
       .lean();
 
     const totalEscrow = activeShipments.reduce((acc, s) => acc + (s.amount || 0), 0);
@@ -2343,7 +2735,7 @@ const getLiveEscrowBreakdown = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getLiveEscrowBreakdown error:', error);
-    res.status(500).json({ error: 'Failed to retrieve live escrow breakdown', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve live escrow breakdown' });
   }
 };
 
@@ -2354,16 +2746,24 @@ const getLiveEscrowBreakdown = async (req, res) => {
  */
 const getWithdrawalRequests = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'], 'Access denied: Finance Admin or Super Admin privilege required.')) return;
     if (!Reward) {
       return res.json({ success: true, withdrawals: [] });
     }
 
-    const withdrawals = await Reward.find({
+    const rawWithdrawals = await Reward.find({
       type: 'WITHDRAWAL'
     })
       .populate('userId', 'fullName email phone bankDetails walletBalance cashbackBalance')
       .sort({ createdAt: -1 })
+      .limit(200)
       .lean();
+
+    const withdrawals = rawWithdrawals.map(w => (
+      w.userId && w.userId.bankDetails
+        ? { ...w, userId: { ...w.userId, bankDetails: maskBankDetails(w.userId.bankDetails) } }
+        : w
+    ));
 
     res.json({
       success: true,
@@ -2371,7 +2771,7 @@ const getWithdrawalRequests = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getWithdrawalRequests error:', error);
-    res.status(500).json({ error: 'Failed to retrieve withdrawals', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve withdrawals' });
   }
 };
 
@@ -2382,6 +2782,9 @@ const getWithdrawalRequests = async (req, res) => {
  */
 const processWithdrawal = async (req, res) => {
   try {
+    if (!['super_admin', 'finance_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Finance Admin or Super Admin privilege required.' });
+    }
     const { id } = req.params;
     const { action, transactionRef, reason } = req.body; // 'approve' | 'reject'
 
@@ -2389,15 +2792,21 @@ const processWithdrawal = async (req, res) => {
       return res.status(500).json({ error: 'Reward service unavailable' });
     }
 
-    const reward = await Reward.findById(id).populate('userId');
-    if (!reward) {
-      return res.status(404).json({ error: 'Withdrawal record not found' });
-    }
-
     if (action === 'approve') {
-      reward.status = 'WITHDRAWN';
-      reward.description = transactionRef ? `Payout completed (Ref: ${transactionRef})` : 'Payout approved by Admin';
-      await reward.save();
+      const reward = await Reward.findOneAndUpdate(
+        { _id: id, type: 'WITHDRAWAL', status: 'PENDING' },
+        {
+          $set: {
+            status: 'WITHDRAWN',
+            description: transactionRef ? `Payout completed (Ref: ${transactionRef})` : 'Payout approved by Admin'
+          }
+        },
+        { new: true }
+      ).populate('userId');
+
+      if (!reward) {
+        return res.status(409).json({ error: 'Withdrawal record not found or already processed.' });
+      }
 
       await logAudit(req, 'APPROVE_PAYOUT', 'Wallet', id, {
         userId: reward.userId?._id,
@@ -2420,14 +2829,43 @@ const processWithdrawal = async (req, res) => {
         reward
       });
     } else if (action === 'reject') {
-      reward.status = 'FAILED';
-      reward.description = `Payout rejected: ${reason || 'Bank details invalid'}`;
-      await reward.save();
+      const reward = await Reward.findOneAndUpdate(
+        { _id: id, type: 'WITHDRAWAL', status: 'PENDING' },
+        {
+          $set: {
+            status: 'FAILED',
+            description: `Payout rejected: ${reason || 'Bank details invalid'}`
+          }
+        },
+        { new: true }
+      ).populate('userId');
 
-      // Refund money back to user wallet
+      if (!reward) {
+        return res.status(409).json({ error: 'Withdrawal record not found or already processed.' });
+      }
+
+      // Refund money back to user wallet atomically + record ledger entry
       if (reward.userId) {
-        reward.userId.walletBalance = (reward.userId.walletBalance || 0) + reward.amount;
-        await reward.userId.save();
+        const updatedUser = await User.findByIdAndUpdate(
+          reward.userId._id,
+          { $inc: { walletBalance: reward.amount } },
+          { new: true }
+        );
+        try {
+          const { recordTransaction } = loadMod('services', 'walletService');
+          const after = Number(updatedUser?.walletBalance || 0);
+          await recordTransaction({
+            userId: reward.userId._id,
+            type: 'credit',
+            amount: reward.amount,
+            source: 'refund',
+            description: `Payout rejected refund: ${reason || 'Details could not be verified'}`,
+            paymentGateway: 'admin',
+            idempotencyKey: `PAYOUT_REJECT_${id}`,
+            balanceBefore: after - reward.amount,
+            balanceAfter: after
+          });
+        } catch (_) {}
 
         await createNotification(
           reward.userId._id,
@@ -2453,7 +2891,7 @@ const processWithdrawal = async (req, res) => {
     }
   } catch (error) {
     console.error('Admin processWithdrawal error:', error);
-    res.status(500).json({ error: 'Failed to process withdrawal', details: error.message });
+    res.status(500).json({ error: 'Failed to process withdrawal' });
   }
 };
 
@@ -2503,7 +2941,7 @@ const getSystemConfig = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getSystemConfig error:', error);
-    res.status(500).json({ error: 'Failed to retrieve system configuration', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve system configuration' });
   }
 };
 
@@ -2514,6 +2952,9 @@ const getSystemConfig = async (req, res) => {
  */
 const updateSystemConfig = async (req, res) => {
   try {
+    if (!['super_admin', 'operations_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Operations Admin or Super Admin privilege required.' });
+    }
     const {
       gatewayFeeRate,
       returnWindowHours,
@@ -2524,7 +2965,6 @@ const updateSystemConfig = async (req, res) => {
       mockCarrierEnabled,
       maintenanceMode,
       cashbackEnabled,
-      sellerCashbackRate,
       sellerCashbackMin,
       sellerCashbackMax,
       buyerCashbackRate,
@@ -2574,7 +3014,7 @@ const updateSystemConfig = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin updateSystemConfig error:', error);
-    res.status(500).json({ error: 'Failed to update system configuration', details: error.message });
+    res.status(500).json({ error: 'Failed to update system configuration' });
   }
 };
 
@@ -2602,6 +3042,7 @@ const getCacheMetricsHandler = async (req, res) => {
  */
 const clearCacheHandler = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { pattern, tag } = req.body || {};
     let purgedCount = 0;
 
@@ -2650,7 +3091,7 @@ const getBulkJobs = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getBulkJobs error:', error);
-    res.status(500).json({ error: 'Failed to retrieve bulk jobs', details: error.message });
+    res.status(500).json({ error: 'Failed to retrieve bulk jobs' });
   }
 };
 
@@ -2661,6 +3102,10 @@ const getBulkJobs = async (req, res) => {
  */
 const exportData = async (req, res) => {
   try {
+    if (!['super_admin', 'finance_admin', 'operations_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Finance, Operations, or Super Admin privilege required for exports.' });
+    }
+    const MAX_EXPORT_ROWS = 5000;
     const { type } = req.params;
     const { format } = req.query; // 'csv' or 'json'
 
@@ -2668,6 +3113,7 @@ const exportData = async (req, res) => {
       const shipments = await Shipment.find({})
         .populate('senderId', 'fullName email phone')
         .sort({ createdAt: -1 })
+        .limit(MAX_EXPORT_ROWS)
         .lean();
 
       if (format === 'csv') {
@@ -2704,7 +3150,15 @@ const exportData = async (req, res) => {
         data: shipments
       });
     } else if (type === 'users') {
-      const users = await User.find({}).select('-passwordHash').sort({ createdAt: -1 }).lean();
+      const rawUsers = await User.find({})
+        .select('-passwordHash -totpSecret')
+        .sort({ createdAt: -1 })
+        .limit(MAX_EXPORT_ROWS)
+        .lean();
+      const users = rawUsers.map(u => ({
+        ...u,
+        bankDetails: maskBankDetails(u.bankDetails)
+      }));
 
       if (format === 'csv') {
         const fields = [
@@ -2738,7 +3192,11 @@ const exportData = async (req, res) => {
         data: users
       });
     } else if (type === 'disputes') {
-      const claims = await Claim.find({}).populate('filedBy', 'fullName email phone').sort({ createdAt: -1 }).lean();
+      const claims = await Claim.find({})
+        .populate('filedBy', 'fullName email phone')
+        .sort({ createdAt: -1 })
+        .limit(MAX_EXPORT_ROWS)
+        .lean();
 
       if (format === 'csv') {
         const fields = [
@@ -2774,6 +3232,7 @@ const exportData = async (req, res) => {
       })
         .populate('senderId', 'fullName email phone')
         .sort({ returnRequestedAt: -1 })
+        .limit(MAX_EXPORT_ROWS)
         .lean();
 
       if (format === 'csv') {
@@ -2806,7 +3265,7 @@ const exportData = async (req, res) => {
       });
     } else if (type === 'finance') {
       const rewards = Reward
-        ? await Reward.find({}).populate('userId', 'fullName email phone').sort({ createdAt: -1 }).lean()
+        ? await Reward.find({}).populate('userId', 'fullName email phone').sort({ createdAt: -1 }).limit(MAX_EXPORT_ROWS).lean()
         : [];
 
       if (format === 'csv') {
@@ -2840,7 +3299,7 @@ const exportData = async (req, res) => {
     }
   } catch (error) {
     console.error('Admin Export Error:', error);
-    res.status(500).json({ error: 'Failed to export data', details: error.message });
+    res.status(500).json({ error: 'Failed to export data' });
   }
 };
 
@@ -2851,6 +3310,7 @@ const exportData = async (req, res) => {
  */
 const reconcileLedger = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'], 'Access denied: Finance Admin or Super Admin privilege required.')) return;
     const { userId } = req.query;
     const { reconcileUserWallet, reconcileAllWallets } = require('../services/reconciliationService');
     if (userId) {
@@ -2868,7 +3328,7 @@ const reconcileLedger = async (req, res) => {
     res.json({ success: true, report });
   } catch (error) {
     console.error('Admin Reconcile Error:', error);
-    res.status(500).json({ error: 'Failed to run ledger reconciliation', details: error.message });
+    res.status(500).json({ error: 'Failed to run ledger reconciliation' });
   }
 };
 
@@ -2879,6 +3339,7 @@ const reconcileLedger = async (req, res) => {
  */
 const triggerMediaCleanup = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const retentionDays = parseInt(req.body?.retentionDays) || 7;
     const { cleanupCompletedShipmentPhotos } = require('../services/mediaCleanupService');
     const result = await cleanupCompletedShipmentPhotos(retentionDays);
@@ -2886,7 +3347,47 @@ const triggerMediaCleanup = async (req, res) => {
     res.json({ success: true, result });
   } catch (error) {
     console.error('Admin Media Cleanup Error:', error);
-    res.status(500).json({ error: 'Failed to run media cleanup', details: error.message });
+    res.status(500).json({ error: 'Failed to run media cleanup' });
+  }
+};
+
+/**
+ * @desc    Force-revoke all active JWT/cookie sessions for a user by incrementing tokenVersion
+ * @route   POST /api/v1/sk-ops-console-9x/users/:id/revoke-sessions
+ * @access  Private (Super Admin / Operations Admin)
+ */
+const revokeUserSessions = async (req, res) => {
+  try {
+    if (!['super_admin', 'operations_admin'].includes(req.user?.adminRole) && req.user?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Access denied: Super Admin or Operations Admin privilege required.' });
+    }
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ error: 'Invalid user ID' });
+    }
+    const updatedUser = await User.findByIdAndUpdate(
+      id,
+      { $inc: { tokenVersion: 1 } },
+      { new: true }
+    ).select('_id email role tokenVersion');
+
+    if (!updatedUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    await logAudit(req, 'REVOKE_USER_SESSIONS', 'User', updatedUser._id, {
+      newTokenVersion: updatedUser.tokenVersion
+    });
+
+    return res.json({
+      success: true,
+      message: 'All active sessions revoked for user.',
+      userId: updatedUser._id,
+      tokenVersion: updatedUser.tokenVersion
+    });
+  } catch (error) {
+    console.error('Revoke User Sessions Error:', error);
+    return res.status(500).json({ error: 'Failed to revoke user sessions' });
   }
 };
 
@@ -2935,6 +3436,7 @@ module.exports = {
   getAuditLogs,
   exportData,
   getCacheMetricsHandler,
-  clearCacheHandler
+  clearCacheHandler,
+  revokeUserSessions
 };
 

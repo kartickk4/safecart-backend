@@ -12,13 +12,31 @@ const logger = pino({
   redact: {
     paths: [
       'req.headers.authorization',
+      'req.headers.cookie',
+      'req.headers["x-2fa-token"]',
+      'req.headers["x-waf-secret"]',
+      'req.headers["x-api-key"]',
+      'req.headers["x-webhook-secret"]',
+      'res.headers["set-cookie"]',
+      'err.config.headers.authorization',
       'password',
       'passwordHash',
       'newPassword',
       'token',
       'secret',
+      'cookie',
+      'otp',
+      'jwt',
+      'apiKey',
+      'accessToken',
+      'refreshToken',
+      'totpSecret',
+      'privateKey',
       'creditCard',
-      'cvv'
+      'cvv',
+      '*.password',
+      '*.token',
+      '*.secret'
     ],
     censor: '[REDACTED]'
   },

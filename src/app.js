@@ -18,20 +18,21 @@ function loadModule(relSubPath, relRootPath) {
   if (fs.existsSync(p1)) return require(p1);
   if (fs.existsSync(p2)) return require(p2);
   if (fs.existsSync(p3)) return require(p3);
-  try { return require(`./${relSubPath}`); } catch(e) {}
+  try { return require(`./${relSubPath}`); } catch {}
   return require(`./${relRootPath}`);
 }
 
 let errorHandler;
 try {
   errorHandler = loadModule('middleware/error.js', 'error.js').errorHandler;
-} catch (e) {
+} catch {
   errorHandler = (err, req, res, next) => {
     console.error(err.stack);
-    const statusCode = res.statusCode === 200 ? 500 : res.statusCode;
+    const isProdErr = process.env.NODE_ENV === 'production';
+    const statusCode = res.statusCode !== 200 ? res.statusCode : (err.statusCode || err.status || 500);
     res.status(statusCode).json({
-      error: err.message || 'Internal Server Error',
-      stack: process.env.NODE_ENV === 'production' ? null : err.stack,
+      error: isProdErr ? 'An internal error occurred.' : (err.message || 'Internal Server Error'),
+      stack: isProdErr ? undefined : err.stack,
     });
   };
 }
@@ -73,6 +74,25 @@ app.use((req, res, next) => {
   req.id = requestId;
   res.setHeader('X-Request-ID', requestId);
   next();
+});
+
+// Enforce HTTPS in production behind reverse proxies (Render / Cloudflare)
+app.use((req, res, next) => {
+  if (process.env.NODE_ENV !== 'production') return next();
+  const p = req.path || '';
+  if (p === '/health' || p === '/api/v1/health') return next();
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (forwardedProto === 'http') {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const host = String(req.headers.host || '').replace(/[\r\n]/g, '');
+      if (host) {
+        return res.redirect(301, `https://${host}${req.originalUrl}`);
+      }
+    }
+    return res.status(403).json({ error: 'HTTPS is required in production.' });
+  }
+  return next();
 });
 
 // Apply Privacy & Anti-Cache Headers across sensitive routes
@@ -124,6 +144,39 @@ const allowedOrigins = isProd
   ? rawOrigins.filter(url => url.startsWith('https://') && !url.includes('localhost') && !url.includes('127.0.0.1'))
   : rawOrigins;
 
+const isOriginAllowed = (origin) => {
+  if (!origin) return true;
+  if (allowedOrigins.includes('*')) return false;
+  if (
+    origin === 'https://localhost' ||
+    (!isProd && origin === 'http://localhost') ||
+    origin.startsWith('capacitor://') ||
+    origin.startsWith('ionic://')
+  ) {
+    return true;
+  }
+  const isExactSecureKaro = /^https:\/\/([a-zA-Z0-9-]+\.)?securekaro\.in$/.test(origin);
+  const isAllowedProjectOrigin = [
+    'https://safecart-frontend.pages.dev',
+    'https://securekaro-frontend.pages.dev',
+    'https://safecart-frontend.onrender.com',
+    'https://securekaro-frontend.onrender.com'
+  ].includes(origin);
+  const isConfiguredFrontend = process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL;
+  if (allowedOrigins.includes(origin) || isExactSecureKaro || isAllowedProjectOrigin || isConfiguredFrontend) {
+    return true;
+  }
+  if (!isProd) {
+    if (
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+      /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const corsOptions = {
   origin: (origin, callback) => {
     // Allow requests with no origin (such as mobile native apps, curl, server-to-server)
@@ -137,43 +190,8 @@ const corsOptions = {
       return callback(new Error('Invalid CORS configuration'));
     }
 
-    // Allow Capacitor Mobile App origins (Android & iOS); only allow plain http://localhost in dev
-    if (
-      origin === 'https://localhost' ||
-      (!isProd && origin === 'http://localhost') ||
-      origin.startsWith('capacitor://') ||
-      origin.startsWith('ionic://')
-    ) {
+    if (isOriginAllowed(origin)) {
       return callback(null, true);
-    }
-
-    // Strict domain matching for production domains (no wildcard *.pages.dev / *.onrender.com)
-    const isExactSecureKaro = /^https:\/\/([a-zA-Z0-9-]+\.)?securekaro\.in$/.test(origin);
-    const isAllowedProjectOrigin = [
-      'https://safecart-frontend.pages.dev',
-      'https://securekaro-frontend.pages.dev',
-      'https://safecart-frontend.onrender.com',
-      'https://securekaro-frontend.onrender.com'
-    ].includes(origin);
-    const isConfiguredFrontend = process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL;
-
-    if (
-      allowedOrigins.includes(origin) ||
-      isExactSecureKaro ||
-      isAllowedProjectOrigin ||
-      isConfiguredFrontend
-    ) {
-      return callback(null, true);
-    }
-
-    // Allow localhost and LAN IPs in development only
-    if (!isProd) {
-      if (
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
-        /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)
-      ) {
-        return callback(null, true);
-      }
     }
 
     return callback(new Error('Not allowed by CORS security policy'));
@@ -200,6 +218,48 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+
+// CSRF Origin Guard for cookie-authenticated mutations when sameSite: 'none' cookies are used without Bearer token
+app.use((req, res, next) => {
+  const method = (req.method || 'GET').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return next();
+
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) return next();
+
+  const cookieHeader = String(req.headers.cookie || '');
+  if (!/(?:^|;\s*)(?:token|securekaro_token)=/.test(cookieHeader)) return next();
+
+  const p = req.path || '';
+  if (
+    p === '/api/v1/shipments/webhook/payment' ||
+    p.startsWith('/api/v1/whatsapp/webhook') ||
+    p.startsWith('/api/v1/webhooks')
+  ) {
+    return next();
+  }
+
+  let sourceOrigin = req.headers.origin;
+  if (!sourceOrigin && req.headers.referer) {
+    try {
+      sourceOrigin = new URL(req.headers.referer).origin;
+    } catch (_) {
+      sourceOrigin = null;
+    }
+  }
+
+  if (sourceOrigin) {
+    if (!isOriginAllowed(sourceOrigin)) {
+      return res.status(403).json({ error: 'Cross-site request blocked by CSRF origin check.' });
+    }
+    return next();
+  }
+
+  if (isProd) {
+    return res.status(403).json({ error: 'Missing Origin or Referer for cookie-authenticated mutation.' });
+  }
+  return next();
+});
 
 // Optional WAF Origin-Lock: when WAF_SHARED_SECRET is set, reject direct origin bypasses
 app.use((req, res, next) => {
@@ -282,15 +342,22 @@ const globalLimiter = rateLimit({
 app.use('/api/', globalLimiter);
 
 // Standard Body Parser Middlewares
-// Allow up to 15mb payload for parcel and defect photo uploads
-app.use(express.json({ 
-  limit: '15mb',
-  verify: (req, res, buf) => {
-    // Preserve raw body buffer for HMAC-SHA256 webhook signatures (YouPI-PG etc)
-    req.rawBody = buf;
-  }
-}));
-app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+// Allow up to 15mb only on media/parcel-photo endpoints; cap all other JSON/form routes at 1mb (LPDoS protection)
+const preserveRawBody = (req, res, buf) => {
+  // Preserve raw body buffer for HMAC-SHA256 webhook signatures
+  req.rawBody = buf;
+};
+const MEDIA_UPLOAD_PREFIXES = [
+  '/api/v1/uploads',
+  '/api/v1/claims',
+  '/api/v1/shipments',
+  '/api/v1/returns',
+  '/api/v1/agent'
+];
+app.use(MEDIA_UPLOAD_PREFIXES, express.json({ limit: '15mb', verify: preserveRawBody }));
+app.use(MEDIA_UPLOAD_PREFIXES, express.urlencoded({ extended: true, limit: '15mb' }));
+app.use(express.json({ limit: '1mb', verify: preserveRawBody }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 
 // Apply global sanitization middleware to prevent NoSQL query injections
@@ -370,6 +437,7 @@ const authLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: getClientIp,
+  validate: { keyGeneratorIpFallback: false },
   store: createRedisLimiterStore('auth'),
   skipSuccessfulRequests: true,
   skip: shouldSkipRateLimit
@@ -383,6 +451,7 @@ const agentLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: rateLimitKeyGenerator,
+  validate: { keyGeneratorIpFallback: false },
   store: createRedisLimiterStore('agent'),
   skip: shouldSkipRateLimit
 });
@@ -395,6 +464,7 @@ const otpStrictLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: getClientIp,
+  validate: { keyGeneratorIpFallback: false },
   store: createRedisLimiterStore('otp_strict'),
   skip: shouldSkipRateLimit
 });
@@ -425,16 +495,16 @@ app.use('/api/v1/upload', uploadRoutes);
 app.use('/auth/send-otp', otpStrictLimiter);
 app.use('/auth/send-email-otp', otpStrictLimiter);
 app.use('/auth/forgot-password', otpStrictLimiter);
-app.use('/auth', authLimiter, authRoutes);
-app.use('/profile', profileRoutes);
-app.use('/shipments', shipmentRoutes);
-app.use('/tracking', trackingRoutes);
-app.use('/claims', claimRoutes);
-app.use('/notifications', notificationRoutes);
-app.use('/rewards', rewardRoutes);
-app.use('/wallet', walletRoutes);
-app.use('/agent', agentLimiter, agentRoutes);
-app.use('/upload', uploadRoutes);
+app.use('/auth', globalLimiter, authLimiter, authRoutes);
+app.use('/profile', globalLimiter, profileRoutes);
+app.use('/shipments', globalLimiter, shipmentRoutes);
+app.use('/tracking', globalLimiter, trackingRoutes);
+app.use('/claims', globalLimiter, claimRoutes);
+app.use('/notifications', globalLimiter, notificationRoutes);
+app.use('/rewards', globalLimiter, rewardRoutes);
+app.use('/wallet', globalLimiter, walletRoutes);
+app.use('/agent', globalLimiter, agentLimiter, agentRoutes);
+app.use('/upload', globalLimiter, uploadRoutes);
 
 app.use(errorHandler);
 

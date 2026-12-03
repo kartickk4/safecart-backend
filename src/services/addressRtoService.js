@@ -17,7 +17,7 @@ const { getPincodeInfo } = require('./carrierRateService');
  * @param {string} [params.phone] - 10-digit mobile number
  * @returns {Object} Comprehensive address & RTO audit report
  */
-function verifyAddressAndPredictRto({ address = '', pincode = '', paymentMode = 'cod', amount = 0, phone = '' }) {
+function verifyAddressAndPredictRto({ address = '', pincode = '', paymentMode = 'cod', amount = 0, phone: _phone = '' }) {
   const cleanAddr = String(address || '').trim();
   const cleanPin = String(pincode || '').replace(/\D/g, '').slice(0, 6);
   const isCod = paymentMode?.toLowerCase() === 'cod';

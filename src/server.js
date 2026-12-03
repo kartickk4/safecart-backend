@@ -22,6 +22,11 @@ const server = app.listen(PORT, HOST, () => {
   }, `SecureKaro Escrow Backend Server listening on ${HOST}:${PORT}`);
 });
 
+// LPDoS / Slowloris protection: enforce strict HTTP header and request timeouts
+server.headersTimeout = 15000;
+server.requestTimeout = 30000;
+server.keepAliveTimeout = 65000;
+
 // Connect to MongoDB Atlas
 connectDB().then(() => {
   initTrackingJob();
@@ -54,7 +59,7 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM', 0));
 process.on('SIGINT', () => gracefulShutdown('SIGINT', 0));
 
 // Catch unhandled Promise rejections (e.g. unawaited network requests / database timeouts)
-process.on('unhandledRejection', (reason, promise) => {
+process.on('unhandledRejection', (reason, _promise) => {
   logger.fatal({ reason: String(reason) }, 'Unhandled Promise Rejection detected');
   gracefulShutdown('unhandledRejection', 1);
 });

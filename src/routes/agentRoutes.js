@@ -28,7 +28,29 @@ const {
   getAiStatus
 } = loadMod('controllers', 'agentController');
 
+const rateLimit = require('express-rate-limit');
+const { getClientIp } = loadMod('middleware', 'ipRateLimiter');
 const { protect } = loadMod('middleware', 'auth');
+
+const bulkUploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req.user?._id ? req.user._id.toString() : getClientIp(req)),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many bulk upload requests. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const carrierRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => getClientIp(req),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many rate calculation requests. Please wait a minute.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 // Multer — memory storage for Excel files (no disk writes)
 const upload = multer({
@@ -65,7 +87,7 @@ const router = express.Router();
 router.post('/chat', protect, handleChat);
 
 // Bulk upload — parse & validate Excel file
-router.post('/bulk-upload', protect, handleSafeUpload, handleBulkUpload);
+router.post('/bulk-upload', protect, bulkUploadLimiter, handleSafeUpload, handleBulkUpload);
 
 // Confirm bulk booking — start processing all valid rows
 router.post('/bulk-confirm', protect, confirmBulkBooking);
@@ -77,7 +99,7 @@ router.get('/bulk-status/:jobId', protect, getBulkStatus);
 router.get('/bulk-report/:jobId', protect, downloadBulkReport);
 
 // Carrier rate comparison (Public endpoint for rate calculator widget & carrier card)
-router.post('/carrier-rates', getCarrierRatesHandler);
+router.post('/carrier-rates', carrierRateLimiter, getCarrierRatesHandler);
 
 // Restore session state for floating widget
 router.get('/session/:sessionId', protect, getSession);

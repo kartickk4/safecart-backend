@@ -9,7 +9,7 @@ const axios = require('axios');
  *  - Automated Fallback / Simulation for seamless testing
  */
 
-const DELHIVERY_API_KEY = process.env.DELHIVERY_API_KEY || '3e01738c62ef844146b08fffb95dd5e584bf36b7';
+const DELHIVERY_API_KEY = process.env.DELHIVERY_API_KEY || '';
 const DELHIVERY_ENV = process.env.DELHIVERY_ENV || 'PROD';
 const DELHIVERY_BASE_URL = DELHIVERY_ENV === 'PROD' 
   ? 'https://track.delhivery.com' 
@@ -47,7 +47,7 @@ const fetchDelhiveryTracking = async (awbCode) => {
         try {
           checkpointDate = new Date(detail.ScanDateTime);
           if (isNaN(checkpointDate.getTime())) checkpointDate = new Date();
-        } catch (e) {
+        } catch {
           checkpointDate = new Date();
         }
       }
@@ -166,7 +166,7 @@ const fetchShiprocketTracking = async (awbCode) => {
  * Fetch live tracking details from Shadowfax Dale API
  */
 const fetchShadowfaxTracking = async (awbCode) => {
-  const token = process.env.SHADOWFAX_API_KEY || 'd39e81dc36f5f078836dee0f9b3a3ab5f1890aa3';
+  const token = process.env.SHADOWFAX_API_KEY || '';
   const baseUrl = process.env.SHADOWFAX_BASE_URL || 'https://dale.shadowfax.in';
   if (!token || !awbCode) return null;
 
@@ -249,7 +249,7 @@ const fetchTrackCourierTracking = async (carrierSlug, awbCode) => {
             if (isNaN(checkpointDate.getTime())) {
               checkpointDate = new Date();
             }
-          } catch (e) {
+          } catch {
             checkpointDate = new Date();
           }
         }
@@ -334,9 +334,9 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
   const slug = (carrierSlug || '').toLowerCase().trim();
   const cleanAwb = String(awbCode).trim();
 
-  const isMock = process.env.CARRIER_TRACKING_MOCK === 'true' || 
-                 cleanAwb.startsWith('MOCK') ||
-                 cleanAwb.startsWith('TC-');
+  const isMockAllowed = process.env.CARRIER_TRACKING_MOCK === 'true' || process.env.NODE_ENV !== 'production';
+  const isMock = process.env.CARRIER_TRACKING_MOCK === 'true' ||
+                 (isMockAllowed && (cleanAwb.startsWith('MOCK') || cleanAwb.startsWith('TC-')));
 
   if (isMock) {
     return generateFallbackTracking(slug, cleanAwb);

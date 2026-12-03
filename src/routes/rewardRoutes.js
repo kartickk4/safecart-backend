@@ -15,16 +15,17 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
 const { getRewardWallet, requestWithdrawal } = loadMod('controllers', 'rewardController');
 const { protect } = loadMod('middleware', 'auth');
+const { withdrawalRateLimiter } = loadMod('middleware', 'walletSecurity');
 
 const router = express.Router();
 
 router.get('/wallet', protect, getRewardWallet);
-router.post('/withdraw', protect, requestWithdrawal);
+router.post('/withdraw', protect, withdrawalRateLimiter, requestWithdrawal);
 
 module.exports = router;

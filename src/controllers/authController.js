@@ -36,6 +36,67 @@ const maskBankDetails = (bd) => {
   }
   return masked;
 };
+
+// DPDP Act, 2023 Statutory Consent helpers (shared across email, OTP, and Google registration)
+const hasDpdpConsent = (body = {}) => {
+  const singleBoxConsent = Boolean(body.agreedToDpdpConsent);
+  const termsAndPrivacyConsent = singleBoxConsent || Boolean(body.termsAndPrivacyConsent || body.agreedToTerms);
+  const logisticsProcessingConsent = singleBoxConsent || Boolean(body.logisticsProcessingConsent || body.consentLogistics);
+  return termsAndPrivacyConsent && logisticsProcessingConsent;
+};
+
+const buildConsentRecord = (req) => {
+  const clientIp = (
+    req.headers['cf-connecting-ip'] ||
+    (typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : null) ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    ''
+  );
+  const clientUserAgent = (req.headers['user-agent'] || '').slice(0, 300);
+  return {
+    consentVersion: 'DPDP-2023-v1.0',
+    agreedAt: new Date(),
+    is18Plus: true,
+    termsAndPrivacyConsent: true,
+    logisticsProcessingConsent: true,
+    ipAddress: clientIp,
+    userAgent: clientUserAgent
+  };
+};
+const OTP_TTL_MS = 3 * 60 * 1000;
+const isOtpExpired = (otpDoc) => {
+  if (!otpDoc || !otpDoc.createdAt) return true;
+  return (Date.now() - new Date(otpDoc.createdAt).getTime()) > OTP_TTL_MS;
+};
+const emailOtpCooldowns = new Map();
+const checkEmailOtpCooldown = async (key) => {
+  try {
+    const { redisClient, isConnected } = require('../config/redis');
+    if (redisClient && isConnected()) {
+      const redisKey = `otp_cooldown:${key}`;
+      const acquired = await redisClient.set(redisKey, '1', 'EX', 60, 'NX');
+      if (!acquired) {
+        const ttl = await redisClient.ttl(redisKey);
+        return ttl > 0 ? ttl : 60;
+      }
+      return 0;
+    }
+  } catch (_) {}
+
+  const now = Date.now();
+  const prev = emailOtpCooldowns.get(key);
+  if (prev && (now - prev) < 60 * 1000) {
+    return Math.ceil((60 * 1000 - (now - prev)) / 1000);
+  }
+  if (emailOtpCooldowns.size > 5000) {
+    for (const [k, ts] of emailOtpCooldowns) {
+      if (now - ts >= 60 * 1000) emailOtpCooldowns.delete(k);
+    }
+  }
+  emailOtpCooldowns.set(key, now);
+  return 0;
+};
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -56,7 +117,7 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch (e) { }
+  try { return require(`../${type}/${name}`); } catch { }
   return require(`./${name}`);
 }
 
@@ -82,6 +143,9 @@ const generateAccessToken = (userOrId, tokenVersion = 0) => {
   }
   return jwt.sign({ id, tokenVersion: version }, JWT_SECRET, {
     expiresIn: '7d',
+    algorithm: 'HS256',
+    issuer: 'securekaro-api',
+    audience: 'securekaro-app'
   });
 };
 
@@ -149,6 +213,15 @@ const signup = async (req, res) => {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
+
+    const cooldownSec = await checkEmailOtpCooldown(`email:${normalizedEmail}:${role}`);
+    if (cooldownSec > 0) {
+      res.setHeader('Retry-After', String(cooldownSec));
+      return res.status(429).json({
+        error: `Please wait ${cooldownSec} seconds before requesting another email OTP.`,
+        retryAfterSec: cooldownSec
+      });
+    }
     const normalizedPhone = phone.trim().replace(/\s+/g, '');
 
     // Check if user account with this exact { email, role } or { phone, role } already exists
@@ -189,34 +262,13 @@ const signup = async (req, res) => {
     };
 
     // DPDP Act, 2023 Statutory Consent & Timestamp Audit Trail
-    const singleBoxConsent = Boolean(req.body.agreedToDpdpConsent);
-    const termsAndPrivacyConsent = singleBoxConsent || Boolean(req.body.termsAndPrivacyConsent || req.body.agreedToTerms);
-    const logisticsProcessingConsent = singleBoxConsent || Boolean(req.body.logisticsProcessingConsent || req.body.consentLogistics);
-
-    if (!termsAndPrivacyConsent || !logisticsProcessingConsent) {
+    if (!hasDpdpConsent(req.body)) {
       return res.status(400).json({
         error: 'DPDP Act Consent Required: You must affirmatively agree to the Terms, Privacy Policy, and logistics data processing to register.'
       });
     }
 
-    const clientIp = (
-      req.headers['cf-connecting-ip'] ||
-      (typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : null) ||
-      req.ip ||
-      req.socket?.remoteAddress ||
-      ''
-    );
-    const clientUserAgent = (req.headers['user-agent'] || '').slice(0, 300);
-
-    const consentRecord = {
-      consentVersion: 'DPDP-2023-v1.0',
-      agreedAt: new Date(),
-      is18Plus: true,
-      termsAndPrivacyConsent: true,
-      logisticsProcessingConsent: true,
-      ipAddress: clientIp,
-      userAgent: clientUserAgent
-    };
+    const consentRecord = buildConsentRecord(req);
 
     // Create user with explicit role, referral code, consentRecord, and optional referredBy
     const user = await User.create({
@@ -293,12 +345,6 @@ const login = async (req, res) => {
     if (requestedRole) {
       user = await User.findOne({ ...userQuery, role: requestedRole }).select('+passwordHash');
       if (!user) {
-        const alternateUser = await User.findOne(userQuery);
-        if (alternateUser) {
-          return res.status(401).json({
-            error: `No ${requestedRole} account registered for this ${inputLabel}. Found a ${alternateUser.role} account. Please select the correct portal.`
-          });
-        }
         return res.status(401).json({ error: `Invalid ${inputLabel} or password` });
       }
     } else {
@@ -330,13 +376,13 @@ const login = async (req, res) => {
         await user.save();
       }
 
-      // Sync Pro status from sibling account under same email if needed
-      if (!user.isPro) {
-        const proSibling = await User.findOne({ email: normalizedEmail, isPro: true });
-        if (proSibling) {
+      // Sync Pro status from verified sibling account under same email if active
+      if (!user.isPro && user.isEmailVerified === true) {
+        const proSibling = await User.findOne({ email: normalizedEmail, isEmailVerified: true, isPro: true });
+        if (proSibling && isProSubscriptionActive(proSibling)) {
           user.isPro = true;
           user.proPlan = proSibling.proPlan || 'Pro';
-          user.proUpgradedAt = proSibling.proUpgradedAt || new Date();
+          user.proUpgradedAt = proSibling.proUpgradedAt;
           await user.save();
         }
       }
@@ -357,6 +403,14 @@ const login = async (req, res) => {
       if (user.failedLoginAttempts >= 5) {
         user.lockUntil = new Date(Date.now() + (ipFail?.lockoutMinutes || 5) * 60 * 1000);
         await user.save();
+        const { logSecurityEvent } = require('../utils/securityMonitor');
+        logSecurityEvent({
+          event: 'ACCOUNT_LOCKED_FAILED_LOGIN',
+          severity: 'high',
+          userId: user._id,
+          req,
+          details: { attempts: user.failedLoginAttempts }
+        });
         const mins = ipFail?.lockoutMinutes || 5;
         return res.status(423).json({
           error: `Locked for ${mins} minutes due to 5 consecutive failed login attempts. Please reset your password if you forgot it.`
@@ -364,6 +418,8 @@ const login = async (req, res) => {
       }
       await user.save();
       if (ipFail?.locked) {
+        const { logSecurityEvent } = require('../utils/securityMonitor');
+        logSecurityEvent({ event: 'IP_LOCKED_FAILED_LOGIN', severity: 'high', userId: user._id, req });
         return res.status(429).json({
           error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.`
         });
@@ -429,10 +485,7 @@ const sendOtp = async (req, res) => {
           existingUser.email.endsWith('@safecart-otp.in') ||
           existingUser.email.includes('-otp.in')
         );
-        if (isPlaceholder) {
-          // Automatically delete stale placeholder user so it doesn't cause collision
-          await User.deleteOne({ _id: existingUser._id });
-        } else {
+        if (!isPlaceholder) {
           return res.status(400).json({ error: `A ${role} account with this phone number or email already exists. Please sign in instead.` });
         }
       }
@@ -454,13 +507,14 @@ const sendOtp = async (req, res) => {
     // Delete previous OTPs for this phone and role
     await Otp.deleteMany({ identifier: { $in: phoneVariants }, type: 'phone', role });
 
-    // Save new OTP in MongoDB
+    // Save new OTP in MongoDB with explicit purpose binding
     const hashedOtp = await bcrypt.hash(otpCode, 8);
     await Otp.create({
       identifier: normalizedPhone,
       otp: hashedOtp,
       type: 'phone',
       role,
+      purpose: isVerificationOnly ? 'verification' : 'auth',
       attempts: 0
     });
 
@@ -474,7 +528,7 @@ const sendOtp = async (req, res) => {
     }
 
     res.json({
-      message: `Verification code sent to ${normalizedPhone} (${role} Portal). Valid for 5 minutes.`
+      message: `Verification code sent to ${normalizedPhone} (${role} Portal). Valid for 3 minutes.`
     });
   } catch (error) {
     console.error('Send Phone OTP Error:', error);
@@ -512,20 +566,31 @@ const verifyOtp = async (req, res) => {
       role
     }).sort({ createdAt: -1 });
 
-    if (!validOtp) {
+    if (!validOtp || isOtpExpired(validOtp)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
       return res.status(400).json({ error: 'Invalid or expired verification code' });
     }
 
     // H-02: Invalidate OTP after 5 consecutive incorrect attempts
     if ((validOtp.attempts || 0) >= 5) {
       await Otp.deleteOne({ _id: validOtp._id });
+      const { logSecurityEvent } = require('../utils/securityMonitor');
+      logSecurityEvent({ event: 'OTP_BRUTE_FORCE_LOCKOUT', severity: 'high', req, details: { purpose: validOtp.purpose } });
       return res.status(429).json({ error: 'Too many failed attempts. This verification code has been invalidated for security. Please request a new code.' });
+    }
+
+    const isVerificationOnly = purpose === 'verification' ||
+      createIfNotFound === false ||
+      Boolean(req.headers.authorization);
+
+    // Prevent a verification-only OTP from being used for auth login/signup
+    if (validOtp.purpose === 'verification' && !isVerificationOnly) {
+      return res.status(400).json({ error: 'Invalid verification code purpose. Please request a login/signup code.' });
     }
 
     const isOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp) || (validOtp.otp === code.trim());
     if (!isOtpMatch) {
-      validOtp.attempts = (validOtp.attempts || 0) + 1;
-      await validOtp.save();
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
       if (ipFail?.locked) {
         return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
@@ -533,14 +598,12 @@ const verifyOtp = async (req, res) => {
       return res.status(400).json({ error: 'Invalid verification code' });
     }
 
-    // OTP is valid! Delete to prevent reuse
+    // Atomically consume OTP so concurrent requests cannot reuse the same OTP
+    const consumedOtp = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumedOtp) {
+      return res.status(400).json({ error: 'Invalid or expired verification code' });
+    }
     _ipLockout?.recordSuccess(req);
-    await Otp.deleteOne({ _id: validOtp._id });
-
-    // Check if verification-only (e.g. verifying phone during profile update or Google sign-in)
-    const isVerificationOnly = purpose === 'verification' ||
-      createIfNotFound === false ||
-      Boolean(req.headers.authorization);
 
     const last10 = normalizedPhone.replace(/\D/g, '').slice(-10);
     const phoneVariants = [
@@ -549,16 +612,24 @@ const verifyOtp = async (req, res) => {
       `+91${last10}`
     ];
 
+    if (isVerificationOnly) {
+      return res.json({
+        message: 'Phone verification code verified successfully',
+        verified: true,
+        phone: normalizedPhone
+      });
+    }
+
     // Find user matching phone and role
     let user = await User.findOne({ phone: { $in: phoneVariants }, role });
     let isNew = false;
 
     if (!user) {
-      if (isVerificationOnly) {
-        return res.json({
-          message: 'Phone verification code verified successfully',
-          verified: true,
-          phone: normalizedPhone
+
+      if (!hasDpdpConsent(req.body)) {
+        return res.status(400).json({
+          error: 'DPDP Act Consent Required: You must affirmatively agree to the Terms, Privacy Policy, and 18+ confirmation to register.',
+          requiresDpdpConsent: true
         });
       }
 
@@ -597,7 +668,8 @@ const verifyOtp = async (req, res) => {
         role,
         referralCode: newReferralCode,
         referredBy: referrer ? referrer._id : null,
-        isPhoneVerified: true
+        isPhoneVerified: true,
+        consentRecord: buildConsentRecord(req)
       });
     } else {
       user.isPhoneVerified = true;
@@ -628,19 +700,17 @@ const verifyOtp = async (req, res) => {
       await user.save();
     }
 
-    // Sync Pro status from sibling account under same email or phone if needed
-    if (!user.isPro && (user.email || user.phone)) {
+    // Sync Pro status from verified sibling account under same email if active
+    if (!user.isPro && user.isEmailVerified === true && user.email) {
       const proSibling = await User.findOne({
-        $or: [
-          ...(user.email ? [{ email: user.email.toLowerCase().trim() }] : []),
-          { phone: user.phone }
-        ],
+        email: user.email.toLowerCase().trim(),
+        isEmailVerified: true,
         isPro: true
       });
-      if (proSibling) {
+      if (proSibling && isProSubscriptionActive(proSibling)) {
         user.isPro = true;
         user.proPlan = proSibling.proPlan || 'Pro';
-        user.proUpgradedAt = proSibling.proUpgradedAt || new Date();
+        user.proUpgradedAt = proSibling.proUpgradedAt;
         await user.save();
       }
     }
@@ -674,6 +744,15 @@ const sendEmailOtp = async (req, res) => {
 
   try {
     const normalizedEmail = email.toLowerCase().trim();
+
+    const cooldownSec = await checkEmailOtpCooldown(`email:${normalizedEmail}:${role}`);
+    if (cooldownSec > 0) {
+      res.setHeader('Retry-After', String(cooldownSec));
+      return res.status(429).json({
+        error: `Please wait ${cooldownSec} seconds before requesting another email OTP.`,
+        retryAfterSec: cooldownSec
+      });
+    }
 
     // Verify email deliverability
     const validation = await emailVerifierService.verifyEmailAddress(normalizedEmail);
@@ -717,7 +796,7 @@ const sendEmailOtp = async (req, res) => {
 
     res.json({
       message: emailDispatched
-        ? `Email verification code sent to ${normalizedEmail} (${role} Portal). Valid for 5 minutes.`
+        ? `Email verification code sent to ${normalizedEmail} (${role} Portal). Valid for 3 minutes.`
         : `Verification code generated for ${normalizedEmail}. ${emailWarning ? `(Notice: ${emailWarning})` : ''}`,
       emailStatus: validation.status || 'valid',
       emailDispatched
@@ -744,13 +823,23 @@ const verifyEmailOtp = async (req, res) => {
   try {
     const normalizedEmail = email.toLowerCase().trim();
 
+    const cooldownSec = await checkEmailOtpCooldown(`email:${normalizedEmail}:${role}`);
+    if (cooldownSec > 0) {
+      res.setHeader('Retry-After', String(cooldownSec));
+      return res.status(429).json({
+        error: `Please wait ${cooldownSec} seconds before requesting another email OTP.`,
+        retryAfterSec: cooldownSec
+      });
+    }
+
     const validOtp = await Otp.findOne({
       identifier: normalizedEmail,
       type: 'email',
       role
     }).sort({ createdAt: -1 });
 
-    if (!validOtp) {
+    if (!validOtp || isOtpExpired(validOtp)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
       return res.status(400).json({ error: 'Invalid or expired email verification code' });
     }
 
@@ -762,8 +851,7 @@ const verifyEmailOtp = async (req, res) => {
 
     const isEmailOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp) || (validOtp.otp === code.trim());
     if (!isEmailOtpMatch) {
-      validOtp.attempts = (validOtp.attempts || 0) + 1;
-      await validOtp.save();
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
       if (ipFail?.locked) {
         return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
@@ -771,8 +859,11 @@ const verifyEmailOtp = async (req, res) => {
       return res.status(400).json({ error: 'Invalid or expired email verification code' });
     }
 
+    const consumedEmailOtp = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumedEmailOtp) {
+      return res.status(400).json({ error: 'Invalid or expired email verification code' });
+    }
     _ipLockout?.recordSuccess(req);
-    await Otp.deleteOne({ _id: validOtp._id });
 
     // Mark email verified for user matching email and role
     const user = await User.findOne({ email: normalizedEmail, role });
@@ -801,20 +892,22 @@ const verifyEmailOtp = async (req, res) => {
 const logout = async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
+    const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+    const token = bearerToken || req.cookies?.token;
+    if (token) {
       try {
         const decoded = jwt.verify(token, JWT_SECRET);
         if (decoded && decoded.id) {
           await User.findByIdAndUpdate(decoded.id, { $inc: { tokenVersion: 1 } });
         }
-      } catch (err) {
+      } catch {
         // Token already expired or invalid, nothing to invalidate
       }
     }
-  } catch (e) {
+  } catch {
     // Graceful ignore
   }
+  res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'none' });
   res.json({ message: 'Successfully logged out', success: true });
 };
 
@@ -864,13 +957,25 @@ const forgotPassword = async (req, res) => {
     }
 
     if (!user) {
-      return res.status(404).json({
-        error: `No account found with this ${rawPhone ? 'mobile number' : 'email address'}. Please verify your details or sign up.`
+      // Prevent account enumeration: return identical 200 response regardless of whether account exists
+      return res.json({
+        message: `If an account exists with this ${rawPhone ? 'mobile number' : 'email address'}, a password reset verification code has been dispatched. Valid for 3 minutes.`,
+        smsDispatched: false,
+        emailDispatched: false
       });
     }
 
     // Sync role with actual account role
     role = user.role || role;
+
+    const resetCooldownSec = await checkEmailOtpCooldown(`reset:${identifier}:${role}`);
+    if (resetCooldownSec > 0) {
+      res.setHeader('Retry-After', String(resetCooldownSec));
+      return res.status(429).json({
+        error: `Please wait ${resetCooldownSec} seconds before requesting another password reset code.`,
+        retryAfterSec: resetCooldownSec
+      });
+    }
 
     // Generate 6-digit cryptographically secure email OTP (#14)
     const otpCode = crypto.randomInt(100000, 1000000).toString();
@@ -914,7 +1019,7 @@ const forgotPassword = async (req, res) => {
     }
 
     res.json({
-      message: `If a ${role} account exists with this ${rawPhone ? 'phone number' : 'email address'}, a password reset verification code has been dispatched. Valid for 5 minutes.`,
+      message: `If a ${role} account exists with this ${rawPhone ? 'phone number' : 'email address'}, a password reset verification code has been dispatched. Valid for 3 minutes.`,
       smsDispatched,
       emailDispatched,
       identifier
@@ -972,7 +1077,8 @@ const resetPassword = async (req, res) => {
       }).sort({ createdAt: -1 });
     }
 
-    if (!validOtp) {
+    if (!validOtp || isOtpExpired(validOtp)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
       return res.status(400).json({ error: 'Invalid or expired password reset OTP code' });
     }
 
@@ -986,8 +1092,7 @@ const resetPassword = async (req, res) => {
 
     const isResetMatch = await bcrypt.compare(cleanCode, validOtp.otp) || (validOtp.otp === cleanCode);
     if (!isResetMatch) {
-      validOtp.attempts = (validOtp.attempts || 0) + 1;
-      await validOtp.save();
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
       if (ipFail?.locked) {
         return res.status(429).json({ error: `Too many failed attempts from your IP. Locked for ${ipFail.lockoutMinutes} minutes.` });
@@ -995,8 +1100,11 @@ const resetPassword = async (req, res) => {
       return res.status(400).json({ error: 'Invalid or expired password reset OTP code' });
     }
 
+    const consumedResetOtp = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumedResetOtp) {
+      return res.status(400).json({ error: 'Invalid or expired password reset OTP code' });
+    }
     _ipLockout?.recordSuccess(req);
-    await Otp.deleteMany({ identifier: { $in: identifiersToCheck }, type: 'password_reset' });
 
     let user = null;
     if (rawEmail) {
@@ -1004,13 +1112,14 @@ const resetPassword = async (req, res) => {
     }
     if (!user && rawPhone) {
       const last10 = rawPhone.replace(/\D/g, '').slice(-10);
-      user = await User.findOne({
+      const phoneFilter = {
         $or: [
           { phone: rawPhone },
           { phone: last10 },
           { phone: `+91${last10}` }
         ]
-      });
+      };
+      user = await User.findOne({ ...phoneFilter, role: effectiveRole }) || await User.findOne(phoneFilter);
     }
 
     if (!user) {
@@ -1019,8 +1128,10 @@ const resetPassword = async (req, res) => {
 
     const salt = await bcrypt.genSalt(10);
     user.passwordHash = await bcrypt.hash(newPassword, salt);
-    // Invalidate all previously issued JWT tokens on password change
+    // Invalidate all previously issued JWT tokens on password change & clear any login lockout
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     await user.save();
 
     // Send security confirmation email if user has email
@@ -1072,54 +1183,60 @@ const googleAuth = async (req, res) => {
       const trimmed = token.trim();
 
       // Method 1: Google OAuth2 tokeninfo endpoint (for direct Google OAuth tokens)
-      try {
-        const verifyRes = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(trimmed)}`, {
-          timeout: 6000
-        });
-        const tokenData = verifyRes.data;
-        const tokenEmail = (tokenData?.email || '').toLowerCase().trim();
-        const isEmailVerified = tokenData?.email_verified === true || tokenData?.email_verified === 'true';
+      const allowedGoogleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+      if (allowedGoogleClientId) {
+        try {
+          const verifyRes = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(trimmed)}`, {
+            timeout: 6000
+          });
+          const tokenData = verifyRes.data;
+          const tokenEmail = (tokenData?.email || '').toLowerCase().trim();
+          const isEmailVerified = tokenData?.email_verified === true || tokenData?.email_verified === 'true';
+          const tokenAud = String(tokenData?.aud || '').trim();
 
-        if (tokenEmail && tokenEmail === normalizedEmail && isEmailVerified) {
-          isVerified = true;
-          verifiedEmail = tokenEmail;
-          break;
+          if (tokenEmail && tokenEmail === normalizedEmail && isEmailVerified && tokenAud === allowedGoogleClientId) {
+            isVerified = true;
+            verifiedEmail = tokenEmail;
+            break;
+          }
+        } catch {
+          // Not a direct Google OAuth token or tokeninfo rejected it, proceed to Firebase check
         }
-      } catch (oauthErr) {
-        // Not a direct Google OAuth token or tokeninfo rejected it, proceed to Firebase check
       }
 
       // Method 2: Cryptographic Firebase Auth ID Token verification using Google's official X.509 public certs
       try {
-        const unverified = jwt.decode(trimmed, { complete: true });
-        const kid = unverified?.header?.kid;
-        const alg = unverified?.header?.alg;
-        const iss = String(unverified?.payload?.iss || '');
-        const aud = String(unverified?.payload?.aud || '');
-        const expectedProjectId = process.env.FIREBASE_PROJECT_ID || aud;
+        const expectedProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+        if (!expectedProjectId) {
+          console.error('[Security Alert] FIREBASE_PROJECT_ID is not configured; refusing Firebase token verification.');
+        } else {
+          const unverified = jwt.decode(trimmed, { complete: true });
+          const kid = unverified?.header?.kid;
+          const alg = unverified?.header?.alg;
+          const iss = String(unverified?.payload?.iss || '');
 
-        if (
-          kid &&
-          alg === 'RS256' &&
-          expectedProjectId &&
-          iss === `https://securetoken.google.com/${expectedProjectId}`
-        ) {
-          const certsRes = await axios.get(
-            'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
-            { timeout: 6000 }
-          );
-          const cert = certsRes.data?.[kid];
-          if (cert) {
-            const payload = jwt.verify(trimmed, cert, {
-              algorithms: ['RS256'],
-              audience: expectedProjectId,
-              issuer: `https://securetoken.google.com/${expectedProjectId}`
-            });
-            const tokenEmail = (payload.email || '').toLowerCase().trim();
-            if (tokenEmail && tokenEmail === normalizedEmail && payload.email_verified === true && payload.sub) {
-              isVerified = true;
-              verifiedEmail = tokenEmail;
-              break;
+          if (
+            kid &&
+            alg === 'RS256' &&
+            iss === `https://securetoken.google.com/${expectedProjectId}`
+          ) {
+            const certsRes = await axios.get(
+              'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+              { timeout: 6000 }
+            );
+            const cert = certsRes.data?.[kid];
+            if (cert) {
+              const payload = jwt.verify(trimmed, cert, {
+                algorithms: ['RS256'],
+                audience: expectedProjectId,
+                issuer: `https://securetoken.google.com/${expectedProjectId}`
+              });
+              const tokenEmail = (payload.email || '').toLowerCase().trim();
+              if (tokenEmail && tokenEmail === normalizedEmail && payload.email_verified === true && payload.sub) {
+                isVerified = true;
+                verifiedEmail = tokenEmail;
+                break;
+              }
             }
           }
         }
@@ -1146,6 +1263,12 @@ const googleAuth = async (req, res) => {
     let isNewUser = false;
 
     if (!user) {
+      if (!hasDpdpConsent(req.body)) {
+        return res.status(400).json({
+          error: 'DPDP Act Consent Required: Please confirm you are 18+ and agree to the Terms & Privacy Policy before creating an account.',
+          requiresDpdpConsent: true
+        });
+      }
       isNewUser = true;
       const salt = await bcrypt.genSalt(10);
       const dummyPassword = await bcrypt.hash(`google-auth-${Date.now()}-${Math.random()}`, salt);
@@ -1167,7 +1290,8 @@ const googleAuth = async (req, res) => {
         role: requestedRole || 'Supplier',
         isEmailVerified: true,
         referralCode: newReferralCode,
-        referredBy: referrer ? referrer._id : null
+        referredBy: referrer ? referrer._id : null,
+        consentRecord: buildConsentRecord(req)
       });
     } else {
       if (!user.googleId && googleId) user.googleId = googleId;
@@ -1179,13 +1303,13 @@ const googleAuth = async (req, res) => {
       await user.save();
     }
 
-    // Sync Pro status from sibling account under same email if needed
+    // Sync Pro status from verified sibling account under same email if active
     if (!user.isPro) {
-      const proSibling = await User.findOne({ email: normalizedEmail, isPro: true });
-      if (proSibling) {
+      const proSibling = await User.findOne({ email: normalizedEmail, isEmailVerified: true, isPro: true });
+      if (proSibling && isProSubscriptionActive(proSibling)) {
         user.isPro = true;
         user.proPlan = proSibling.proPlan || 'Pro';
-        user.proUpgradedAt = proSibling.proUpgradedAt || new Date();
+        user.proUpgradedAt = proSibling.proUpgradedAt;
         await user.save();
       }
     }
@@ -1218,6 +1342,12 @@ const switchRole = async (req, res) => {
     if (!currentUser) {
       return res.status(401).json({ error: 'Not authorized' });
     }
+    if (currentUser.isSuspended) {
+      return res.status(403).json({
+        error: 'Your account has been suspended. Role switching is disabled.',
+        isSuspended: true
+      });
+    }
 
     if (currentUser.role === role) {
       return res.json({
@@ -1227,13 +1357,24 @@ const switchRole = async (req, res) => {
       });
     }
 
-    // Check if user has an existing alternate account with target role under same email
+    // Check if user has an existing alternate account with target role under same verified email
     const alternateUser = await User.findOne({
       email: currentUser.email.toLowerCase().trim(),
       role: role
     });
 
     if (alternateUser) {
+      if (alternateUser.isSuspended) {
+        return res.status(403).json({
+          error: 'Target role account is suspended. Please contact support@securekaro.in.',
+          isSuspended: true
+        });
+      }
+      if (!currentUser.isEmailVerified || !alternateUser.isEmailVerified) {
+        return res.status(403).json({
+          error: 'Email verification is required on both accounts before switching to an existing alternate role.'
+        });
+      }
       if (!alternateUser.phone && currentUser.phone) {
         alternateUser.phone = currentUser.phone;
       }
@@ -1300,10 +1441,15 @@ const switchRole = async (req, res) => {
           role
         });
         if (raceAccount) {
-          if (currentUser.isPro && !raceAccount.isPro) {
+          if (currentUser.isEmailVerified !== true || raceAccount.isEmailVerified !== true) {
+            return res.status(403).json({
+              error: 'Both accounts must have a verified email address to switch roles safely.'
+            });
+          }
+          if (isProSubscriptionActive(currentUser) && !raceAccount.isPro) {
             raceAccount.isPro = true;
             raceAccount.proPlan = currentUser.proPlan || 'Pro';
-            raceAccount.proUpgradedAt = currentUser.proUpgradedAt || new Date();
+            raceAccount.proUpgradedAt = currentUser.proUpgradedAt;
             await raceAccount.save();
           }
           return res.json({

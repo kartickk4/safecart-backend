@@ -15,23 +15,45 @@ function loadMod(type, name) {
     if (fs.existsSync(c + '.js')) return require(c + '.js');
     if (fs.existsSync(c)) return require(c);
   }
-  try { return require(`../${type}/${name}`); } catch(e) {}
-  try { return require(`./${type}/${name}`); } catch(e) {}
+  try { return require(`../${type}/${name}`); } catch {}
+  try { return require(`./${type}/${name}`); } catch {}
   return require(`./${name}`);
 }
 
+const rateLimit = require('express-rate-limit');
+const { getClientIp } = loadMod('middleware', 'ipRateLimiter');
 const { getTrackingByAwb, handleWebhook, handleBillingWebhook, getPublicTracking } = loadMod('controllers', 'trackingController');
+
+const publicTrackingLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => getClientIp(req),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many tracking requests. Please try again in a minute.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const webhookLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => getClientIp(req),
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many webhook requests.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 const router = express.Router();
 
 
-router.post('/public', getPublicTracking);
-router.get('/public', getPublicTracking);
-router.get('/:awb', getTrackingByAwb);
-router.post('/webhook/billing', handleBillingWebhook);
-router.post('/webhook/billing/:carrier', handleBillingWebhook);
-router.post('/webhook/carrier-tracking', handleWebhook);
-router.post('/webhook/shiprocket', handleWebhook);
-router.post('/webhook/:carrier', handleWebhook);
+router.post('/public', publicTrackingLimiter, getPublicTracking);
+router.get('/public', publicTrackingLimiter, getPublicTracking);
+router.get('/:awb', publicTrackingLimiter, getTrackingByAwb);
+router.post('/webhook/billing', webhookLimiter, handleBillingWebhook);
+router.post('/webhook/billing/:carrier', webhookLimiter, handleBillingWebhook);
+router.post('/webhook/carrier-tracking', webhookLimiter, handleWebhook);
+router.post('/webhook/shiprocket', webhookLimiter, handleWebhook);
+router.post('/webhook/:carrier', webhookLimiter, handleWebhook);
 
 module.exports = router;

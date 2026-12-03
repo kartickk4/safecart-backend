@@ -1,5 +1,12 @@
 
 const mongoose = require('mongoose');
+const crypto = require('crypto');
+
+const computeShipmentOtpHash = (shipmentId, otp) => {
+  if (!otp) return '';
+  const secret = process.env.JWT_SECRET || 'securekaro-shipment-otp-hmac';
+  return crypto.createHmac('sha256', secret).update(`${String(shipmentId || '').toUpperCase()}:${String(otp).trim()}`).digest('hex');
+};
 
 const ShipmentSchema = new mongoose.Schema({
   shipmentId: {
@@ -288,6 +295,8 @@ const ShipmentSchema = new mongoose.Schema({
   replacementQrUsed: { type: Boolean, default: false },
   replacementQrConfirmedAt: { type: Date },
   replacementDeliveryOtp: { type: String, default: '' },
+  replacementDeliveryOtpHash: { type: String, default: '' },
+  replacementDeliveryOtpAttempts: { type: Number, default: 0 },
   replacementDeliveryOtpExpiresAt: { type: Date },
   replacementDeliveryOtpUsed: { type: Boolean, default: false },
   replacementDispatchedOnPickupScan: { type: Boolean, default: false },
@@ -619,6 +628,14 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  deliveryOtpHash: {
+    type: String,
+    default: ''
+  },
+  deliveryOtpAttempts: {
+    type: Number,
+    default: 0
+  },
   deliveryOtpExpiresAt: {
     type: Date
   },
@@ -913,4 +930,18 @@ ShipmentSchema.index({ returnAwbCode: 1 });
 // { returnAllowed: 1 }     — boolean, low cardinality, not a useful standalone index
 // { returnCarrierSlug: 1 } — very low query frequency, not worth the write overhead
 
-module.exports = mongoose.model('Shipment', ShipmentSchema);
+ShipmentSchema.pre('save', function syncDeliveryOtpHashes(next) {
+  if (this.isModified('deliveryOtp') && this.deliveryOtp) {
+    this.deliveryOtpHash = computeShipmentOtpHash(this.shipmentId, this.deliveryOtp);
+    this.deliveryOtpAttempts = 0;
+  }
+  if (this.isModified('replacementDeliveryOtp') && this.replacementDeliveryOtp) {
+    this.replacementDeliveryOtpHash = computeShipmentOtpHash(this.shipmentId, this.replacementDeliveryOtp);
+    this.replacementDeliveryOtpAttempts = 0;
+  }
+  next();
+});
+
+const ShipmentModel = mongoose.model('Shipment', ShipmentSchema);
+ShipmentModel.computeShipmentOtpHash = computeShipmentOtpHash;
+module.exports = ShipmentModel;

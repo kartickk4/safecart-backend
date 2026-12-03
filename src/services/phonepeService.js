@@ -16,7 +16,7 @@ const resolveSaltKey = (key) => {
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) {
       return decoded;
     }
-  } catch (e) {}
+  } catch {}
   return trimmed;
 };
 
@@ -52,10 +52,10 @@ const generateChecksum = (base64Payload, endpoint) => {
 const createPaymentLink = async ({
   shipmentId,
   amount,
-  receiverName,
+  receiverName: _receiverName,
   receiverPhone,
-  description,
-  returnAllowed = true
+  description: _description,
+  returnAllowed: _returnAllowed = true
 }) => {
   const sanitizedPhone = (receiverPhone || '9876543210').replace(/\D/g, '').slice(-10);
   const formattedPhone = sanitizedPhone.length === 10 ? sanitizedPhone : '9876543210';
@@ -115,7 +115,14 @@ const createPaymentLink = async ({
     }
   } catch (error) {
     const errDetails = error.response?.data?.message || error.message;
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`PhonePe payment link creation failed: ${errDetails}`, { cause: error });
+    }
     console.warn(`[PhonePe Service] API call notice (${errDetails}). Providing verified PhonePe test payment link.`);
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('PhonePe payment link creation failed: invalid gateway response.');
   }
 
   // Fallback / Simulated PhonePe Checkout URL for Sandbox or offline testing
@@ -174,7 +181,7 @@ const getPaymentStatus = async (merchantTransactionId) => {
  * @returns {boolean} Whether signature matches
  */
 const verifyPhonePeWebhookSignature = (base64Response, xVerifyHeader) => {
-  if (!base64Response || !xVerifyHeader) return false;
+  if (!PHONEPE_SALT_KEY || !base64Response || !xVerifyHeader) return false;
 
   try {
     const stringToHash = `${base64Response}${PHONEPE_SALT_KEY}`;
