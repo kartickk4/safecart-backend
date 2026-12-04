@@ -73,19 +73,6 @@ app.use((req, res, next) => {
   
   req.id = requestId;
   res.setHeader('X-Request-ID', requestId);
-  if (process.env.IS_PREVIEW === 'true' || process.env.RENDER_IS_PULL_REQUEST === 'true') {
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    const previewSecret = process.env.PREVIEW_ACCESS_TOKEN;
-    if (previewSecret && req.path !== '/health' && req.path !== '/api/v1/health') {
-      const provided = String(req.headers['x-preview-token'] || '');
-      if (
-        provided.length !== previewSecret.length ||
-        !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(previewSecret))
-      ) {
-        return res.status(403).json({ error: 'Preview environment access denied.' });
-      }
-    }
-  }
   next();
 });
 
@@ -175,7 +162,7 @@ const isOriginAllowed = (origin) => {
     'https://safecart-frontend.onrender.com',
     'https://securekaro-frontend.onrender.com'
   ].includes(origin);
-  const isConfiguredFrontend = process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL;
+  const isConfiguredFrontend = allowedOrigins.includes(origin);
   if (allowedOrigins.includes(origin) || isExactSecureKaro || isAllowedProjectOrigin || isConfiguredFrontend) {
     return true;
   }

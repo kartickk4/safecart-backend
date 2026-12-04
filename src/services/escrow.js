@@ -1376,10 +1376,40 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
       );
 
       if (updatedSupplier) {
-        await User.findOneAndUpdate(
+        const supAfter = Number(updatedSupplier.walletBalance) || 0;
+        const supBefore = parseFloat((supAfter + principalNum).toFixed(2));
+        await recordTransaction({
+          userId: supplier._id,
+          type: 'debit',
+          amount: principalNum,
+          source: 'escrow_refund',
+          idempotencyKey: `RETURN_OFFLINE_DEBIT_${shipment.shipmentId}`,
+          description: `Offline return refund debited from supplier for shipment ${shipment.shipmentId}`,
+          balanceBefore: supBefore,
+          balanceAfter: supAfter,
+          metadata: { shipmentId: shipment.shipmentId }
+        });
+
+        const updatedReceiver = await User.findOneAndUpdate(
           { _id: receiver._id },
-          { $inc: { walletBalance: principalNum } }
+          { $inc: { walletBalance: principalNum } },
+          { new: true }
         );
+        if (updatedReceiver) {
+          const recAfter = Number(updatedReceiver.walletBalance) || 0;
+          const recBefore = parseFloat((recAfter - principalNum).toFixed(2));
+          await recordTransaction({
+            userId: receiver._id,
+            type: 'credit',
+            amount: principalNum,
+            source: 'escrow_refund',
+            idempotencyKey: `RETURN_OFFLINE_CREDIT_${shipment.shipmentId}`,
+            description: `Offline return refund credited to buyer for shipment ${shipment.shipmentId}`,
+            balanceBefore: recBefore,
+            balanceAfter: recAfter,
+            metadata: { shipmentId: shipment.shipmentId, sellerId: supplier._id }
+          });
+        }
 
         await createNotification(
           receiver._id,
@@ -2031,10 +2061,26 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
 
     const receiver = await findReceiverUser(shipment);
     if (receiver) {
-      await User.findOneAndUpdate(
+      const updatedReceiver = await User.findOneAndUpdate(
         { _id: receiver._id },
-        { $inc: { walletBalance: buyerCredit } }
+        { $inc: { walletBalance: buyerCredit } },
+        { new: true }
       );
+      if (updatedReceiver && buyerCredit > 0) {
+        const recAfter = Number(updatedReceiver.walletBalance) || 0;
+        const recBefore = parseFloat((recAfter - buyerCredit).toFixed(2));
+        await recordTransaction({
+          userId: receiver._id,
+          type: 'credit',
+          amount: buyerCredit,
+          source: 'escrow_refund',
+          idempotencyKey: `PARTIAL_DISCOUNT_BUYER_${shipment.shipmentId}`,
+          description: `Partial discount refund credited for shipment ${shipment.shipmentId}`,
+          balanceBefore: recBefore,
+          balanceAfter: recAfter,
+          metadata: { shipmentId: shipment.shipmentId, sellerId: shipment.senderId }
+        });
+      }
       const notifMsg = isSupplier
         ? `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} was auto-completed after the 15-hour response window expired with no response from buyer. The amount is credited to your SecureKaro wallet and you keep the item.`
         : `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} has been credited to your SecureKaro wallet. You keep the item.`;
@@ -2068,10 +2114,26 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
 
     const supplier = await User.findById(shipment.senderId);
     if (supplier) {
-      await User.findOneAndUpdate(
+      const updatedSupplier = await User.findOneAndUpdate(
         { _id: supplier._id },
-        { $inc: { walletBalance: supplierCredit } }
+        { $inc: { walletBalance: supplierCredit } },
+        { new: true }
       );
+      if (updatedSupplier && supplierCredit > 0) {
+        const supAfter = Number(updatedSupplier.walletBalance) || 0;
+        const supBefore = parseFloat((supAfter - supplierCredit).toFixed(2));
+        await recordTransaction({
+          userId: supplier._id,
+          type: 'credit',
+          amount: supplierCredit,
+          source: 'escrow_settlement',
+          idempotencyKey: `PARTIAL_DISCOUNT_SELLER_${shipment.shipmentId}`,
+          description: `Partial discount settlement released for shipment ${shipment.shipmentId}`,
+          balanceBefore: supBefore,
+          balanceAfter: supAfter,
+          metadata: { shipmentId: shipment.shipmentId }
+        });
+      }
       const supplierNotifMsg = isSupplier
         ? `Your discount offer of ${fmt(buyerCredit)} was auto-completed after 15 hours of buyer inactivity. The remaining balance of ${fmt(supplierCredit)} has been released to your wallet.`
         : `The buyer accepted your partial discount offer of ${fmt(buyerCredit)}. The remaining balance of ${fmt(supplierCredit)} has been released to your wallet.`;

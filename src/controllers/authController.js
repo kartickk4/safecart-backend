@@ -823,15 +823,6 @@ const verifyEmailOtp = async (req, res) => {
   try {
     const normalizedEmail = email.toLowerCase().trim();
 
-    const cooldownSec = await checkEmailOtpCooldown(`email:${normalizedEmail}:${role}`);
-    if (cooldownSec > 0) {
-      res.setHeader('Retry-After', String(cooldownSec));
-      return res.status(429).json({
-        error: `Please wait ${cooldownSec} seconds before requesting another email OTP.`,
-        retryAfterSec: cooldownSec
-      });
-    }
-
     const validOtp = await Otp.findOne({
       identifier: normalizedEmail,
       type: 'email',
@@ -893,7 +884,7 @@ const logout = async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
-    const token = bearerToken || req.cookies?.token;
+    const token = bearerToken || req.cookies?.token || req.cookies?.securekaro_token;
     if (token) {
       try {
         const decoded = jwt.verify(token, JWT_SECRET);
@@ -908,6 +899,7 @@ const logout = async (req, res) => {
     // Graceful ignore
   }
   res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'none' });
+  res.clearCookie('securekaro_token', { httpOnly: true, secure: true, sameSite: 'none' });
   res.json({ message: 'Successfully logged out', success: true });
 };
 

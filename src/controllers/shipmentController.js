@@ -2960,13 +2960,13 @@ const publicQrGetInfo = async (req, res) => {
 const publicQrSendOtp = async (req, res) => {
   try {
     const token = req.params.token || req.query.qr || req.query.token;
-    const { phone } = req.body;
+    const { phone } = req.body || {};
 
-    if (!token || token === 'undefined') {
+    if (typeof token !== 'string' || !token.trim() || token === 'undefined') {
       return res.status(400).json({ error: 'Invalid QR code token.' });
     }
 
-    if (!phone || !phone.trim()) {
+    if (typeof phone !== 'string' || !phone.trim()) {
       return res.status(400).json({ error: 'Please provide your mobile number.' });
     }
 
@@ -3127,12 +3127,12 @@ const publicQrConfirm = async (req, res) => {
       defectDescription,
       defectPhotoUrl,
       bankDetails
-    } = req.body;
+    } = req.body || {};
 
-    if (!token || token === 'undefined') {
+    if (typeof token !== 'string' || !token.trim() || token === 'undefined') {
       return res.status(400).json({ error: 'Invalid QR code token.' });
     }
-    if (!otp || otp.trim().length !== 6) {
+    if (typeof otp !== 'string' || otp.trim().length !== 6) {
       return res.status(400).json({ error: 'Please enter the 6-digit OTP sent to your phone.' });
     }
 
@@ -3149,7 +3149,10 @@ const publicQrConfirm = async (req, res) => {
     const isReplacement = token && shipment.replacementQrToken === token;
 
     // ── Phone re-check (double verification) ────────────────────────────────
-    if (phone) {
+    if (phone !== undefined && phone !== null && phone !== '') {
+      if (typeof phone !== 'string') {
+        return res.status(400).json({ error: 'Invalid phone number format.' });
+      }
       const cleanInput = phone.replace(/\D/g, '');
       const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
       const fullMatch =
@@ -3452,14 +3455,13 @@ const publicQrConfirm = async (req, res) => {
     shipment.deliveryConfirmedAt = new Date();
 
     if (confirmChoice === 'confirm_and_close') {
-      // Release escrow immediately to seller
-      shipment.status = 'Released';
-      shipment.escrowStage = 6;
+      // Save QR confirmation state & close return window, then release escrow to credit seller wallet
       shipment.returnWindowClosed = true;
       shipment.returnClosedAt = new Date();
       shipment.returnWindowChoice = 'ImmediateClose';
-      shipment.principalDisbursedToSupplier = shipment.amount;
-      shipment.withdrawableAt = new Date();
+      await shipment.save();
+
+      await escrow.releaseEscrow(shipment.shipmentId);
     } else {
       // 24h return window
       shipment.status = 'Delivered';
@@ -3468,9 +3470,8 @@ const publicQrConfirm = async (req, res) => {
       shipment.returnWindowExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
       shipment.returnWindowClosed = false;
       shipment.returnWindowChoice = 'KeepOpen24h';
+      await shipment.save();
     }
-
-    await shipment.save();
 
     // Update CarrierJourney milestone
     try {

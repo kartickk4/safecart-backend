@@ -365,6 +365,7 @@ const getUserById = async (req, res) => {
  */
 const suspendUser = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
     const { reason } = req.body;
     const user = await User.findById(req.params.id);
 
@@ -861,6 +862,7 @@ const forceRefundEscrow = async (req, res) => {
 
     const principal = Number(shipment.amount) || 0;
     const previousStatus = shipment.status;
+    const isOnlineEscrow = !['cod', 'paid_offline'].includes(shipment.paymentMode);
 
     // Atomic refund transition
     const updatedShipment = await Shipment.findOneAndUpdate(
@@ -872,7 +874,8 @@ const forceRefundEscrow = async (req, res) => {
       {
         $set: {
           status: 'Refunded',
-          escrowStage: -2
+          escrowStage: -2,
+          ...(isOnlineEscrow ? { principalRefundedToReceiver: principal } : {})
         }
       },
       { new: true }
@@ -881,7 +884,7 @@ const forceRefundEscrow = async (req, res) => {
       return res.status(409).json({ error: 'Escrow state changed or already settled.' });
     }
 
-    // Credit receiver wallet atomically if registered
+    // Credit receiver wallet atomically only for funded online escrow orders (never COD / paid_offline)
     let receiver = await User.findOne({ phone: shipment.receiverPhone });
     if (!receiver && shipment.receiverPhone) {
       const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
@@ -890,7 +893,7 @@ const forceRefundEscrow = async (req, res) => {
       });
     }
 
-    if (receiver) {
+    if (isOnlineEscrow && receiver && principal > 0) {
       const updatedReceiver = await User.findOneAndUpdate(
         { _id: receiver._id },
         { $inc: { walletBalance: principal } },
@@ -1673,6 +1676,9 @@ const getSingleShipment = async (req, res) => {
     if (shipment.senderId && shipment.senderId.bankDetails) {
       shipment.senderId.bankDetails = maskBankDetails(shipment.senderId.bankDetails);
     }
+    if (shipment.receiverBankDetails) {
+      shipment.receiverBankDetails = maskBankDetails(shipment.receiverBankDetails);
+    }
 
     const [claims, journeys] = await Promise.all([
       Claim.find({ shipmentId: shipment.shipmentId }).populate('filedBy', 'fullName email phone').sort({ createdAt: -1 }).lean(),
@@ -1718,7 +1724,7 @@ const cancelShipmentAdmin = async (req, res) => {
     }
 
     const previousStatus = existing.status;
-    const wasEscrowHeld = existing.escrowStage >= 2 && existing.escrowStage < 6;
+    const wasEscrowHeld = existing.escrowStage >= 2 && existing.escrowStage < 6 && !['cod', 'paid_offline'].includes(existing.paymentMode);
     const refundAmount = (wasEscrowHeld && existing.amount > 0) ? Number(existing.amount) : 0;
 
     const shipment = await Shipment.findOneAndUpdate(
@@ -2759,11 +2765,11 @@ const getWithdrawalRequests = async (req, res) => {
       .limit(200)
       .lean();
 
-    const withdrawals = rawWithdrawals.map(w => (
-      w.userId && w.userId.bankDetails
-        ? { ...w, userId: { ...w.userId, bankDetails: maskBankDetails(w.userId.bankDetails) } }
-        : w
-    ));
+    const withdrawals = rawWithdrawals.map(w => ({
+      ...w,
+      ...(w.payoutDetails ? { payoutDetails: maskBankDetails(w.payoutDetails) } : {}),
+      ...(w.userId && w.userId.bankDetails ? { userId: { ...w.userId, bankDetails: maskBankDetails(w.userId.bankDetails) } } : {})
+    }));
 
     res.json({
       success: true,
@@ -3264,9 +3270,12 @@ const exportData = async (req, res) => {
         data: returns
       });
     } else if (type === 'finance') {
-      const rewards = Reward
+      const rawRewards = Reward
         ? await Reward.find({}).populate('userId', 'fullName email phone').sort({ createdAt: -1 }).limit(MAX_EXPORT_ROWS).lean()
         : [];
+      const rewards = rawRewards.map(r => (
+        r.payoutDetails ? { ...r, payoutDetails: maskBankDetails(r.payoutDetails) } : r
+      ));
 
       if (format === 'csv') {
         const fields = [

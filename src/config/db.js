@@ -30,22 +30,7 @@ const connectDB = async () => {
   isConnecting = true;
 
   try {
-    const isPreview = process.env.IS_PREVIEW === 'true' || process.env.RENDER_IS_PULL_REQUEST === 'true';
-    let connStr = process.env.MONGODB_URI;
-    if (isPreview) {
-      const previewUri = (process.env.PREVIEW_MONGODB_URI || '').trim();
-      if (!previewUri) {
-        console.error('🛑 SECURITY BLOCK: Preview environment detected without PREVIEW_MONGODB_URI. Refusing to connect to production MONGODB_URI.');
-        isConnecting = false;
-        return;
-      }
-      if (process.env.MONGODB_URI && previewUri === process.env.MONGODB_URI.trim()) {
-        console.error('🛑 SECURITY BLOCK: PREVIEW_MONGODB_URI must be separate from production MONGODB_URI.');
-        isConnecting = false;
-        return;
-      }
-      connStr = previewUri;
-    }
+    const connStr = process.env.MONGODB_URI;
     if (!connStr) {
       console.warn('⚠️ WARNING: MONGODB_URI is not set in environment variables.');
       isConnecting = false;

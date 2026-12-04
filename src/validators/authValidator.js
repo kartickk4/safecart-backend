@@ -75,11 +75,15 @@ const forgotPasswordSchema = z.object({
 
 // Schema for password reset
 const resetPasswordSchema = z.object({
-  identifier: z.string().trim().min(3, 'Email or phone identifier required'),
+  identifier: z.string().trim().min(3, 'Email or phone identifier required').optional(),
+  email: z.string().trim().email('Please provide a valid email address').optional(),
+  phone: z.string().trim().min(10, 'Valid 10-digit phone number required').optional(),
   code: z.string().trim().min(4, 'Valid OTP required').optional(),
   otp: z.string().trim().min(4, 'Valid OTP required').optional(),
   newPassword: z.string().min(6, 'New password must be at least 6 characters long'),
   role: z.enum(['Supplier', 'Receiver']).optional().default('Receiver')
+}).refine(data => data.identifier || data.email || data.phone, {
+  message: 'Email or phone identifier required'
 });
 
 module.exports = {

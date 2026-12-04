@@ -622,3 +622,271 @@ test('16. phonepeService.createPaymentLink fails closed in production when API f
     else delete process.env.PHONEPE_SALT_KEY;
   }
 });
+
+test('17. authController.verifyEmailOtp does not return 429 immediately after sendEmailOtp', async () => {
+  const Otp = require('../src/models/Otp');
+  const User = require('../src/models/User');
+  const emailVerifierService = require('../src/services/emailVerifierService');
+  const emailService = require('../src/services/emailService');
+  const { sendEmailOtp, verifyEmailOtp } = require('../src/controllers/authController');
+
+  const origVerifyEmail = emailVerifierService.verifyEmailAddress;
+  const origSendOtpEmail = emailService.sendOtpEmail;
+  const origOtpDeleteMany = Otp.deleteMany;
+  const origOtpCreate = Otp.create;
+  const origOtpFindOne = Otp.findOne;
+  const origOtpFindOneAndDelete = Otp.findOneAndDelete;
+  const origUserFindOne = User.findOne;
+
+  let storedOtp = null;
+  let capturedPlainOtp = null;
+  let userSaved = false;
+
+  emailVerifierService.verifyEmailAddress = async () => ({ isDeliverable: true, status: 'valid' });
+  emailService.sendOtpEmail = async (_email, code) => {
+    capturedPlainOtp = code;
+    return { success: true };
+  };
+  Otp.deleteMany = async () => ({ deletedCount: 0 });
+  Otp.create = async (doc) => {
+    storedOtp = { _id: 'otp_email_1', ...doc, createdAt: new Date() };
+    return storedOtp;
+  };
+  Otp.findOne = () => ({
+    sort: async () => storedOtp
+  });
+  Otp.findOneAndDelete = async () => storedOtp;
+  User.findOne = async () => ({
+    _id: '507f1f77bcf86cd799439011',
+    email: 'verify-test@example.com',
+    isEmailVerified: false,
+    save: async () => { userSaved = true; }
+  });
+
+  try {
+    const sendRes = mockRes();
+    await sendEmailOtp({ body: { email: 'verify-test@example.com', role: 'Supplier' } }, sendRes);
+    assert.equal(sendRes.statusCode, 200);
+    assert.ok(capturedPlainOtp, 'sendEmailOtp should generate and dispatch an OTP');
+
+    const verifyRes = mockRes();
+    await verifyEmailOtp({
+      body: { email: 'verify-test@example.com', role: 'Supplier', code: capturedPlainOtp },
+      headers: {},
+      ip: '127.0.0.1'
+    }, verifyRes);
+    assert.equal(verifyRes.statusCode, 200);
+    assert.equal(verifyRes.body.isEmailVerified, true);
+    assert.equal(userSaved, true);
+  } finally {
+    emailVerifierService.verifyEmailAddress = origVerifyEmail;
+    emailService.sendOtpEmail = origSendOtpEmail;
+    Otp.deleteMany = origOtpDeleteMany;
+    Otp.create = origOtpCreate;
+    Otp.findOne = origOtpFindOne;
+    Otp.findOneAndDelete = origOtpFindOneAndDelete;
+    User.findOne = origUserFindOne;
+  }
+});
+
+test('18. trackingController and carrierTracking reject path-injection AWB inputs', async () => {
+  const axios = require('axios');
+  const carrierTracking = require('../src/services/carrierTracking');
+  const { getTrackingByAwb } = require('../src/controllers/trackingController');
+
+  const origAxiosGet = axios.get;
+  const origSrToken = process.env.SHIPROCKET_TOKEN;
+  const capturedUrls = [];
+
+  process.env.SHIPROCKET_TOKEN = 'synthetic-sr-token';
+  axios.get = async (url) => {
+    capturedUrls.push(String(url || ''));
+    return { data: {} };
+  };
+
+  try {
+    const resTraversal = mockRes();
+    await getTrackingByAwb({ params: { awb: '../admin/users' } }, resTraversal);
+    assert.equal(resTraversal.statusCode, 400);
+    assert.match(resTraversal.body.error, /Invalid AWB/i);
+
+    const resQuery = mockRes();
+    await getTrackingByAwb({ params: { awb: 'AWB123?foo=bar' } }, resQuery);
+    assert.equal(resQuery.statusCode, 400);
+
+    await carrierTracking.getTrackingDetails('shiprocket', '../orders/all');
+    assert.equal(
+      capturedUrls.some(u => u.includes('shiprocket.in')),
+      false,
+      'Shiprocket HTTP request must not be issued for invalid AWB'
+    );
+  } finally {
+    axios.get = origAxiosGet;
+    if (origSrToken !== undefined) process.env.SHIPROCKET_TOKEN = origSrToken;
+    else delete process.env.SHIPROCKET_TOKEN;
+  }
+});
+
+test('19. walletController.withdrawCashback rolls back User balance when WalletTransaction.create fails', async () => {
+  const User = require('../src/models/User');
+  const WalletTransaction = require('../src/models/WalletTransaction');
+  const Shipment = require('../src/models/Shipment');
+  const Claim = require('../src/models/Claim');
+  const { withdrawCashback } = require('../src/controllers/walletController');
+
+  const origUserFindById = User.findById;
+  const origUserFindOneAndUpdate = User.findOneAndUpdate;
+  const origUserUpdateOne = User.updateOne;
+  const origTxFindOne = WalletTransaction.findOne;
+  const origTxAggregate = WalletTransaction.aggregate;
+  const origTxFind = WalletTransaction.find;
+  const origTxCreate = WalletTransaction.create;
+  const origShipCount = Shipment.countDocuments;
+  const origShipFind = Shipment.find;
+  const origClaimFind = Claim.find;
+
+  const userId = '507f1f77bcf86cd799439077';
+  let rollbackUpdate = null;
+
+  User.findById = () => {
+    const doc = {
+      _id: userId,
+      fullName: 'Buyer Test',
+      email: 'buyer@test.local',
+      role: 'Receiver',
+      payoutsFrozen: false,
+      walletBalance: 0,
+      cashbackBalance: 200,
+      bankDetails: { upiId: 'buyer@upi' }
+    };
+    return {
+      select: async () => doc,
+      then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject)
+    };
+  };
+  WalletTransaction.findOne = async () => null;
+  WalletTransaction.aggregate = async (pipeline) => {
+    const match = pipeline?.[0]?.$match || {};
+    if (match.walletType === 'buyer_cashback' && match.type === 'credit') {
+      return [{ total: 200 }];
+    }
+    return [{ total: 0 }];
+  };
+  WalletTransaction.find = () => ({ select: () => ({ lean: async () => [] }) });
+  Shipment.countDocuments = async () => 0;
+  Shipment.find = () => ({ select: () => ({ lean: async () => [] }) });
+  Claim.find = () => ({ select: () => ({ lean: async () => [] }) });
+  User.findOneAndUpdate = async () => ({
+    _id: userId,
+    walletBalance: 0,
+    cashbackBalance: 0
+  });
+  WalletTransaction.create = async () => {
+    const err = new Error('E11000 duplicate key error');
+    err.code = 11000;
+    throw err;
+  };
+  User.updateOne = async (_filter, update) => {
+    rollbackUpdate = update;
+    return { modifiedCount: 1 };
+  };
+
+  try {
+    const res = mockRes();
+    await withdrawCashback({
+      user: { _id: userId },
+      headers: { 'x-idempotency-key': 'idem-rollback-test' },
+      body: { amount: 200, upiId: 'buyer@upi' }
+    }, res);
+    assert.equal(res.statusCode, 409);
+    assert.ok(rollbackUpdate && rollbackUpdate.$inc, 'User balance must be rolled back on WalletTransaction failure');
+    assert.equal(rollbackUpdate.$inc.cashbackBalance, 200);
+    assert.equal(rollbackUpdate.$inc.walletBalance, 0);
+    assert.equal(rollbackUpdate.$inc.totalWithdrawn, -200);
+  } finally {
+    User.findById = origUserFindById;
+    User.findOneAndUpdate = origUserFindOneAndUpdate;
+    User.updateOne = origUserUpdateOne;
+    WalletTransaction.findOne = origTxFindOne;
+    WalletTransaction.aggregate = origTxAggregate;
+    WalletTransaction.find = origTxFind;
+    WalletTransaction.create = origTxCreate;
+    Shipment.countDocuments = origShipCount;
+    Shipment.find = origShipFind;
+    Claim.find = origClaimFind;
+  }
+});
+
+test('20. adminController.forceRefundEscrow and cancelShipmentAdmin skip wallet credit on COD shipments', async () => {
+  const Shipment = require('../src/models/Shipment');
+  const User = require('../src/models/User');
+  const Claim = require('../src/models/Claim');
+  const AuditLog = require('../src/models/AuditLog');
+  const Notification = require('../src/models/Notification');
+  const { forceRefundEscrow, cancelShipmentAdmin } = require('../src/controllers/adminController');
+
+  const origShipFindOne = Shipment.findOne;
+  const origShipFindOneAndUpdate = Shipment.findOneAndUpdate;
+  const origUserFindOne = User.findOne;
+  const origUserFindOneAndUpdate = User.findOneAndUpdate;
+  const origClaimUpdateMany = Claim.updateMany;
+  const origAuditCreate = AuditLog.create;
+  const origNotifCreate = Notification.create;
+  const origNotifSave = Notification.prototype.save;
+
+  let userCreditCalls = 0;
+
+  const codShipment = {
+    _id: '507f1f77bcf86cd799439800',
+    shipmentId: 'SK-COD-REFUND',
+    senderId: '507f1f77bcf86cd799439011',
+    receiverPhone: '9876543210',
+    paymentMode: 'cod',
+    status: 'In Transit',
+    escrowStage: 2,
+    amount: 500
+  };
+
+  Shipment.findOne = async () => ({ ...codShipment });
+  Shipment.findOneAndUpdate = async () => ({ ...codShipment, status: 'Refunded', escrowStage: -2 });
+  User.findOne = async () => ({ _id: '507f1f77bcf86cd799439022', phone: '9876543210', walletBalance: 0 });
+  User.findOneAndUpdate = async () => {
+    userCreditCalls += 1;
+    return { _id: '507f1f77bcf86cd799439022', walletBalance: 500 };
+  };
+  Claim.updateMany = async () => ({ modifiedCount: 0 });
+  AuditLog.create = async () => ({});
+  Notification.create = async () => ({});
+  Notification.prototype.save = async function () { return this; };
+
+  try {
+    const resRefund = mockRes();
+    await forceRefundEscrow({
+      user: { _id: '507f1f77bcf86cd799439099', adminRole: 'finance_admin' },
+      headers: {},
+      params: { id: 'SK-COD-REFUND' },
+      body: { reason: 'COD refund test' }
+    }, resRefund);
+    assert.equal(resRefund.statusCode, 200);
+    assert.equal(userCreditCalls, 0, 'forceRefundEscrow must not credit wallet on COD shipment');
+
+    const resCancel = mockRes();
+    await cancelShipmentAdmin({
+      user: { _id: '507f1f77bcf86cd799439099', adminRole: 'operations_admin' },
+      headers: {},
+      params: { id: 'SK-COD-REFUND' },
+      body: { reason: 'COD cancel test' }
+    }, resCancel);
+    assert.equal(resCancel.statusCode, 200);
+    assert.equal(userCreditCalls, 0, 'cancelShipmentAdmin must not credit wallet on COD shipment');
+  } finally {
+    Shipment.findOne = origShipFindOne;
+    Shipment.findOneAndUpdate = origShipFindOneAndUpdate;
+    User.findOne = origUserFindOne;
+    User.findOneAndUpdate = origUserFindOneAndUpdate;
+    Claim.updateMany = origClaimUpdateMany;
+    AuditLog.create = origAuditCreate;
+    Notification.create = origNotifCreate;
+    Notification.prototype.save = origNotifSave;
+  }
+});

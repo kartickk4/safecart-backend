@@ -135,6 +135,24 @@ const grantSellerCashback = async (shipmentId) => {
     // Determine cashback amount in rupees (85% ₹7-8, 10% ₹8-9, 5% ₹10)
     const cashbackAmount = generateWeightedCashback();
 
+    // Atomic claim on Shipment BEFORE crediting cashbackBalance (prevents TOCTOU double-credit)
+    const claimedShipment = await Shipment.findOneAndUpdate(
+      {
+        _id: shipment._id,
+        $or: [
+          { supplierCashbackPaid: { $exists: false } },
+          { supplierCashbackPaid: 0 },
+          { supplierCashbackPaid: null }
+        ]
+      },
+      { $set: { supplierCashbackPaid: cashbackAmount } },
+      { new: true }
+    );
+    if (!claimedShipment) {
+      const latest = await Shipment.findById(shipment._id).select('supplierCashbackPaid').lean();
+      return { amount: latest?.supplierCashbackPaid || shipment.supplierCashbackPaid || 0 };
+    }
+
     // Credit seller cashback balance atomically
     const sellerBefore = await User.findOneAndUpdate(
       { _id: seller._id },
@@ -144,9 +162,6 @@ const grantSellerCashback = async (shipmentId) => {
     const balBefore = Number(sellerBefore?.cashbackBalance ?? seller.cashbackBalance) || 0;
     const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
     seller.cashbackBalance = balAfter;
-
-    // Record on shipment model
-    await Shipment.updateOne({ _id: shipment._id }, { $set: { supplierCashbackPaid: cashbackAmount } });
 
     const reward = new Reward({
       userId: seller._id,
@@ -311,6 +326,38 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
       console.warn('[Reward Service] Config lookup fallback:', cErr.message);
     }
 
+    // Atomic unique ledger claim BEFORE crediting cashbackBalance (defeats concurrent double-credit)
+    let claimedLedgerTx;
+    try {
+      claimedLedgerTx = await WalletTransaction.create({
+        userId: receiver._id,
+        sellerId: receiver._id,
+        walletType: 'buyer_cashback',
+        type: 'credit',
+        amount: cashbackAmount,
+        source: 'cashback_reward',
+        idempotencyKey: `CASHBACK_PREPAYMENT_${shipment.shipmentId}`,
+        description: rewardDescription,
+        balanceBefore: 0,
+        balanceAfter: 0,
+        status: 'pending',
+        metadata: { category: rewardCategory, shipmentId: shipment.shipmentId }
+      });
+    } catch (dupErr) {
+      if (dupErr?.code === 11000) {
+        const dupReward = await Reward.findOne({ shipmentId: shipment.shipmentId, category: { $in: ['PREPAYMENT_REWARD', 'WELCOME_FIRST_ORDER_CASHBACK'] } });
+        return {
+          success: true,
+          alreadyAwarded: true,
+          amount: dupReward?.amount || cashbackAmount,
+          totalCashbackBalance: receiver.cashbackBalance || 0,
+          minWithdrawal: 50,
+          neededForWithdrawal: Math.max(0, 50 - (receiver.cashbackBalance || 0))
+        };
+      }
+      throw dupErr;
+    }
+
     const receiverBefore = await User.findOneAndUpdate(
       { _id: receiver._id },
       { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
@@ -319,6 +366,11 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
     const balBefore = Number(receiverBefore?.cashbackBalance ?? receiver.cashbackBalance) || 0;
     const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
     receiver.cashbackBalance = balAfter;
+
+    claimedLedgerTx.balanceBefore = balBefore;
+    claimedLedgerTx.balanceAfter = balAfter;
+    claimedLedgerTx.status = 'success';
+    await claimedLedgerTx.save();
 
     const reward = new Reward({
       userId: receiver._id,
@@ -331,15 +383,6 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
       description: rewardDescription
     });
     await reward.save();
-    await recordCashbackLedger({
-      userId: receiver._id,
-      amount: cashbackAmount,
-      balBefore,
-      balAfter,
-      category: rewardCategory,
-      shipmentId: shipment.shipmentId,
-      description: rewardDescription
-    });
 
     try {
       await createNotification(
@@ -470,6 +513,39 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _opt
 
     const { amount: cashbackAmount, tier } = await generateDeliveryCashback();
 
+    // Atomic unique ledger claim BEFORE crediting cashbackBalance (defeats concurrent double-credit)
+    const rewardDesc = `Instant Parcel Delivery Confirmation Cashback for #${shipmentId}`;
+    let claimedLedgerTx;
+    try {
+      claimedLedgerTx = await WalletTransaction.create({
+        userId: receiver._id,
+        sellerId: receiver._id,
+        walletType: 'buyer_cashback',
+        type: 'credit',
+        amount: cashbackAmount,
+        source: 'cashback_reward',
+        idempotencyKey: `CASHBACK_DELIVERY_CONFIRM_${shipmentId}`,
+        description: rewardDesc,
+        balanceBefore: 0,
+        balanceAfter: 0,
+        status: 'pending',
+        metadata: { category: 'DELIVERY_CONFIRMATION_REWARD', shipmentId }
+      });
+    } catch (dupErr) {
+      if (dupErr?.code === 11000) {
+        const dupReward = await Reward.findOne({ shipmentId, category: 'DELIVERY_CONFIRMATION_REWARD' });
+        return {
+          alreadyAwarded: true,
+          amount: dupReward?.amount || cashbackAmount,
+          tier: (dupReward?.amount || cashbackAmount) >= 5 ? 'lucky' : 'standard',
+          totalCashbackBalance: receiver.cashbackBalance || 0,
+          minWithdrawal: 50,
+          neededForWithdrawal: Math.max(0, 50 - (receiver.cashbackBalance || 0))
+        };
+      }
+      throw dupErr;
+    }
+
     const receiverBefore = await User.findOneAndUpdate(
       { _id: receiver._id },
       { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
@@ -479,6 +555,11 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _opt
     const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
     receiver.cashbackBalance = balAfter;
 
+    claimedLedgerTx.balanceBefore = balBefore;
+    claimedLedgerTx.balanceAfter = balAfter;
+    claimedLedgerTx.status = 'success';
+    await claimedLedgerTx.save();
+
     const reward = new Reward({
       userId: receiver._id,
       shipmentId,
@@ -487,18 +568,9 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _opt
       role: receiver.role || 'Receiver',
       amount: cashbackAmount,
       status: 'CREDITED',
-      description: `Instant Parcel Delivery Confirmation Cashback for #${shipmentId}`
+      description: rewardDesc
     });
     await reward.save();
-    await recordCashbackLedger({
-      userId: receiver._id,
-      amount: cashbackAmount,
-      balBefore,
-      balAfter,
-      category: 'DELIVERY_CONFIRMATION_REWARD',
-      shipmentId,
-      description: reward.description
-    });
 
     try {
       await createNotification(

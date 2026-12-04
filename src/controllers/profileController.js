@@ -422,6 +422,7 @@ const upgradeProPlan = async (req, res) => {
 
     const userResponse = upgradedUser.toObject();
     delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
 
     console.log(`[PRO UPGRADE] ${user.fullName} upgraded to Pro. Credits used: ₹${creditsToApply}, Final price: ₹${finalPrice}`);
 
@@ -735,13 +736,16 @@ const verifyPhoneOtp = async (req, res) => {
       `+91${last10}`,
       `+91 ${last10}`
     ];
-    const placeholders = await User.find({
+    const existingPhoneUsers = await User.find({
       phone: { $in: phoneVariants },
+      role: req.user.role,
       _id: { $ne: req.user._id }
     });
-    for (const p of placeholders) {
+    for (const p of existingPhoneUsers) {
       if (p.email && (p.email.endsWith('@securekaro-otp.in') || p.email.endsWith('@safecart-otp.in') || p.email.includes('-otp.in'))) {
         await User.deleteOne({ _id: p._id });
+      } else if (p.email && p.email.toLowerCase().trim() !== req.user.email?.toLowerCase().trim()) {
+        return res.status(400).json({ error: 'This mobile number is already registered and verified with another account.' });
       }
     }
 

@@ -72,6 +72,9 @@ const findReceiverUser = async (phone) => {
 const getTrackingByAwb = async (req, res) => {
   const { awb } = req.params;
   const cleanAwb = String(awb || '').trim().toUpperCase();
+  if (!/^[A-Za-z0-9_-]{4,40}$/.test(cleanAwb)) {
+    return res.status(400).json({ error: 'Invalid AWB or Shipment ID format.' });
+  }
 
   try {
     const cacheKey = cacheManager.generateKey('tracking:milestones', { awb: cleanAwb });
@@ -709,7 +712,7 @@ const getShiprocketDeliveryStatus = async (req, res) => {
     if (authToken && trackAwb && trackAwb !== 'N/A') {
       try {
         const srRes = await axios.get(
-          `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${trackAwb}`,
+          `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${encodeURIComponent(trackAwb)}`,
           {
             headers: { Authorization: `Bearer ${authToken}` },
             timeout: 8000

@@ -126,11 +126,15 @@ const getShiprocketToken = async () => {
 
 const fetchShiprocketTracking = async (awbCode) => {
   try {
+    if (!awbCode || !/^[A-Za-z0-9_-]{4,40}$/.test(String(awbCode).trim())) {
+      return null;
+    }
+    const cleanAwb = String(awbCode).trim();
     const token = await getShiprocketToken();
     if (!token) return null;
 
     const res = await axios.get(
-      `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${awbCode}`,
+      `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${encodeURIComponent(cleanAwb)}`,
       {
         headers: { Authorization: `Bearer ${token}` },
         timeout: 9000

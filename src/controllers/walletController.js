@@ -579,20 +579,6 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    // ── Fee Logic ────────────────────────────────────────────────────────────
-    // If withdrawal amount < ₹100 → deduct ₹3 as processing fee
-    const BUYER_FEE_THRESHOLD = 100;
-    const BUYER_FEE = 3;
-    const fee = requested < BUYER_FEE_THRESHOLD ? BUYER_FEE : 0;
-    const netTransfer = parseFloat((requested - fee).toFixed(2));
-    // ─────────────────────────────────────────────────────────────────────────
-
-    if (netTransfer <= 0) {
-      return res.status(400).json({
-        error: `Withdrawal amount too low. After ₹${BUYER_FEE} processing fee, nothing will be transferred.`
-      });
-    }
-
     const currentSnapshot = await User.findById(req.user._id);
     if (!currentSnapshot) {
       return res.status(404).json({ error: 'User not found.' });
@@ -624,10 +610,16 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    // ── Banking Security 3: Idempotency Key Guard (Anti-Duplicate Clicks) ──
-    const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey || `IDEMP_CB_${req.user._id}_${requested}_${upiId}_${Math.floor(Date.now() / 300000)}`;
+    // ── Banking Security 3: Idempotency Key Guard (Scoped per user) ───────
+    const cleanUpi = upiId.trim();
+    const rawIdempotencyKey = String(
+      req.headers['x-idempotency-key'] ||
+      req.body.idempotencyKey ||
+      `IDEMP_CB_${requested}_${cleanUpi}_${Math.floor(Date.now() / 300000)}`
+    ).trim();
+    const idempotencyKey = `${req.user._id}:${rawIdempotencyKey}`;
     const existingTx = await WalletTransaction.findOne({
-      idempotencyKey,
+      idempotencyKey: { $in: [idempotencyKey, `${idempotencyKey}:cashback`, `${idempotencyKey}:seller`] },
       userId: req.user._id,
       status: { $in: ['success', 'pending'] }
     });
@@ -640,8 +632,13 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    // ── Pre-Withdrawal Ledger Verification Gate ───────────────────────────
-    const ledgerCheck = await verifyUserWithdrawableLedger(req.user._id);
+    // ── Pre-Withdrawal Ledger Verification Gate & Security Reserve ────────
+    const [activeShipmentsCount, ledgerCheck] = await Promise.all([
+      getActiveShipmentsCount(req.user._id),
+      verifyUserWithdrawableLedger(req.user._id)
+    ]);
+    const requiredReserve = calculateSecurityReserve(activeShipmentsCount);
+
     if (ledgerCheck.hasPositiveWalletDrift || ledgerCheck.hasPositiveCashbackDrift) {
       console.warn(
         `[FINTECH SECURITY ALERT] Blocked cashback withdrawal for ${req.user._id}: ` +
@@ -657,26 +654,50 @@ const withdrawCashback = async (req, res) => {
 
     const currentCashback = ledgerCheck.verifiedCashbackBalance;
     const totalHolds = (ledgerCheck.returnWindowHold || 0) + (ledgerCheck.openClaimsHold || 0);
-    const currentWallet = Math.max(0, parseFloat((ledgerCheck.verifiedSellerBalance - totalHolds).toFixed(2)));
+    const currentWallet = Math.max(
+      0,
+      parseFloat((ledgerCheck.verifiedSellerBalance - requiredReserve - totalHolds).toFixed(2))
+    );
     const totalAvailable = parseFloat((currentCashback + currentWallet).toFixed(2));
 
     if (requested > totalAvailable) {
+      const holdNotes = [];
+      if (ledgerCheck.returnWindowHold > 0) holdNotes.push(`₹${ledgerCheck.returnWindowHold.toFixed(2)} held in 24h return window`);
+      if (ledgerCheck.openClaimsHold > 0) holdNotes.push(`₹${ledgerCheck.openClaimsHold.toFixed(2)} held for open buyer claim(s)`);
+      if (requiredReserve > 0) holdNotes.push(`₹${requiredReserve.toFixed(2)} active shipment security reserve`);
       return res.status(400).json({
         error: `Insufficient withdrawable balance. Available to withdraw: ₹${totalAvailable.toFixed(2)}${
-          ledgerCheck.returnWindowHold > 0 ? ` (₹${ledgerCheck.returnWindowHold.toFixed(2)} held in 24h return window)` : ''
+          holdNotes.length ? ` (${holdNotes.join(', ')})` : ''
         }`
       });
     }
 
-    // High value threshold: amounts > ₹10,000 flagged for admin security verification
-    const requiresAdminApproval = velocity.requiresAdminApproval;
-    const initialStatus = requiresAdminApproval ? 'pending' : 'success';
-
-    // Deduct from walletBalance first (direct credits), then cashbackBalance
+    // Deduct from cashbackBalance first, or walletBalance if needed — compute exact split before fee
     let remainingDeduction = requested;
-    const walletDeduction = Math.min(currentWallet, remainingDeduction);
-    remainingDeduction -= walletDeduction;
-    const cashbackDeduction = Math.min(currentCashback, remainingDeduction);
+    const walletDeduction = parseFloat(Math.min(currentWallet, remainingDeduction).toFixed(2));
+    remainingDeduction = parseFloat((remainingDeduction - walletDeduction).toFixed(2));
+    const cashbackDeduction = parseFloat(Math.min(currentCashback, remainingDeduction).toFixed(2));
+
+    // ── Fee Logic ────────────────────────────────────────────────────────────
+    // Buyer cashback: < ₹100 → ₹3 fee; Seller wallet deduction: < ₹2,000 → ₹2 fee
+    const BUYER_FEE_THRESHOLD = 100;
+    const BUYER_FEE = 3;
+    const SELLER_FEE_THRESHOLD = 2000;
+    const SELLER_FEE = 2;
+    const buyerFee = requested < BUYER_FEE_THRESHOLD ? BUYER_FEE : 0;
+    const sellerFee = (walletDeduction > 0 && requested < SELLER_FEE_THRESHOLD) ? SELLER_FEE : 0;
+    const fee = Math.max(buyerFee, sellerFee);
+    const netTransfer = parseFloat((requested - fee).toFixed(2));
+
+    if (netTransfer <= 0) {
+      return res.status(400).json({
+        error: `Withdrawal amount too low. After ₹${fee} processing fee, nothing will be transferred.`
+      });
+    }
+
+    // High value threshold: amounts > ₹10,000 flagged for admin security verification
+    const requiresAdminApproval = velocity.requiresAdminApproval || Boolean(ledgerCheck.collusionFlag);
+    const initialStatus = requiresAdminApproval ? 'pending' : 'success';
 
     // Atomic deduction: protects both balances from negative / concurrent overdrafts
     const user = await User.findOneAndUpdate(
@@ -703,39 +724,105 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    const balanceAfter = parseFloat(((Number(user.walletBalance) || 0) + (Number(user.cashbackBalance) || 0)).toFixed(2));
-    const balanceBefore = parseFloat((balanceAfter + requested).toFixed(2));
+    const sellerAfter = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
+    const sellerBefore = parseFloat((sellerAfter + walletDeduction).toFixed(2));
+    const cashbackAfter = parseFloat((Number(user.cashbackBalance) || 0).toFixed(2));
+    const cashbackBefore = parseFloat((cashbackAfter + cashbackDeduction).toFixed(2));
 
-    // Record the withdrawal in immutable double-entry ledger with explicit walletType
-    const transaction = await WalletTransaction.create({
-      userId: user._id,
-      sellerId: user._id,
-      walletType: 'buyer_cashback',
-      type: 'debit',
-      amount: requested,
-      source: 'cashback_withdrawal',
-      description: `Buyer cashback withdrawal to UPI: ${upiId.replace(/^(.{3}).*(@.*)$/, "$1***$2")}${
-        fee > 0 ? ` | Processing fee: ₹${fee} (amount < ₹${BUYER_FEE_THRESHOLD})` : ''
-      }${requiresAdminApproval ? ' [High-Value Review Queued]' : ''}`,
-      paymentGateway: 'system',
-      gatewayOrderId: `CBWD_${user._id.toString().slice(-6)}_${Date.now()}`,
-      gatewayPaymentId: `CBPAY_${Date.now()}`,
-      idempotencyKey,
-      balanceBefore,
-      balanceAfter,
-      status: initialStatus,
-      metadata: {
-        walletType: 'buyer_cashback',
-        withdrawalType: 'cashback',
-        upiId,
-        requestedAmount: requested,
-        feeCharged: fee,
-        netTransferred: netTransfer,
-        feeThreshold: BUYER_FEE_THRESHOLD,
-        requiresAdminApproval,
-        timestamp: new Date().toISOString()
+    const maskedUpi = cleanUpi.replace(/^(.{3}).*(@.*)$/, "$1***$2");
+    const tsSuffix = Date.now();
+    const isSplit = walletDeduction > 0 && cashbackDeduction > 0;
+    const createdTxs = [];
+
+    try {
+      if (walletDeduction > 0) {
+        const sellerTx = await WalletTransaction.create({
+          userId: user._id,
+          sellerId: user._id,
+          walletType: 'seller',
+          type: 'debit',
+          amount: walletDeduction,
+          source: 'withdrawal',
+          description: `Wallet withdrawal to UPI: ${maskedUpi}${
+            fee > 0 && !cashbackDeduction ? ` | Processing fee: ₹${fee}` : ''
+          }${requiresAdminApproval ? ' [High-Value Review Queued]' : ''}`,
+          paymentGateway: 'system',
+          gatewayOrderId: `CBWD_S_${user._id.toString().slice(-6)}_${tsSuffix}`,
+          gatewayPaymentId: `CBPAY_S_${user._id.toString().slice(-6)}_${tsSuffix}`,
+          idempotencyKey: isSplit ? `${idempotencyKey}:seller` : idempotencyKey,
+          balanceBefore: sellerBefore,
+          balanceAfter: sellerAfter,
+          status: initialStatus,
+          metadata: {
+            walletType: 'seller',
+            withdrawalType: 'wallet',
+            upiId: cleanUpi,
+            requestedAmount: requested,
+            splitAmount: walletDeduction,
+            feeCharged: cashbackDeduction > 0 ? 0 : fee,
+            netTransferred: cashbackDeduction > 0 ? walletDeduction : netTransfer,
+            requiresAdminApproval,
+            timestamp: new Date().toISOString()
+          }
+        });
+        createdTxs.push(sellerTx);
       }
-    });
+
+      if (cashbackDeduction > 0) {
+        const cbTx = await WalletTransaction.create({
+          userId: user._id,
+          sellerId: user._id,
+          walletType: 'buyer_cashback',
+          type: 'debit',
+          amount: cashbackDeduction,
+          source: 'cashback_withdrawal',
+          description: `Buyer cashback withdrawal to UPI: ${maskedUpi}${
+            fee > 0 ? ` | Processing fee: ₹${fee}` : ''
+          }${requiresAdminApproval ? ' [High-Value Review Queued]' : ''}`,
+          paymentGateway: 'system',
+          gatewayOrderId: `CBWD_C_${user._id.toString().slice(-6)}_${tsSuffix}`,
+          gatewayPaymentId: `CBPAY_C_${user._id.toString().slice(-6)}_${tsSuffix}`,
+          idempotencyKey: isSplit ? `${idempotencyKey}:cashback` : idempotencyKey,
+          balanceBefore: cashbackBefore,
+          balanceAfter: cashbackAfter,
+          status: initialStatus,
+          metadata: {
+            walletType: 'buyer_cashback',
+            withdrawalType: 'cashback',
+            upiId: cleanUpi,
+            requestedAmount: requested,
+            splitAmount: cashbackDeduction,
+            feeCharged: fee,
+            netTransferred: walletDeduction > 0 ? parseFloat((cashbackDeduction - fee).toFixed(2)) : netTransfer,
+            feeThreshold: BUYER_FEE_THRESHOLD,
+            requiresAdminApproval,
+            timestamp: new Date().toISOString()
+          }
+        });
+        createdTxs.push(cbTx);
+      }
+    } catch (txErr) {
+      // Roll back balance deduction if ledger write fails (e.g., duplicate idempotencyKey)
+      await User.updateOne(
+        { _id: user._id },
+        {
+          $inc: {
+            walletBalance: walletDeduction,
+            cashbackBalance: cashbackDeduction,
+            totalWithdrawn: -netTransfer
+          }
+        }
+      );
+      if (createdTxs.length > 0) {
+        await WalletTransaction.deleteMany({ _id: { $in: createdTxs.map(t => t._id) } }).catch(() => {});
+      }
+      if (txErr && txErr.code === 11000) {
+        return res.status(409).json({ error: 'Duplicate withdrawal request (idempotency key already used).' });
+      }
+      throw txErr;
+    }
+
+    const transaction = createdTxs[0];
 
     if (requiresAdminApproval) {
       console.log(`[FINTECH AUDIT] High-value buyer withdrawal (₹${requested}) by ${user._id} queued for review.`);
@@ -856,8 +943,14 @@ const withdrawWallet = async (req, res) => {
       });
     }
 
-    // ── Banking Security 3: Idempotency Key Guard (Anti-Duplicate Clicks) ──
-    const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey || `IDEMP_W_${req.user._id}_${requested}_${upiId}_${Math.floor(Date.now() / 300000)}`;
+    // ── Banking Security 3: Idempotency Key Guard (Scoped per user) ───────
+    const cleanUpi = upiId.trim();
+    const rawIdempotencyKey = String(
+      req.headers['x-idempotency-key'] ||
+      req.body.idempotencyKey ||
+      `IDEMP_W_${requested}_${cleanUpi}_${Math.floor(Date.now() / 300000)}`
+    ).trim();
+    const idempotencyKey = `${req.user._id}:${rawIdempotencyKey}`;
     const existingTx = await WalletTransaction.findOne({
       idempotencyKey,
       userId: req.user._id,
@@ -938,35 +1031,52 @@ const withdrawWallet = async (req, res) => {
     const balanceAfter = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
     const balanceBefore = parseFloat((balanceAfter + requested).toFixed(2));
 
-    // Record the withdrawal in immutable double-entry ledger
-    const transaction = await WalletTransaction.create({
-      userId: user._id,
-      sellerId: user._id,
-      walletType: 'seller',
-      type: 'debit',
-      amount: requested,
-      source: 'withdrawal',
-      description: `Seller wallet withdrawal to UPI: ${upiId.replace(/^(.{3}).*(@.*)$/, "$1***$2")}${
-        fee > 0 ? ` | Processing fee: ₹${fee} (amount < ₹${SELLER_FEE_THRESHOLD})` : ''
-      }${requiresAdminApproval ? ' [High-Value Review Queued]' : ''}`,
-      paymentGateway: 'system',
-      gatewayOrderId: `WDRAW_${user._id.toString().slice(-6)}_${Date.now()}`,
-      gatewayPaymentId: `WPAY_${Date.now()}`,
-      idempotencyKey,
-      balanceBefore,
-      balanceAfter,
-      status: initialStatus,
-      metadata: {
-        withdrawalType: 'wallet',
-        upiId,
-        requestedAmount: requested,
-        feeCharged: fee,
-        netTransferred: netTransfer,
-        feeThreshold: SELLER_FEE_THRESHOLD,
-        requiresAdminApproval,
-        timestamp: new Date().toISOString()
+    // Record the withdrawal in immutable double-entry ledger (roll back balance if ledger write fails)
+    let transaction;
+    try {
+      transaction = await WalletTransaction.create({
+        userId: user._id,
+        sellerId: user._id,
+        walletType: 'seller',
+        type: 'debit',
+        amount: requested,
+        source: 'withdrawal',
+        description: `Seller wallet withdrawal to UPI: ${cleanUpi.replace(/^(.{3}).*(@.*)$/, "$1***$2")}${
+          fee > 0 ? ` | Processing fee: ₹${fee} (amount < ₹${SELLER_FEE_THRESHOLD})` : ''
+        }${requiresAdminApproval ? ' [High-Value Review Queued]' : ''}`,
+        paymentGateway: 'system',
+        gatewayOrderId: `WDRAW_${user._id.toString().slice(-6)}_${Date.now()}`,
+        gatewayPaymentId: `WPAY_${user._id.toString().slice(-6)}_${Date.now()}`,
+        idempotencyKey,
+        balanceBefore,
+        balanceAfter,
+        status: initialStatus,
+        metadata: {
+          withdrawalType: 'wallet',
+          upiId: cleanUpi,
+          requestedAmount: requested,
+          feeCharged: fee,
+          netTransferred: netTransfer,
+          feeThreshold: SELLER_FEE_THRESHOLD,
+          requiresAdminApproval,
+          timestamp: new Date().toISOString()
+        }
+      });
+    } catch (txErr) {
+      await User.updateOne(
+        { _id: user._id },
+        {
+          $inc: {
+            walletBalance: requested,
+            totalWithdrawn: -netTransfer
+          }
+        }
+      );
+      if (txErr && txErr.code === 11000) {
+        return res.status(409).json({ error: 'Duplicate withdrawal request (idempotency key already used).' });
       }
-    });
+      throw txErr;
+    }
 
     if (requiresAdminApproval) {
       console.log(`[FINTECH AUDIT] High-value seller withdrawal (₹${requested}) by ${user._id} queued for review.`);
