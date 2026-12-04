@@ -129,22 +129,37 @@ function cleanAndParseJson(text) {
 
 // ── Provider 1: Groq AI (Ultra-Low Latency Inference) ──────────────────────
 
-const GROQ_MODELS = [
+const GROQ_REASONING_MODELS = [
   'openai/gpt-oss-120b',
+  'llama-3.3-70b-versatile',
   'openai/gpt-oss-20b',
   'qwen/qwen3.8-27b',
-  'llama-3.3-70b-versatile',
   'llama-3.1-8b-instant'
 ];
 
-async function callGroq({ messages, json = false, temperature = 0.2, maxTokens = 1200 }) {
+const GROQ_FAST_MODELS = [
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'qwen/qwen3.8-27b'
+];
+
+function getGroqModelsForTask(taskType = 'reasoning') {
+  return taskType === 'fast' ? GROQ_FAST_MODELS : GROQ_REASONING_MODELS;
+}
+
+function hasVisionSupport() {
+  return Boolean(process.env.GEMINI_API_KEY);
+}
+
+async function callGroq({ messages, json = false, temperature = 0.2, maxTokens = 1200, taskType = 'reasoning' }) {
   const apiKey = getGroqApiKey();
   if (!apiKey) {
     throw new Error('GROQ_API_KEY is not configured');
   }
 
   let lastError = null;
-  for (const model of GROQ_MODELS) {
+  for (const model of getGroqModelsForTask(taskType)) {
     try {
       const requestPayload = {
         model,
@@ -253,7 +268,7 @@ async function routeTextCompletion({ messages, systemInstruction = '', temperatu
       };
 
       // Call internal Gemini fallback executor
-      const text = await geminiService.generateWithFallback
+      const text = typeof geminiService.generateWithFallback === 'function'
         ? await geminiService.generateWithFallback(geminiBody)
         : null;
 
@@ -315,7 +330,8 @@ async function extractOrderFromText(rawText) {
         ],
         json: true,
         temperature: 0.1,
-        maxTokens: 800
+        maxTokens: 800,
+        taskType: 'fast'
       });
 
       const parsed = cleanAndParseJson(result.text);
@@ -386,6 +402,14 @@ async function extractOrderFromImage(imageBase64, imageMimeType = 'image/jpeg') 
   return geminiService.extractOrderFromImage(imageBase64, imageMimeType);
 }
 
+async function extractKycDocumentFromImage(imageBase64, docType = 'pan', imageMimeType = 'image/jpeg') {
+  return geminiService.extractKycDocumentFromImage(imageBase64, docType, imageMimeType);
+}
+
+async function compareSelfieWithId(selfieBase64, idPhotoBase64, mimeTypes = {}) {
+  return geminiService.compareSelfieWithId(selfieBase64, idPhotoBase64, mimeTypes);
+}
+
 // ── Intelligent Conversational Assistant ────────────────────────────────────
 
 async function answerMerchantQuery({ query, user, context }) {
@@ -438,9 +462,15 @@ async function answerMerchantQuery({ query, user, context }) {
     }
   }
 
-  // 2. Try Gemini
+  // 2. Try Gemini (shares exact systemInstruction and redacted userContextInfo)
   try {
-    const geminiReply = await geminiService.answerMerchantQuery({ query, user, context });
+    const geminiReply = await geminiService.answerMerchantQuery({
+      query,
+      user,
+      context,
+      systemInstruction,
+      userContextInfo
+    });
     if (geminiReply) return geminiReply;
   } catch (geminiErr) {
     console.warn('[AI Router] Gemini query failed, trying Cloudflare AI:', geminiErr.message);
@@ -468,8 +498,8 @@ async function answerMerchantQuery({ query, user, context }) {
 
 // ── Audio / Voice Transcription (Groq Whisper / Cloudflare Whisper) ─────────
 
-async function transcribeAudio(audioBuffer, mimeType = 'audio/wav') {
-  // 1. Try Groq Whisper (Whisper-large-v3 is free and lightning fast)
+async function transcribeAudio(audioBuffer, mimeType = 'audio/wav', language = null) {
+  // 1. Try Groq Whisper (Whisper-large-v3-turbo; omit language so English/Hindi/Hinglish auto-detects)
   const groqKey = getGroqApiKey();
   if (groqKey && audioBuffer) {
     try {
@@ -482,13 +512,16 @@ async function transcribeAudio(audioBuffer, mimeType = 'audio/wav') {
         `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
         `Content-Type: ${mimeType}\r\n\r\n`
       );
+      const languagePart = language
+        ? `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="language"\r\n\r\n` +
+          `${language}\r\n`
+        : '';
       const midBuffer = Buffer.from(
         `\r\n--${boundary}\r\n` +
         `Content-Disposition: form-data; name="model"\r\n\r\n` +
         `whisper-large-v3-turbo\r\n` +
-        `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="language"\r\n\r\n` +
-        `en\r\n` +
+        languagePart +
         `--${boundary}--\r\n`
       );
 
@@ -587,20 +620,40 @@ async function translateText(text, targetLang = 'hi') {
   };
   const targetName = langNames[targetLang] || targetLang;
 
-  // Quick Groq translation
+  const systemPrompt = `You are a professional Indian language translator. Translate the given text accurately into ${targetName}. Maintain all courier/shipping terminology, numbers, PIN codes, and phone numbers unchanged. Return ONLY the translated string with no explanations.`;
+
+  // 1. Fast Groq translation
   if (getGroqApiKey()) {
     try {
       const res = await callGroq({
         messages: [
-          { role: 'system', content: `You are a professional Indian language translator. Translate the given text accurately into ${targetName}. Maintain all courier/shipping terminology, numbers, PIN codes, and phone numbers unchanged. Return ONLY the translated string with no explanations.` },
+          { role: 'system', content: systemPrompt },
           { role: 'user', content: text }
         ],
         temperature: 0.1,
-        maxTokens: 500
+        maxTokens: 500,
+        taskType: 'fast'
       });
       if (res?.text) return res.text;
     } catch (err) {
-      console.warn('[AI Router] Groq translation failed:', err.message);
+      console.warn('[AI Router] Groq translation failed, trying Cloudflare AI:', err.message);
+    }
+  }
+
+  // 2. Cloudflare Workers AI fallback
+  const cf = getCloudflareConfig();
+  if (cf.isConfigured) {
+    try {
+      const cfRes = await callCloudflareAI({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: text }
+        ],
+        maxTokens: 500
+      });
+      if (cfRes?.text) return cfRes.text;
+    } catch (cfErr) {
+      console.warn('[AI Router] Cloudflare translation failed:', cfErr.message);
     }
   }
 
@@ -637,6 +690,8 @@ module.exports = {
   // Drop-in compatible with geminiService
   extractOrderFromText,
   extractOrderFromImage,
+  extractKycDocumentFromImage,
+  compareSelfieWithId,
   answerMerchantQuery,
 
   // New multi-provider capabilities
@@ -645,6 +700,8 @@ module.exports = {
   translateText,
   generateEmbeddings,
   getProviderStatus,
+  getGroqModelsForTask,
+  hasVisionSupport,
 
   // Raw callers for advanced use
   callGroq,

@@ -30,7 +30,9 @@ const {
   verifyPhoneOtp,
   applyReferralCode,
   exportPersonalData,
-  deleteAccount
+  deleteAccount,
+  getKycStatus,
+  verifyKyc
 } = loadMod('controllers', 'profileController');
 const { protect } = loadMod('middleware', 'auth');
 const { createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
@@ -83,5 +85,31 @@ router.route('/send-phone-otp')
 
 router.route('/verify-phone-otp')
   .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyPhoneOtp);
+
+const kycTokenBucket = createTokenBucketMiddleware({
+  name: 'profile-kyc',
+  capacity: 5,
+  refillIntervalMs: 5000,
+  message: 'Too many KYC verification attempts.'
+});
+
+const kycStrictLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: 'Too many KYC verification attempts. Please try again in 15 minutes.' },
+  keyGenerator: (req) => {
+    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
+    return ip.replace(/^::ffff:/, '');
+  }
+});
+
+router.route('/kyc/status')
+  .get(protect, getKycStatus);
+
+router.route('/kyc/verify')
+  .post(protect, kycTokenBucket, kycStrictLimiter, verifyKyc);
 
 module.exports = router;

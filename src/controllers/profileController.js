@@ -54,6 +54,7 @@ const User = loadMod('models', 'User');
 const Shipment = loadMod('models', 'Shipment');
 const WalletTransaction = loadMod('models', 'WalletTransaction');
 const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
+const kycVerificationService = loadMod('services', 'kycVerificationService');
 
 /**
  * @desc    Get current user profile details
@@ -123,6 +124,14 @@ const getProfile = async (req, res) => {
  * @access  Private
  */
 const updateProfile = async (req, res) => {
+  // SECURITY: Block mass-assignment of any kyc* fields via profile update
+  const bodyKeys = Object.keys(req.body || {});
+  if (bodyKeys.some((k) => k.toLowerCase().startsWith('kyc'))) {
+    return res.status(403).json({
+      error: 'KYC fields are read-only and cannot be modified via profile update.'
+    });
+  }
+
   const { fullName, avatarUrl, bankDetails, role, phone, email } = req.body;
 
   try {
@@ -1004,6 +1013,73 @@ const deleteAccount = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Get current user's KYC verification status
+ * @route   GET /api/v1/profile/kyc/status
+ * @access  Private
+ */
+const getKycStatus = async (req, res) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authorized' });
+    }
+    return res.json({
+      kycStatus: req.user.kycStatus || 'unverified',
+      kycTier: req.user.kycTier || 'none',
+      kycVerifiedName: req.user.kycVerifiedName || '',
+      kycPanMasked: req.user.kycPanMasked || '',
+      kycAadhaarLast4: req.user.kycAadhaarLast4 || '',
+      kycQrSignatureVerified: Boolean(req.user.kycQrSignatureVerified),
+      kycVerifiedAt: req.user.kycVerifiedAt || null,
+      kycReviewReason: req.user.kycReviewReason || '',
+      isPhoneVerified: Boolean(req.user.isPhoneVerified),
+      isEmailVerified: Boolean(req.user.isEmailVerified)
+    });
+  } catch (error) {
+    console.error('Get KYC Status Error:', error);
+    return res.status(500).json({ error: 'Internal Server Error' });
+  }
+};
+
+/**
+ * @desc    Verify user identity (PAN + Aadhaar Secure QR / Fallback + Selfie + Pickup Address)
+ * @route   POST /api/v1/profile/kyc/verify
+ * @access  Private (requires verified phone & email)
+ */
+const verifyKyc = async (req, res) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authorized' });
+    }
+    if (req.user.isPhoneVerified !== true || req.user.isEmailVerified !== true) {
+      return res.status(403).json({
+        error: 'Both phone number and email address must be verified before starting KYC verification.'
+      });
+    }
+
+    const result = await kycVerificationService.verifyUserKyc({
+      user: req.user,
+      payload: req.body || {}
+    });
+
+    return res.json(result);
+  } catch (error) {
+    if (error && error.statusCode) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+        ...(error.extra || {})
+      });
+    }
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        error: 'This PAN or Aadhaar is already linked to another verified account.'
+      });
+    }
+    console.error('Verify KYC Error:', error);
+    return res.status(500).json({ error: 'Failed to process KYC verification.' });
+  }
+};
+
 module.exports = {
   getProfile,
   updateProfile,
@@ -1013,5 +1089,7 @@ module.exports = {
   verifyPhoneOtp,
   applyReferralCode,
   exportPersonalData,
-  deleteAccount
+  deleteAccount,
+  getKycStatus,
+  verifyKyc
 };

@@ -193,6 +193,53 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // ─── Identity & Address KYC Verification ─────────────────────────────────
+  kycStatus: {
+    type: String,
+    enum: ['unverified', 'pending_review', 'verified', 'rejected'],
+    default: 'unverified'
+  },
+  kycTier: {
+    type: String,
+    enum: ['none', 'basic', 'full_cryptographic'],
+    default: 'none'
+  },
+  kycVerifiedName: {
+    type: String,
+    default: ''
+  },
+  kycPanMasked: {
+    type: String,
+    default: ''
+  },
+  kycAadhaarLast4: {
+    type: String,
+    default: ''
+  },
+  kycQrSignatureVerified: {
+    type: Boolean,
+    default: false
+  },
+  kycVerifiedAt: {
+    type: Date,
+    default: null
+  },
+  kycReviewReason: {
+    type: String,
+    default: ''
+  },
+  kycPanHash: {
+    type: String,
+    select: false,
+    unique: true,
+    sparse: true
+  },
+  kycAadhaarHash: {
+    type: String,
+    select: false,
+    unique: true,
+    sparse: true
+  },
   tokenVersion: {
     type: Number,
     default: 0

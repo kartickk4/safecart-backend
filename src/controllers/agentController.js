@@ -344,9 +344,19 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
 
   let intelligentReply = null;
 
+  // Detect conversational or nuanced questions (e.g. >6 words with ?/why/how or referencing a specific SPL-... shipment)
+  // so broad static FAQ keyword templates do not hijack them before aiRouterService.answerMerchantQuery.
+  const wordCount = msg.split(/\s+/).filter(Boolean).length;
+  const hasQuestionMark = msg.includes('?');
+  const hasNuancedQuestionWord = /\b(why|how|should|could|would|can\s+i|what\s+if|happened|reason|compare|difference|which\s+is\s+better)\b/i.test(msg);
+  const splMatch = msg.match(/\b(SPL-\d+-[A-Z0-9]+)\b/i);
+  const isNuancedQuery =
+    (wordCount > 6 && (hasQuestionMark || hasNuancedQuestionWord || Boolean(splMatch))) ||
+    (hasQuestionMark && hasNuancedQuestionWord && Boolean(splMatch));
+
   // 3. Live Tracking / Order Lookup
-  const splMatch = msg.match(/\b(SPL-\d+-[A-Z0-9])\b/i);
-  const isTrackingQuery = splMatch || /\b(track|tracking|status of|where is my parcel|where is my order|courier status|delivery status|track package|track shipment)\b/i.test(msg);
+  const hasExplicitTrackingIntent = /\b(track|tracking|status of|where is my parcel|where is my order|courier status|delivery status|track package|track shipment)\b/i.test(msg);
+  const isTrackingQuery = (splMatch && (!isNuancedQuery || hasExplicitTrackingIntent)) || hasExplicitTrackingIntent;
 
   if (isTrackingQuery) {
     let shipment;
@@ -459,7 +469,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 6. Replacement Flow Problem Solver
-  else if (/\b(replacement|replace|swap item|exchange item|replace old item|how does replacement work|replacement policy|replacement flow|damaged item)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(replacement|replace|swap item|exchange item|replace old item|how does replacement work|replacement policy|replacement flow|damaged item)\b/i.test(msg)) {
     intelligentReply =
       `🔄 *How SecureKaro 4-Step Verified Replacement Works:*\n\n` +
       `To protect sellers from fraud and fake swaps, SecureKaro enforces an inspection-first protocol:\n\n` +
@@ -471,7 +481,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 7. Defect Partial Discount Problem Solver
-  else if (/\b(partial discount|defect discount|partial refund|minor defect|small damage|cosmetic flaw|save return cost)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(partial discount|defect discount|partial refund|minor defect|small damage|cosmetic flaw|save return cost)\b/i.test(msg)) {
     intelligentReply =
       `⚡ *Defect Partial Discount — Save Reverse Courier Costs:*\n\n` +
       `If a buyer reports a minor issue (stitching flaw, slight cosmetic scratch, or minor sizing):\n\n` +
@@ -482,7 +492,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 8. RTO & Rejected Delivery Protection
-  else if (/\b(rto|undelivered|courier return)\b|reject(ed|s|ion)?|refus(ed|es|al)?/i.test(msg)) {
+  else if (!isNuancedQuery && (/\b(rto|undelivered|courier return)\b|reject(ed|s|ion)?|refus(ed|es|al)?/i.test(msg))) {
     intelligentReply =
       `🛡️ *SecureKaro Smart RTO & Undelivered Protection:*\n\n` +
       `• *Prepaid Protected Orders:* When RTO Protection is enabled, SecureKaro credits *₹40 seller relief compensation* directly to your wallet if a courier marks the parcel RTO due to buyer rejection.\n` +
@@ -492,7 +502,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 9. Escrow 24-Hour Inspection Window & Safety Rules
-  else if (/\b(escrow|how does escrow work|24 hours|24h window|inspection window|when will i get paid|release payment|payout time)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(escrow|how does escrow work|24 hours|24h window|inspection window|when will i get paid|release payment|payout time)\b/i.test(msg)) {
     intelligentReply =
       `🔒 *How SecureKaro Delivery Protection Safeguards Merchants & Buyers:*\n\n` +
       `1. *Advance Lock:* Buyer pays securely online with delivery protection before courier pickup.\n` +
@@ -503,7 +513,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 10. Return Fraud, Disputes & Unboxing Evidence
-  else if (/\b(fraud|dispute|fake return|empty box|wrong item|scam|cheated|file claim|arbitration|disputed)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(fraud|dispute|fake return|empty box|wrong item|scam|cheated|file claim|arbitration|disputed)\b/i.test(msg)) {
     intelligentReply =
       `🚨 *How to Handle Disputes & Prevent Return Fraud:*\n\n` +
       `If a buyer attempts a fraudulent return (e.g. sending back an empty box, bricks, or used clothes):\n\n` +
@@ -514,7 +524,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 11. Referral Code & Refer & Earn
-  else if (/\b(referral|referral code|refer a friend|invite|refer and earn|my code|promo code)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(referral|referral code|refer a friend|invite|refer and earn|my code|promo code)\b/i.test(msg)) {
     const currentUser = await User.findById(user._id) || user;
     const refCode = currentUser.referralCode || 'SK-GROW';
     const credits = currentUser.referralCredits || 0;
@@ -531,7 +541,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
 
   // 12. General Problem / Issue / Support Inquiry
   // 11B. Packing Photo Weight Shield & Discrepancy Dispute Engine
-  else if (/\b(weight|weight discrepancy|weight dispute|weight shield|extra weight|courier weight|volumetric weight|weight penalty)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(weight|weight discrepancy|weight dispute|weight shield|extra weight|courier weight|volumetric weight|weight penalty)\b/i.test(msg)) {
     // Check if merchant has active weight discrepancy records
     const activeDisputes = await Shipment.find({
       senderId: user._id,
@@ -561,7 +571,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 11C. Autonomous WhatsApp NDR (Non-Delivery Report) Loop
-  else if (/\b(ndr|failed delivery|delivery attempt|attempt failed|customer unavailable|fake attempt|reattempt|undelivered alert)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(ndr|failed delivery|delivery attempt|attempt failed|customer unavailable|fake attempt|reattempt|undelivered alert)\b/i.test(msg)) {
     // Look up any shipments under NDR
     const ndrShipments = await Shipment.find({
       senderId: user._id,
@@ -592,7 +602,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 11D. Live Courier Rates & Pricing Matrix (Transparent Rates, NOT an abstract formula!)
-  else if (/\b(shipping rate|shipping rates|courier rate|courier rates|freight rate|freight rates|shipping cost|shipping costs|delivery charge|delivery charges|rate card|rates|cost to deliver|delivery cost|price list|courier charges|how much is shipping|cheapest courier|best courier)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(shipping rate|shipping rates|courier rate|courier rates|freight rate|freight rates|shipping cost|shipping costs|delivery charge|delivery charges|rate card|rates|cost to deliver|delivery cost|price list|courier charges|how much is shipping|cheapest courier|best courier)\b/i.test(msg)) {
     intelligentReply =
       `📊 *SecureKaro Live Courier Rate Card & Pricing Matrix*\n\n` +
       `All rates start at 0.5 kg (500g) base weight across 29,000+ Indian pincodes with free doorstep pickup:\n\n` +
@@ -671,7 +681,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 13. General Problem / Issue / Support Inquiry (AI tries to solve first)
-  else if (/\b(problem|issue|trouble|help me|facing an issue|have a problem|facing problem|something went wrong|stuck|complaint)\b/i.test(msg)) {
+  else if (!isNuancedQuery && /\b(problem|issue|trouble|help me|facing an issue|have a problem|facing problem|something went wrong|stuck|complaint)\b/i.test(msg)) {
     intelligentReply =
       `🤝 *I am here to solve it! What kind of issue are you facing?*\n\n` +
       `1️⃣ 🔄 *Replacement or Returns:* Buyer requested a replacement, exchange, or return?\n` +
@@ -705,8 +715,8 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
     return { handled: true, reply: intelligentReply, showSupport: false };
   }
 
-  // 15. Generative AI Query Resolver (Google Gemini Flash)
-  // During an active booking flow, ONLY invoke Gemini when the user is clearly asking an informational question;
+  // 15. Generative AI Query Resolver (Multi-Provider AI Router: Groq / Gemini / Cloudflare)
+  // During an active booking flow, ONLY invoke AI when the user is clearly asking an informational question;
   // never intercept carrier clicks, booking confirmations, toggles, edits, weights, addresses, or amounts.
   if (session.step > STEPS.GREETING && session.step < STEPS.DONE) {
     const isCarrierClick = !!findCarrierQuoteMatch(session.carrierQuotes || [], msg);
@@ -793,14 +803,15 @@ const handleChat = async (req, res) => {
       session.messages.push({ role: 'user', content: message.trim() });
     }
 
-    // 📸⚡ GEMINI VISION / OCR: Handle Image Order Extraction
+    // 📸⚡ AI VISION / OCR: Handle Image Order Extraction via aiRouterService
     if (imageBase64) {
       let agentReply = '';
       const data = session.collectedData;
       try {
-        if (!process.env.GEMINI_API_KEY) {
-          console.warn('[AGENT] GEMINI_API_KEY is not configured in production environment.');
-          agentReply = '⚠️ *AI Vision Offline:* Gemini AI Vision is not yet configured in server environment variables (missing GEMINI_API_KEY in Render). Please set GEMINI_API_KEY in Render Environment Variables, or paste the text address directly.';
+        const providerStatus = aiRouterService.getProviderStatus();
+        if (!providerStatus.gemini || providerStatus.visionProvider === 'Not Configured') {
+          console.warn('[AGENT] AI Vision provider is not configured in server environment.');
+          agentReply = '⚠️ *AI Vision Offline:* AI Vision is not yet configured on the server. Please configure the vision provider in environment variables, or paste the text address directly.';
         } else {
           const aiOrder = await aiRouterService.extractOrderFromImage(imageBase64, imageMimeType);
           if (aiOrder && aiOrder.isOrder) {
