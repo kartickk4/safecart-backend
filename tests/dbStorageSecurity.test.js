@@ -375,3 +375,31 @@ test('7. connectDB handles missing MONGODB_URI safely without leaking credential
     if (origUri !== undefined) process.env.MONGODB_URI = origUri;
   }
 });
+
+test('8. connectDB refuses production MONGODB_URI when running in preview mode without separate PREVIEW_MONGODB_URI', async () => {
+  const origUri = process.env.MONGODB_URI;
+  const origPreview = process.env.RENDER_IS_PULL_REQUEST;
+  const origPreviewUri = process.env.PREVIEW_MONGODB_URI;
+  const origErr = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args.join(' '));
+
+  process.env.MONGODB_URI = 'mongodb+srv://prod-user:secret@prod.example.net/prod';
+  process.env.RENDER_IS_PULL_REQUEST = 'true';
+  delete process.env.PREVIEW_MONGODB_URI;
+
+  try {
+    delete require.cache[require.resolve('../src/config/db')];
+    const connectDB = require('../src/config/db');
+    await connectDB();
+    assert.ok(errors.some((m) => m.includes('Refusing to connect to production MONGODB_URI')));
+  } finally {
+    console.error = origErr;
+    if (origUri !== undefined) process.env.MONGODB_URI = origUri;
+    else delete process.env.MONGODB_URI;
+    if (origPreview !== undefined) process.env.RENDER_IS_PULL_REQUEST = origPreview;
+    else delete process.env.RENDER_IS_PULL_REQUEST;
+    if (origPreviewUri !== undefined) process.env.PREVIEW_MONGODB_URI = origPreviewUri;
+    else delete process.env.PREVIEW_MONGODB_URI;
+  }
+});
