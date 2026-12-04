@@ -141,6 +141,37 @@ const findReceiverUser = async (phone) => {
   return receiver;
 };
 
+const DASHBOARD_SHIPMENT_PROJECTION = [
+  '_id',
+  'shipmentId',
+  'senderId',
+  'receiverId',
+  'status',
+  'amount',
+  'createdAt',
+  'updatedAt',
+  'carrierSlug',
+  'carrierName',
+  'carrierPartner',
+  'pickupCarrier',
+  'receiverName',
+  'receiverPhone',
+  'city',
+  'awbCode',
+  'description',
+  'escrowStage',
+  'gatewayFeeDeducted',
+  'paymentMode',
+  'rtoProtectionEnabled',
+  'returnStatus',
+  'returnAwbCode',
+  'returnType',
+  'oldItemReceivedBySupplier',
+  'replacementItemDispatched',
+  'replacementPickupAwbCode',
+  'replacementApproved'
+].join(' ');
+
 /**
  * @desc    List shipments involving current user
  * @route   GET /api/v1/shipments
@@ -209,21 +240,29 @@ const getShipments = async (req, res) => {
     };
 
     // Server-Side High-Efficiency Pagination (bounded to prevent resource exhaustion while preserving full unpaginated lists up to 1000)
-    const totalCount = await Shipment.countDocuments(query);
     const page = Math.min(10000, Math.max(1, parseInt(req.query.page, 10) || 1));
     const parsedLimit = parseInt(req.query.limit, 10);
     const limit = req.query.limit !== undefined
       ? Math.min(100, Math.max(1, Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50))
       : (req.query.page !== undefined ? 20 : 1000);
 
+    const isDashboardView = String(req.query.view || '').toLowerCase() === 'dashboard';
+    const selectFields = isDashboardView
+      ? DASHBOARD_SHIPMENT_PROJECTION
+      : '-parcelPhoto -defectPhoto -shippingLabelPdfBase64';
+
     const skip = (page - 1) * limit;
     const shipmentQuery = Shipment.find(query)
-      .select('-parcelPhoto -defectPhoto')
+      .select(selectFields)
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit);
 
     const rawShipments = await shipmentQuery.lean();
+    // Skip redundant countDocuments query when page 1 already returned fewer docs than the limit
+    const totalCount = (page === 1 && rawShipments.length < limit)
+      ? rawShipments.length
+      : await Shipment.countDocuments(query);
     const shipments = rawShipments.map(s => {
       const enriched = {
         ...s,

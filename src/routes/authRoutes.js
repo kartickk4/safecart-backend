@@ -38,6 +38,7 @@ function loadMod(type, name) {
 const authController = loadModule('authController');
 const { protect } = loadMod('middleware', 'auth');
 const { validate } = loadMod('middleware', 'validate');
+const { spamGuard } = loadMod('middleware', 'spamGuard');
 const { createTokenBucketMiddleware, createEscalatingLockout } = loadMod('middleware', 'ipRateLimiter');
 const {
   signupSchema,
@@ -68,13 +69,13 @@ const authIpLockout = createEscalatingLockout({
 authController.setIpLockout?.(authIpLockout);
 
 const router = express.Router();
-router.post('/signup', authTokenBucket, validate(signupSchema), authController.signup);
-router.post('/login', authTokenBucket, authIpLockout.middleware, validate(loginSchema), authController.login);
-router.post('/send-otp', authTokenBucket, authIpLockout.middleware, validate(sendOtpSchema), authController.sendOtp);
+router.post('/signup', authTokenBucket, spamGuard(), validate(signupSchema), authController.signup);
+router.post('/login', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(loginSchema), authController.login);
+router.post('/send-otp', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(sendOtpSchema), authController.sendOtp);
 router.post('/verify-otp', authTokenBucket, authIpLockout.middleware, validate(verifyOtpSchema), authController.verifyOtp);
-router.post('/send-email-otp', authTokenBucket, authIpLockout.middleware, validate(sendEmailOtpSchema), authController.sendEmailOtp);
+router.post('/send-email-otp', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(sendEmailOtpSchema), authController.sendEmailOtp);
 router.post('/verify-email-otp', authTokenBucket, authIpLockout.middleware, validate(verifyEmailOtpSchema), authController.verifyEmailOtp);
-router.post('/forgot-password', authTokenBucket, authIpLockout.middleware, validate(forgotPasswordSchema), authController.forgotPassword);
+router.post('/forgot-password', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(forgotPasswordSchema), authController.forgotPassword);
 router.post('/reset-password', authTokenBucket, authIpLockout.middleware, validate(resetPasswordSchema), authController.resetPassword);
 router.post('/google', authTokenBucket, authController.googleAuth);
 router.post('/switch-role', protect, authController.switchRole);

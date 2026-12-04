@@ -22,6 +22,7 @@ function loadMod(type, name) {
 
 const rateLimit = require('express-rate-limit');
 const { getClientIp } = loadMod('middleware', 'ipRateLimiter');
+const { spamGuard } = loadMod('middleware', 'spamGuard');
 const { getTrackingByAwb, handleWebhook, handleBillingWebhook, getPublicTracking } = loadMod('controllers', 'trackingController');
 
 const publicTrackingLimiter = rateLimit({
@@ -47,7 +48,7 @@ const webhookLimiter = rateLimit({
 const router = express.Router();
 
 
-router.post('/public', publicTrackingLimiter, getPublicTracking);
+router.post('/public', publicTrackingLimiter, spamGuard(), getPublicTracking);
 router.get('/public', publicTrackingLimiter, getPublicTracking);
 router.get('/:awb', publicTrackingLimiter, getTrackingByAwb);
 router.post('/webhook/billing', webhookLimiter, handleBillingWebhook);

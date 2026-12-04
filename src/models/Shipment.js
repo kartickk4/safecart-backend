@@ -883,8 +883,13 @@ ShipmentSchema.index({ senderId: 1, confirmationWindowClosed: 1 });
 // Covers: Shipment.find({ senderId: { $in: ids }, returnStatus: { $in: [...] } })
 ShipmentSchema.index({ senderId: 1, returnStatus: 1 });
 
-// SINGLE — Receiver phone lookup (receiver shipment list, $or queries).
-ShipmentSchema.index({ receiverPhone: 1 });
+// COMPOSITE — Receiver ID + date sort (receiver shipment list, $or queries).
+// Covers: Shipment.find({ receiverId: { $in: ids } }).sort({ createdAt: -1 })
+ShipmentSchema.index({ receiverId: 1, createdAt: -1 });
+
+// COMPOSITE — Receiver phone + date sort (receiver shipment list, $or queries).
+// Also satisfies single-field { receiverPhone: 1 } queries via prefix.
+ShipmentSchema.index({ receiverPhone: 1, createdAt: -1 });
 
 // SINGLE — Status + date sort for admin dashboard and cron status filters.
 // Covers: Shipment.find({ status }).sort({ createdAt: -1 })

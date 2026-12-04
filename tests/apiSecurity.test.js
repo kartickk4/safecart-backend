@@ -201,3 +201,68 @@ test('6. Unauthenticated requests to protected APIs & rate limiters (429) work o
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('7. getShipments ?view=dashboard uses lightweight projection, skips countDocuments when < limit, and preserves receiver redaction', async () => {
+  const Shipment = require('../src/models/Shipment');
+  const User = require('../src/models/User');
+  const origUserFind = User.find;
+  const origCount = Shipment.countDocuments;
+  const origFind = Shipment.find;
+
+  let capturedSelect = null;
+  let countCalled = 0;
+  User.find = () => ({
+    select: () => ({ lean: async () => [{ _id: '507f1f77bcf86cd799439022' }] }),
+    lean: async () => [{ _id: '507f1f77bcf86cd799439022' }]
+  });
+  Shipment.countDocuments = async () => {
+    countCalled += 1;
+    return 1;
+  };
+  Shipment.find = () => ({
+    select: (fields) => {
+      capturedSelect = fields;
+      return {
+        sort: () => ({
+          skip: () => ({
+            limit: () => ({
+              lean: async () => ([{
+                _id: 'ship1',
+                shipmentId: 'SPL-1001-A',
+                senderId: '507f1f77bcf86cd799439011',
+                receiverId: '507f1f77bcf86cd799439022',
+                status: 'In Transit',
+                amount: 1200,
+                deliveryOtp: '1234',
+                netSellerPayout: 1100
+              }])
+            })
+          })
+        })
+      };
+    }
+  });
+
+  try {
+    const { getShipments } = require('../src/controllers/shipmentController');
+    const res = mockRes();
+    await getShipments({
+      user: { _id: '507f1f77bcf86cd799439022', email: 'buyer@test.com', isEmailVerified: true, role: 'Buyer' },
+      headers: {},
+      query: { view: 'dashboard', role: 'receiver' }
+    }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(countCalled, 0, 'countDocuments should be skipped when page 1 returns fewer docs than limit');
+    assert.equal(typeof capturedSelect, 'string');
+    assert.equal(capturedSelect.includes('shipmentId'), true);
+    assert.equal(capturedSelect.includes('shippingLabelPdfBase64'), false);
+    assert.equal(Array.isArray(res.body), true);
+    assert.equal(res.body.length, 1);
+    assert.equal(res.body[0].deliveryOtp, undefined, 'receiver redaction must still strip deliveryOtp');
+    assert.equal(res.body[0].netSellerPayout, undefined, 'receiver redaction must still strip netSellerPayout');
+  } finally {
+    User.find = origUserFind;
+    Shipment.countDocuments = origCount;
+    Shipment.find = origFind;
+  }
+});

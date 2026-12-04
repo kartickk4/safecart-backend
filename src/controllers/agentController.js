@@ -308,15 +308,13 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
     return {
       handled: true,
       reply:
-        `👋 Hello! I'm *SecureKaro AI Agent* 🚀 — your autonomous logistics partner & intelligent e-commerce problem solver.\n\n` +
-        `Here is what I can do for you:\n` +
-        `• 📦 *Book a Shipment* — Type parcel details in one go or step-by-step\n` +
-        `• 🔍 *Live Tracking* — Type *"track SPL-..."* or ask for your latest order status\n` +
-        `• 💰 *Wallet & Payouts* — Ask *"what is my balance?"* to view available & protected pipeline funds\n` +
-        `• 🔄 *Replacement Guide* — Ask *"how does replacement work?"* for our 4-step verified flow\n` +
-        `• 🛡️ *RTO & Dispute Protection* — Ask about rejected deliveries, damage claims or defect discounts\n` +
-        `• 🎁 *Referral Rewards* — Ask *"my referral code"* to check credits & invite merchants\n\n` +
-        `How can I assist you right now? Feel free to ask any question, or type *"Book shipment"* to start!`
+        `### SecureKaro AI Copilot\n` +
+        `I can help you book shipments, track parcels, and check wallet or protection details.\n\n` +
+        `• **Book a Shipment** — Share parcel details in one message, or say \`Book shipment\` to go step-by-step\n` +
+        `• **Live Tracking** — Ask \`track SPL-...\` or check your latest order status\n` +
+        `• **Wallet & Payouts** — Ask \`what is my balance?\` for available and in-transit funds\n` +
+        `• **Returns, RTO & Referrals** — Ask about replacement steps, RTO relief, or \`my referral code\`\n\n` +
+        `What would you like to do next?`
     };
   }
 
@@ -329,7 +327,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
       session.editingField = '';
       return {
         handled: true,
-        reply: `🛑 *Booking draft cancelled.*\n\nI'm ready for anything else! You can ask questions, track shipments, check your wallet, or type *"Book shipment"* whenever you're ready.`
+        reply: `**Booking draft cancelled.**\n\nYou can track an order, check your wallet balance, or type \`Book shipment\` anytime to start fresh.`
       };
     }
   }

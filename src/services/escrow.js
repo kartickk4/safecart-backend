@@ -1884,7 +1884,7 @@ const getSupplierMonthlyVolume = async (supplierId) => {
       { receiverPaidAt: { $gte: startOfMonth, $lte: endOfMonth } },
       { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
     ]
-  });
+  }).select('amount').lean();
 
   const currentMonthVolume = shipments.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
 
