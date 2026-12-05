@@ -29,6 +29,16 @@ if (!JWT_SECRET) {
   console.error('CRITICAL SECURITY ERROR: JWT_SECRET environment variable is not set. Server will not authenticate requests.');
 }
 
+const isGooglePhoneVerificationPending = (user, decoded = {}) => {
+  if (!user) return false;
+  const isGoogleUser =
+    decoded.scope === 'phone_verification' ||
+    decoded.phoneVerificationPending === true ||
+    user.authProvider === 'google' ||
+    (Boolean(user.googleId) && !user.phone);
+  return isGoogleUser && (!user.phone || user.isPhoneVerified !== true);
+};
+
 const protect = async (req, res, next) => {
   if (!JWT_SECRET) {
     return res.status(500).json({ error: 'Server misconfiguration: authentication service unavailable.' });
@@ -76,6 +86,36 @@ const protect = async (req, res, next) => {
         }
       }
 
+      // Enforce phone verification for Google-signup users before accessing dashboard/protected APIs
+      if (isGooglePhoneVerificationPending(req.user, decoded)) {
+        const cleanPath = (req.originalUrl || req.path || '').split('?')[0].replace(/\/+$/, '');
+        const method = (req.method || 'GET').toUpperCase();
+        const isGetAllowed = method === 'GET' && [
+          '/profile',
+          '/api/v1/profile',
+          '/auth/me',
+          '/api/v1/auth/me'
+        ].includes(cleanPath);
+        const isPostAllowed = (!req.method || method === 'POST') && [
+          '/profile/send-phone-otp',
+          '/api/v1/profile/send-phone-otp',
+          '/profile/verify-phone-otp',
+          '/api/v1/profile/verify-phone-otp',
+          '/auth/send-otp',
+          '/api/v1/auth/send-otp',
+          '/auth/verify-otp',
+          '/api/v1/auth/verify-otp',
+          '/auth/logout',
+          '/api/v1/auth/logout'
+        ].includes(cleanPath);
+        if (!isGetAllowed && !isPostAllowed) {
+          return res.status(403).json({
+            error: 'Phone verification is required to complete signup.',
+            requiresPhoneVerification: true
+          });
+        }
+      }
+
       return next();
     } catch (error) {
       // SECURITY: Do NOT log the token value itself
@@ -111,7 +151,12 @@ const optionalAuth = async (req, res, next) => {
         audience: 'securekaro-app'
       });
       const user = await User.findById(decoded.id).select('-passwordHash');
-      if (user && !user.isSuspended && (decoded.tokenVersion ?? 0) === (user.tokenVersion || 0)) {
+      if (
+        user &&
+        !user.isSuspended &&
+        !isGooglePhoneVerificationPending(user, decoded) &&
+        (decoded.tokenVersion ?? 0) === (user.tokenVersion || 0)
+      ) {
         req.user = user;
       }
     } catch (_) {

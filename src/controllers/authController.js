@@ -149,6 +149,28 @@ const generateAccessToken = (userOrId, tokenVersion = 0) => {
   });
 };
 
+// Helper: Generate short-lived scoped token for Google-signup users pending phone verification
+const generatePhoneVerificationToken = (userOrId, tokenVersion = 0) => {
+  let id = userOrId;
+  let version = tokenVersion;
+  if (userOrId && typeof userOrId === 'object' && userOrId._id) {
+    id = userOrId._id;
+    version = userOrId.tokenVersion !== undefined ? userOrId.tokenVersion : 0;
+  }
+  return jwt.sign({ id, tokenVersion: version, scope: 'phone_verification', phoneVerificationPending: true }, JWT_SECRET, {
+    expiresIn: '1h',
+    algorithm: 'HS256',
+    issuer: 'securekaro-api',
+    audience: 'securekaro-app'
+  });
+};
+
+const isGooglePhoneVerificationPending = (user) => {
+  if (!user) return false;
+  const isGoogleUser = user.authProvider === 'google' || (Boolean(user.googleId) && !user.phone);
+  return isGoogleUser && (!user.phone || user.isPhoneVerified !== true);
+};
+
 // Helper: Generate unique referral code in format SK-XXXXX
 const generateReferralCode = async () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // No O/0/1/I confusion
@@ -187,6 +209,7 @@ const formatUserResponse = (user, activeRole = null) => {
     platformType: user.platformType || 'independent',
     isEmailVerified: Boolean(user.isEmailVerified),
     isPhoneVerified: Boolean(user.isPhoneVerified),
+    requiresPhoneVerification: isGooglePhoneVerificationPending(user),
     referralCode: user.referralCode || '',
     referralCredits: user.referralCredits || 0,
     isAdmin: Boolean(user.isAdmin),
@@ -465,9 +488,14 @@ const sendOtp = async (req, res) => {
       `+91${last10}`
     ];
 
+    const hasAuthSession = Boolean(
+      req.headers.authorization ||
+      req.cookies?.token ||
+      req.cookies?.securekaro_token
+    );
     const isVerificationOnly = purpose === 'verification' ||
       purpose === 'bank_verification' ||
-      Boolean(req.headers.authorization);
+      hasAuthSession;
 
     // Only enforce duplicate user check for NEW SIGNUPS, never for verification on an existing account
     if (!isVerificationOnly) {
@@ -544,12 +572,13 @@ const sendOtp = async (req, res) => {
 const verifyOtp = async (req, res) => {
   let { phone, code, role, purpose, createIfNotFound } = req.body;
   if (typeof phone === 'object' && phone !== null) {
-    code = phone.code || code;
+    code = phone.code || phone.otp || code;
     role = phone.role || role;
     purpose = phone.purpose || purpose;
     createIfNotFound = phone.createIfNotFound !== undefined ? phone.createIfNotFound : createIfNotFound;
     phone = phone.phone;
   }
+  code = code || req.body.otp;
   role = role === 'Receiver' ? 'Receiver' : 'Supplier';
 
   if (!phone || !code) {
@@ -613,6 +642,64 @@ const verifyOtp = async (req, res) => {
     ];
 
     if (isVerificationOnly) {
+      const authHeader = req.headers.authorization;
+      const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+      const sessionToken = bearerToken || req.cookies?.token || req.cookies?.securekaro_token;
+      if (sessionToken) {
+        try {
+          const decoded = jwt.verify(sessionToken, JWT_SECRET, {
+            algorithms: ['HS256'],
+            issuer: 'securekaro-api',
+            audience: 'securekaro-app'
+          });
+          const authUser = decoded?.id ? await User.findById(decoded.id) : null;
+          if (authUser && (decoded.tokenVersion ?? 0) === (authUser.tokenVersion || 0)) {
+            const existingPhoneUsers = await User.find({
+              phone: { $in: phoneVariants },
+              role: authUser.role,
+              _id: { $ne: authUser._id }
+            });
+            for (const existing of existingPhoneUsers) {
+              const isPlaceholder = existing.email && (
+                existing.email.endsWith('@securekaro-otp.in') ||
+                existing.email.endsWith('@safecart-otp.in') ||
+                existing.email.includes('-otp.in')
+              );
+              if (isPlaceholder) {
+                await User.deleteOne({ _id: existing._id });
+              } else if (existing.email && existing.email.toLowerCase().trim() !== authUser.email?.toLowerCase().trim()) {
+                return res.status(400).json({ error: 'This mobile number is already registered and verified with another account.' });
+              }
+            }
+
+            authUser.phone = normalizedPhone;
+            authUser.isPhoneVerified = true;
+            await authUser.save();
+
+            if (authUser.email && authUser.isEmailVerified === true) {
+              await User.updateMany(
+                { email: authUser.email.toLowerCase().trim(), isEmailVerified: true, _id: { $ne: authUser._id } },
+                { $set: { phone: normalizedPhone, isPhoneVerified: true } }
+              );
+            }
+
+            const accessToken = generateAccessToken(authUser);
+            setAuthCookie(res, accessToken);
+
+            return res.json({
+              message: 'Phone verification code verified successfully',
+              verified: true,
+              isPhoneVerified: true,
+              phone: authUser.phone,
+              accessToken,
+              user: formatUserResponse(authUser)
+            });
+          }
+        } catch (_) {
+          // Invalid or expired session token; fall through to unauthenticated verification response
+        }
+      }
+
       return res.json({
         message: 'Phone verification code verified successfully',
         verified: true,
@@ -625,6 +712,11 @@ const verifyOtp = async (req, res) => {
     let isNew = false;
 
     if (!user) {
+      if (req.body.isSignUp === false || req.body.createIfNotFound === false) {
+        return res.status(401).json({
+          error: 'Invalid mobile number or account not found. Please check your number or Sign Up first.'
+        });
+      }
 
       if (!hasDpdpConsent(req.body)) {
         return res.status(400).json({
@@ -1170,6 +1262,7 @@ const googleAuth = async (req, res) => {
 
     let isVerified = false;
     let verifiedEmail = null;
+    let verifiedSub = null;
     const verifyReasons = [];
 
     for (const token of candidateTokens) {
@@ -1190,6 +1283,7 @@ const googleAuth = async (req, res) => {
           if (tokenEmail && tokenEmail === normalizedEmail && isEmailVerified && tokenAud === allowedGoogleClientId) {
             isVerified = true;
             verifiedEmail = tokenEmail;
+            verifiedSub = String(tokenData?.sub || '').trim() || null;
             break;
           }
           verifyReasons.push(`oauth:mismatch(aud=${tokenAud === allowedGoogleClientId},email=${tokenEmail === normalizedEmail},verified=${isEmailVerified})`);
@@ -1232,6 +1326,7 @@ const googleAuth = async (req, res) => {
               if (tokenEmail && tokenEmail === normalizedEmail && isEmailVerified && payload.sub) {
                 isVerified = true;
                 verifiedEmail = tokenEmail;
+                verifiedSub = String(payload.sub).trim();
                 break;
               }
               verifyReasons.push(`firebase:claim_mismatch(emailMatch=${tokenEmail === normalizedEmail},verified=${isEmailVerified},hasSub=${Boolean(payload.sub)})`);
@@ -1262,6 +1357,11 @@ const googleAuth = async (req, res) => {
     let isNewUser = false;
 
     if (!user) {
+      if (req.body.isSignUp === false) {
+        return res.status(401).json({
+          error: 'No account found for this Google email. Please check your email or Sign Up first.'
+        });
+      }
       if (!hasDpdpConsent(req.body)) {
         return res.status(400).json({
           error: 'DPDP Act Consent Required: Please confirm you are 18+ and agree to the Terms & Privacy Policy before creating an account.',
@@ -1280,20 +1380,25 @@ const googleAuth = async (req, res) => {
 
       const newReferralCode = await generateReferralCode();
 
+      const effectiveGoogleId = (googleId && String(googleId).trim()) || verifiedSub || '';
+
       user = await User.create({
         email: normalizedEmail,
         fullName: fullName || normalizedEmail.split('@')[0],
         avatarUrl: avatarUrl || '',
-        googleId: googleId || '',
+        googleId: effectiveGoogleId,
+        authProvider: 'google',
         passwordHash: dummyPassword,
         role: requestedRole || 'Supplier',
         isEmailVerified: true,
+        isPhoneVerified: false,
         referralCode: newReferralCode,
         referredBy: referrer ? referrer._id : null,
         consentRecord: buildConsentRecord(req)
       });
     } else {
-      if (!user.googleId && googleId) user.googleId = googleId;
+      const effectiveGoogleId = (googleId && String(googleId).trim()) || verifiedSub || '';
+      if (!user.googleId && effectiveGoogleId) user.googleId = effectiveGoogleId;
       if (!user.avatarUrl && avatarUrl) user.avatarUrl = avatarUrl;
       user.isEmailVerified = true;
       if (!user.referralCode) {
@@ -1313,12 +1418,16 @@ const googleAuth = async (req, res) => {
       }
     }
 
-    const accessToken = generateAccessToken(user);
+    const requiresPhoneVerification = isGooglePhoneVerificationPending(user);
+    const accessToken = requiresPhoneVerification
+      ? generatePhoneVerificationToken(user)
+      : generateAccessToken(user);
     setAuthCookie(res, accessToken);
 
     res.json({
       accessToken,
       isNewUser,
+      requiresPhoneVerification,
       user: formatUserResponse(user)
     });
   } catch (error) {
@@ -1474,6 +1583,20 @@ const switchRole = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Get current authenticated user
+ * @route   GET /api/v1/auth/me
+ * @access  Private (allows Google-signup users pending phone verification)
+ */
+const getMe = async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Not authorized' });
+  }
+  return res.json({
+    user: formatUserResponse(req.user)
+  });
+};
+
 module.exports = {
   setIpLockout,
   signup,
@@ -1486,6 +1609,7 @@ module.exports = {
   resetPassword,
   googleAuth,
   switchRole,
+  getMe,
   logout
 };
 

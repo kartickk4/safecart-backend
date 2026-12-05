@@ -78,6 +78,7 @@ router.post('/verify-email-otp', authTokenBucket, authIpLockout.middleware, vali
 router.post('/forgot-password', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(forgotPasswordSchema), authController.forgotPassword);
 router.post('/reset-password', authTokenBucket, authIpLockout.middleware, validate(resetPasswordSchema), authController.resetPassword);
 router.post('/google', authTokenBucket, authController.googleAuth);
+router.get('/me', protect, authController.getMe);
 router.post('/switch-role', protect, authController.switchRole);
 router.post('/logout', authController.logout);
 

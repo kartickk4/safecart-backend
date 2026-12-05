@@ -37,6 +37,7 @@ const verifyOtpSchema = z.object({
   otp: z.string().trim().length(6, 'OTP must be 6 digits').optional(),
   role: z.enum(['Supplier', 'Receiver']).optional(),
   purpose: z.string().optional(),
+  isSignUp: z.boolean().optional(),
   createIfNotFound: z.boolean().optional(),
   referralCode: z.string().optional(),
   fullName: z.string().trim().optional(),

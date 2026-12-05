@@ -114,6 +114,8 @@ const getProfile = async (req, res) => {
     if (userJson.bankDetails) userJson.bankDetails = maskBankDetails(userJson.bankDetails);
     userJson.totalShipments = totalShipments;
     userJson.shipmentsCount = totalShipments;
+    const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
+    userJson.requiresPhoneVerification = isGoogleUser && (!userJson.phone || userJson.isPhoneVerified !== true);
     res.json(userJson);
   } catch (error) {
     console.error('Get Profile Error:', error);
@@ -775,14 +777,19 @@ const verifyPhoneOtp = async (req, res) => {
       );
     }
 
+    const accessToken = generateAccessToken(user);
+    setAuthCookie(res, accessToken);
+
     const userResponse = user.toObject ? user.toObject() : { ...user };
     delete userResponse.passwordHash;
     if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
+    userResponse.requiresPhoneVerification = false;
 
     return res.json({
       message: 'Mobile number updated and verified successfully!',
       isPhoneVerified: true,
       phone: user.phone,
+      accessToken,
       user: userResponse
     });
   } catch (error) {
