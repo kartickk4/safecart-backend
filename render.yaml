@@ -110,4 +110,9 @@ services:
         sync: false
       - key: CLOUDFLARE_AI_ACCOUNT_ID
         sync: false
+      # Deepvue AI Live PAN Verification
+      - key: DEEPVUE_CLIENT_ID
+        sync: false
+      - key: DEEPVUE_CLIENT_SECRET
+        sync: false
 

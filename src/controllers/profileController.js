@@ -56,6 +56,7 @@ const WalletTransaction = loadMod('models', 'WalletTransaction');
 const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
 const kycVerificationService = loadMod('services', 'kycVerificationService');
 const aiRouterService = loadMod('services', 'aiRouterService');
+const deepvueService = loadMod('services', 'deepvueService');
 
 /**
  * @desc    Get current user profile details
@@ -1209,6 +1210,23 @@ const precheckPan = async (req, res, deps) => {
         extractedName,
         instruction: `The PAN number on the card (${extractedPanMasked}) does not match the PAN you entered. Check your entered PAN or retake with the matching PAN card.`
       });
+    }
+
+    const deepvueSvc = (deps && typeof deps === 'object' && deps.deepvueService)
+      ? deps.deepvueService
+      : deepvueService;
+    if (deepvueSvc && typeof deepvueSvc.verifyPanWithDeepvue === 'function') {
+      const deepvueResult = await deepvueSvc.verifyPanWithDeepvue(normalizedPan);
+      if (deepvueResult && deepvueResult.configured && deepvueResult.valid === false) {
+        return res.json({
+          success: false,
+          readable: true,
+          matchesEnteredPan: true,
+          extractedPanMasked,
+          extractedName,
+          instruction: 'This PAN number is invalid or does not exist in Income Tax records. Check your PAN and try again.'
+        });
+      }
     }
 
     return res.json({

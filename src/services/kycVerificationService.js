@@ -29,6 +29,7 @@ function loadMod(type, name) {
 const aadhaarQrService = require('./aadhaarQrService');
 const addressRtoService = require('./addressRtoService');
 const aiRouterService = require('./aiRouterService');
+const deepvueService = require('./deepvueService');
 const User = loadMod('models', 'User');
 
 const PAN_REGEX = /^[A-Z]{3}[ABCFGHLJPTF][A-Z]\d{4}[A-Z]$/;
@@ -217,6 +218,7 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   const qrSvc = deps.aadhaarQrService || aadhaarQrService;
   const aiSvc = deps.aiRouterService || aiRouterService;
   const rtoSvc = deps.addressRtoService || addressRtoService;
+  const deepvueSvc = deps.deepvueService || deepvueService;
   const UserModel = deps.User || User;
 
   if (!user || !user._id) {
@@ -257,6 +259,33 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     throw makeError(409, 'This PAN is already linked to another verified account.');
   }
 
+  // 2b. Live Income Tax / NSDL PAN verification (Deepvue AI)
+  let panRegistryVerified = false;
+  let panRegistryTransientError = false;
+  if (deepvueSvc && typeof deepvueSvc.verifyPanWithDeepvue === 'function') {
+    const panRegistryResult = await deepvueSvc.verifyPanWithDeepvue(panCheck.panNormalized);
+    if (panRegistryResult && panRegistryResult.configured) {
+      if (panRegistryResult.valid === false) {
+        throw makeError(400, panRegistryResult.error || 'PAN number does not exist or is inactive in Income Tax records.', {
+          checks: { panFormatValid: panCheck.validFormat, panSurnameMatch: panCheck.surnameMatch, panRegistryVerified: false }
+        });
+      }
+      if (panRegistryResult.valid === true) {
+        if (panRegistryResult.fullName) {
+          const registryNameMatch = matchNames(user.fullName, panRegistryResult.fullName);
+          if (!registryNameMatch.matched) {
+            throw makeError(400, 'PAN holder name in Income Tax records does not match your profile name.', {
+              checks: { panFormatValid: panCheck.validFormat, panSurnameMatch: panCheck.surnameMatch, panRegistryVerified: false }
+            });
+          }
+        }
+        panRegistryVerified = true;
+      } else if (panRegistryResult.transientError) {
+        panRegistryTransientError = true;
+      }
+    }
+  }
+
   // 3. Pickup address & pincode check via addressRtoService
   const addrObj = pickupAddress && typeof pickupAddress === 'object' ? pickupAddress : {};
   const cleanPincode = String(addrObj.pincode || payload.pickupPincode || user.pickupAddress?.pincode || user.pincode || '')
@@ -288,6 +317,9 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   let aadhaarChecksumValid;
   let qrSignatureVerified = false;
   const reviewReasons = [];
+  if (panRegistryTransientError) {
+    reviewReasons.push('Live PAN registry verification temporarily unavailable — queued for manual verification.');
+  }
 
   if (aadhaarQrRaw && String(aadhaarQrRaw).trim().length > 0) {
     try {
@@ -468,6 +500,7 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     checks: {
       panFormatValid: panCheck.validFormat,
       panSurnameMatch: panCheck.surnameMatch,
+      panRegistryVerified,
       aadhaarChecksumValid,
       qrSignatureVerified,
       nameMatchScore: nameMatch.score,
