@@ -7,6 +7,7 @@ const aadhaarQrService = require('../src/services/aadhaarQrService');
 const kycVerificationService = require('../src/services/kycVerificationService');
 const User = require('../src/models/User');
 const profileController = require('../src/controllers/profileController');
+const profileRoutes = require('../src/routes/profileRoutes');
 
 /**
  * Build a synthetic UIDAI Secure QR (V2/V3/V4) numeric payload signed with RSA-2048.
@@ -325,5 +326,233 @@ describe('User Schema & Profile Mass-Assignment Protection', () => {
     await profileController.updateProfile(req, res);
     assert.equal(statusCode, 403);
     assert.match(body.error, /KYC fields/i);
+  });
+});
+
+function createMockRes() {
+  const res = {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    }
+  };
+  return res;
+}
+
+describe('PAN Pre-Check Controller & Route (POST /api/v1/profile/kyc/precheck-pan)', () => {
+  const validImage = 'data:image/jpeg;base64,' + 'A'.repeat(120);
+  const verifiedUser = { _id: 'u1', isPhoneVerified: true, isEmailVerified: true };
+
+  it('registers POST /kyc/precheck-pan with auth and rate-limit middlewares', () => {
+    const layer = profileRoutes.stack.find(
+      (l) => l.route && l.route.path === '/kyc/precheck-pan' && l.route.methods.post
+    );
+    assert.ok(layer, 'Expected POST /kyc/precheck-pan route');
+    // Expect protect, kycTokenBucket, kycPrecheckLimiter, precheckPan
+    assert.ok(layer.route.stack.length >= 4, 'Expected auth + tokenBucket + rateLimiter + handler');
+  });
+
+  it('returns 401 when unauthenticated and 403 when phone or email is unverified', async () => {
+    const resUnauth = createMockRes();
+    await profileController.precheckPan({ body: {} }, resUnauth);
+    assert.equal(resUnauth.statusCode, 401);
+
+    const resUnverified = createMockRes();
+    await profileController.precheckPan(
+      { user: { _id: 'u1', isPhoneVerified: true, isEmailVerified: false }, body: {} },
+      resUnverified
+    );
+    assert.equal(resUnverified.statusCode, 403);
+  });
+
+  it('returns 400 on invalid PAN format or invalid base64 image', async () => {
+    const resBadPan = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'BADPAN', panImage: validImage } },
+      resBadPan
+    );
+    assert.equal(resBadPan.statusCode, 400);
+    assert.equal(resBadPan.body.success, false);
+    assert.ok(resBadPan.body.instruction);
+
+    const resBadImg = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: 'too-short' } },
+      resBadImg
+    );
+    assert.equal(resBadImg.statusCode, 400);
+    assert.equal(resBadImg.body.success, false);
+    assert.ok(resBadImg.body.instruction);
+  });
+
+  it('fails closed when AI extraction fails or throws', async () => {
+    const resFail = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resFail,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({ extracted: false, isValidDocument: false, error: 'timeout' })
+        }
+      }
+    );
+    assert.equal(resFail.statusCode, 200);
+    assert.equal(resFail.body.success, false);
+    assert.equal(resFail.body.readable, false);
+    assert.equal(resFail.body.matchesEnteredPan, false);
+    assert.match(resFail.body.instruction, /retake/i);
+
+    const resThrow = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resThrow,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => { throw new Error('network error'); }
+        }
+      }
+    );
+    assert.equal(resThrow.statusCode, 200);
+    assert.equal(resThrow.body.success, false);
+    assert.equal(resThrow.body.readable, false);
+  });
+
+  it('fails closed on tampered, blurry/cut-off, or wrong-document PAN images', async () => {
+    const resTamper = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resTamper,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: 'pan',
+            documentNumber: 'ABCPS1234F',
+            isLikelyTampered: true
+          })
+        }
+      }
+    );
+    assert.equal(resTamper.body.success, false);
+    assert.equal(resTamper.body.readable, false);
+    assert.match(resTamper.body.instruction, /screen capture|glare|edited/i);
+
+    const resBlurry = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resBlurry,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: false,
+            documentType: 'pan',
+            isLikelyTampered: false
+          })
+        }
+      }
+    );
+    assert.equal(resBlurry.body.success, false);
+    assert.equal(resBlurry.body.readable, false);
+    assert.match(resBlurry.body.instruction, /blurry|cut off|retake/i);
+  });
+
+  it('fails closed when extracted PAN does not match entered PAN', async () => {
+    const resMismatch = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resMismatch,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: 'pan',
+            documentNumber: 'XYZAB9876K',
+            fullName: 'RAHUL SHARMA',
+            isLikelyTampered: false,
+            confidence: 0.95
+          })
+        }
+      }
+    );
+    assert.equal(resMismatch.statusCode, 200);
+    assert.equal(resMismatch.body.success, false);
+    assert.equal(resMismatch.body.readable, true);
+    assert.equal(resMismatch.body.matchesEnteredPan, false);
+    assert.equal(resMismatch.body.extractedPanMasked, 'XY******6K');
+    assert.equal(resMismatch.body.extractedName, 'RAHUL SHARMA');
+    assert.match(resMismatch.body.instruction, /does not match/i);
+  });
+
+  it('succeeds when PAN card is readable and matches entered PAN', async () => {
+    const resOk = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'abcps1234f', panImage: validImage } },
+      resOk,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: 'pan',
+            documentNumber: 'ABCPS1234F',
+            fullName: 'RAHUL SHARMA',
+            isLikelyTampered: false,
+            confidence: 0.96
+          })
+        }
+      }
+    );
+    assert.equal(resOk.statusCode, 200);
+    assert.deepEqual(resOk.body, {
+      success: true,
+      readable: true,
+      matchesEnteredPan: true,
+      extractedPanMasked: 'AB******4F',
+      extractedName: 'RAHUL SHARMA',
+      instruction: 'PAN card is clear and matches your entered PAN.'
+    });
+  });
+
+  it('createShipment blocks users whose kycStatus is not verified (403 KYC_VERIFICATION_REQUIRED)', async () => {
+    const shipmentController = require('../src/controllers/shipmentController');
+    const req = {
+      user: {
+        _id: '507f1f77bcf86cd799439011',
+        phone: '9876543210',
+        isPhoneVerified: true,
+        kycStatus: 'unverified'
+      },
+      body: {
+        receiverName: 'Amit Kumar',
+        receiverPhone: '9876543211',
+        amount: 500
+      }
+    };
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      }
+    };
+
+    await shipmentController.createShipment(req, res);
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body?.code, 'KYC_VERIFICATION_REQUIRED');
+    assert.equal(res.body?.kycStatus, 'unverified');
   });
 });

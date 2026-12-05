@@ -55,6 +55,7 @@ const Shipment = loadMod('models', 'Shipment');
 const WalletTransaction = loadMod('models', 'WalletTransaction');
 const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
 const kycVerificationService = loadMod('services', 'kycVerificationService');
+const aiRouterService = loadMod('services', 'aiRouterService');
 
 /**
  * @desc    Get current user profile details
@@ -1080,6 +1081,158 @@ const verifyKyc = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Pre-check a captured PAN card image with Vision OCR before full KYC submission
+ * @route   POST /api/v1/profile/kyc/precheck-pan
+ * @access  Private (requires verified phone & email)
+ */
+const precheckPan = async (req, res, deps) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authorized' });
+    }
+    if (req.user.isPhoneVerified !== true || req.user.isEmailVerified !== true) {
+      return res.status(403).json({
+        error: 'Both phone number and email address must be verified before starting KYC verification.'
+      });
+    }
+
+    const { panNumber, panImage } = req.body || {};
+    const normalizedPan = String(panNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!kycVerificationService.PAN_REGEX.test(normalizedPan)) {
+      return res.status(400).json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName: '',
+        instruction: 'Enter a valid 10-character PAN number (e.g., ABCDE1234F) before capturing your PAN card.',
+        error: 'Invalid PAN format. Expected 10-character PAN (e.g., ABCDE1234F).'
+      });
+    }
+
+    const rawImage = typeof panImage === 'string' ? panImage.trim() : '';
+    const isDataUri = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(rawImage);
+    const isRawBase64 = !rawImage.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(rawImage);
+    const base64Payload = rawImage.includes(';base64,') ? rawImage.split(';base64,')[1].trim() : rawImage;
+    if (!rawImage || (!isDataUri && !isRawBase64) || base64Payload.length < 50 || rawImage.length > 10 * 1024 * 1024) {
+      return res.status(400).json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName: '',
+        instruction: 'Please capture a clear photo of your PAN card.',
+        error: 'Valid base64 PAN card image is required.'
+      });
+    }
+
+    const aiSvc = (deps && typeof deps === 'object' && deps.aiRouterService)
+      ? deps.aiRouterService
+      : aiRouterService;
+
+    let ocr = null;
+    try {
+      ocr = await aiSvc.extractKycDocumentFromImage(rawImage, 'pan');
+    } catch (ocrErr) {
+      console.warn('PAN precheck OCR error:', ocrErr && ocrErr.message ? ocrErr.message : ocrErr);
+      ocr = null;
+    }
+
+    // Fail closed if AI extraction fails or is unavailable
+    if (!ocr || typeof ocr !== 'object' || ocr.extracted !== true) {
+      return res.json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName: '',
+        instruction: 'Could not read your PAN card clearly. Hold the card steady in bright, even light without glare and retake.'
+      });
+    }
+
+    // Fail closed if tamper, screen moire, or digital overlay is detected
+    if (ocr.isLikelyTampered === true) {
+      return res.json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName: '',
+        instruction: 'Photo looks like a screen capture, heavy glare, or edited image. Place your physical PAN card on a flat surface in good light and retake.'
+      });
+    }
+
+    // Fail closed if document is invalid, wrong document type, blurry, or low confidence
+    if (
+      ocr.isValidDocument !== true ||
+      (ocr.documentType && ocr.documentType !== 'pan') ||
+      (typeof ocr.confidence === 'number' && ocr.confidence < 0.5)
+    ) {
+      const wrongDoc = ocr.documentType && ocr.documentType !== 'pan' && ocr.documentType !== 'unknown';
+      return res.json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName: '',
+        instruction: wrongDoc
+          ? 'This does not look like a PAN card. Please capture the front of your physical PAN card.'
+          : 'PAN card is blurry, cut off, or too dark to read. Fit all four corners inside the frame in bright light and retake.'
+      });
+    }
+
+    const extractedPan = String(ocr.documentNumber || '').trim().toUpperCase().replace(/\s+/g, '');
+    const extractedName = String(ocr.fullName || '').trim();
+
+    // Fail closed if 10-character PAN number could not be extracted cleanly
+    if (!kycVerificationService.PAN_REGEX.test(extractedPan)) {
+      return res.json({
+        success: false,
+        readable: false,
+        matchesEnteredPan: false,
+        extractedPanMasked: '',
+        extractedName,
+        instruction: 'Could not clearly read the 10-character PAN number on the card. Move closer so the PAN number is sharp and free of glare, then retake.'
+      });
+    }
+
+    const extractedPanMasked = kycVerificationService.maskPan(extractedPan);
+    const matchesEnteredPan = extractedPan === normalizedPan;
+
+    if (!matchesEnteredPan) {
+      return res.json({
+        success: false,
+        readable: true,
+        matchesEnteredPan: false,
+        extractedPanMasked,
+        extractedName,
+        instruction: `The PAN number on the card (${extractedPanMasked}) does not match the PAN you entered. Check your entered PAN or retake with the matching PAN card.`
+      });
+    }
+
+    return res.json({
+      success: true,
+      readable: true,
+      matchesEnteredPan: true,
+      extractedPanMasked,
+      extractedName,
+      instruction: 'PAN card is clear and matches your entered PAN.'
+    });
+  } catch (error) {
+    console.error('Precheck PAN Error:', error);
+    return res.status(500).json({
+      success: false,
+      readable: false,
+      matchesEnteredPan: false,
+      extractedPanMasked: '',
+      extractedName: '',
+      instruction: 'Unable to verify PAN card photo right now. Please retake and try again.',
+      error: 'Failed to pre-check PAN card.'
+    });
+  }
+};
+
 module.exports = {
   getProfile,
   updateProfile,
@@ -1091,5 +1244,6 @@ module.exports = {
   exportPersonalData,
   deleteAccount,
   getKycStatus,
-  verifyKyc
+  verifyKyc,
+  precheckPan
 };

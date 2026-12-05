@@ -424,6 +424,15 @@ const createShipment = async (req, res) => {
       });
     }
 
+    if (sender.kycStatus !== 'verified') {
+      return res.status(403).json({
+        error: 'Identity & Address KYC verification required',
+        code: 'KYC_VERIFICATION_REQUIRED',
+        kycStatus: sender.kycStatus || 'unverified',
+        message: 'Please complete PAN & Aadhaar KYC verification before booking your first shipment.'
+      });
+    }
+
     // Optional: If caller included bankDetails in payload, save it
     if (req.body.bankDetails && (req.body.bankDetails.accountNumber || req.body.bankDetails.upiId)) {
       sender.bankDetails = {
