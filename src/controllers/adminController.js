@@ -3442,7 +3442,8 @@ const getPendingFullKyc = async (req, res) => {
         panDocKey: u.kycFullDocs?.panDocKey || '',
         businessDocKey: u.kycFullDocs?.businessDocKey || '',
         businessDocType: u.kycFullDocs?.businessDocType || '',
-        bankDocKey: u.kycFullDocs?.bankDocKey || ''
+        bankDocKey: u.kycFullDocs?.bankDocKey || '',
+        selfieDocKey: u.kycFullDocs?.selfieDocKey || ''
       },
       pickupAddress: u.pickupAddress || null,
       city: u.city || '',
@@ -3474,9 +3475,9 @@ const getFullKycDocument = async (req, res) => {
       return res.status(400).json({ error: 'Invalid user ID' });
     }
 
-    const ALLOWED_DOC_FIELDS = ['panDocKey', 'businessDocKey', 'bankDocKey'];
+    const ALLOWED_DOC_FIELDS = ['panDocKey', 'businessDocKey', 'bankDocKey', 'selfieDocKey'];
     if (!ALLOWED_DOC_FIELDS.includes(docField)) {
-      return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, or bankDocKey.' });
+      return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, bankDocKey, or selfieDocKey.' });
     }
 
     const user = await User.findById(userId).select('kycFullDocs kycFullStatus').lean();
@@ -3562,7 +3563,8 @@ const reviewFullKyc = async (req, res) => {
     const docsToDelete = [
       user.kycFullDocs?.panDocKey,
       user.kycFullDocs?.businessDocKey,
-      user.kycFullDocs?.bankDocKey
+      user.kycFullDocs?.bankDocKey,
+      user.kycFullDocs?.selfieDocKey
     ].filter((k) => typeof k === 'string' && k.trim().length > 0);
 
     user.kycFullReviewedAt = new Date();
@@ -3589,7 +3591,8 @@ const reviewFullKyc = async (req, res) => {
       panDocKey: '',
       businessDocKey: '',
       businessDocType: user.kycFullDocs?.businessDocType || '',
-      bankDocKey: ''
+      bankDocKey: '',
+      selfieDocKey: ''
     };
 
     await user.save();

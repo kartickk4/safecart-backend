@@ -611,11 +611,13 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
   const panDocUri = normalizeKycDocumentDataUri(payload.panDocImage || payload.panImage, 'PAN card photo');
   const businessDocUri = normalizeKycDocumentDataUri(payload.businessDocImage, 'Udyam / Trade Licence photo');
   const bankDocUri = normalizeKycDocumentDataUri(payload.bankDocImage, 'Bank Passbook / Cancelled Cheque photo');
+  const selfieDocUri = normalizeKycDocumentDataUri(payload.selfieDocImage || payload.selfieImage, 'Live face selfie');
 
   const previousKeys = [
     user.kycFullDocs?.panDocKey,
     user.kycFullDocs?.businessDocKey,
-    user.kycFullDocs?.bankDocKey
+    user.kycFullDocs?.bankDocKey,
+    user.kycFullDocs?.selfieDocKey
   ].filter(Boolean);
 
   const uploadedKeys = [];
@@ -632,6 +634,10 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
     if (!bankUpload?.key) throw new Error('Failed to upload bank document to private storage.');
     uploadedKeys.push(bankUpload.key);
 
+    const selfieUpload = await r2Svc.uploadBase64ToR2(selfieDocUri, 'kyc-review-docs');
+    if (!selfieUpload?.key) throw new Error('Failed to upload live face selfie to private storage.');
+    uploadedKeys.push(selfieUpload.key);
+
     user.kycFullStatus = 'pending_review';
     user.kycFullSubmittedAt = new Date();
     user.kycFullReviewedAt = null;
@@ -641,7 +647,8 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
       panDocKey: panUpload.key,
       businessDocKey: businessUpload.key,
       businessDocType,
-      bankDocKey: bankUpload.key
+      bankDocKey: bankUpload.key,
+      selfieDocKey: selfieUpload.key
     };
     user.kycDpdpConsent = {
       consented: true,

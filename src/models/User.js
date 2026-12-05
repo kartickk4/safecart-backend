@@ -235,7 +235,8 @@ const UserSchema = new mongoose.Schema({
     panDocKey: { type: String, default: '' },
     businessDocKey: { type: String, default: '' },
     businessDocType: { type: String, enum: ['udyam', 'trade_licence', ''], default: '' },
-    bankDocKey: { type: String, default: '' }
+    bankDocKey: { type: String, default: '' },
+    selfieDocKey: { type: String, default: '' }
   },
   kycDpdpConsent: {
     consented: { type: Boolean, default: false },

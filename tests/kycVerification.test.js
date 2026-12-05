@@ -910,6 +910,7 @@ describe('Two-Tier KYC (Instant vs Normal/Full KYC, DPDP Consent, Private R2 Upl
         panDocImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
         businessDocImage: 'data:image/png;base64,' + 'B'.repeat(100),
         bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100),
+        selfieDocImage: 'data:image/jpeg;base64,' + 'E'.repeat(100),
         aadhaarFrontImage: 'data:image/jpeg;base64,' + 'D'.repeat(100)
       }
     };
@@ -921,7 +922,7 @@ describe('Two-Tier KYC (Instant vs Normal/Full KYC, DPDP Consent, Private R2 Upl
     assert.equal(res.body.kycTier, 'instant');
     assert.equal(res.body.kycFullStatus, 'pending_review');
     assert.equal(res.body.businessDocType, 'udyam');
-    assert.equal(uploadedFolders.length, 3);
+    assert.equal(uploadedFolders.length, 4);
     assert.ok(uploadedFolders.every((f) => f === 'kyc-review-docs'));
 
     assert.equal(savedUser.kycFullStatus, 'pending_review');
@@ -930,7 +931,8 @@ describe('Two-Tier KYC (Instant vs Normal/Full KYC, DPDP Consent, Private R2 Upl
       panDocKey: 'kyc-review-docs/doc-1.jpg',
       businessDocKey: 'kyc-review-docs/doc-2.jpg',
       businessDocType: 'udyam',
-      bankDocKey: 'kyc-review-docs/doc-3.jpg'
+      bankDocKey: 'kyc-review-docs/doc-3.jpg',
+      selfieDocKey: 'kyc-review-docs/doc-4.jpg'
     });
     // Never store public URLs or Aadhaar photos
     assert.equal(JSON.stringify(savedUser).includes('public.example.com'), false);
@@ -970,7 +972,8 @@ describe('Two-Tier KYC (Instant vs Normal/Full KYC, DPDP Consent, Private R2 Upl
           businessDocType: 'trade_licence',
           panDocImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
           businessDocImage: 'data:image/jpeg;base64,' + 'B'.repeat(100),
-          bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100)
+          bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100),
+          selfieDocImage: 'data:image/jpeg;base64,' + 'E'.repeat(100)
         },
         deps: { r2Service: mockR2 }
       }),
