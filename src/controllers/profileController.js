@@ -57,6 +57,7 @@ const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
 const kycVerificationService = loadMod('services', 'kycVerificationService');
 const aiRouterService = loadMod('services', 'aiRouterService');
 const deepvueService = loadMod('services', 'deepvueService');
+const aadhaarQrService = loadMod('services', 'aadhaarQrService');
 
 /**
  * @desc    Get current user profile details
@@ -1082,6 +1083,16 @@ const verifyKyc = async (req, res) => {
   }
 };
 
+function isValidBase64Image(rawImage) {
+  const raw = typeof rawImage === 'string' ? rawImage.trim() : '';
+  if (!raw || raw.length > 10 * 1024 * 1024) return false;
+  const isDataUri = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(raw);
+  const isRawBase64 = !raw.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(raw);
+  if (!isDataUri && !isRawBase64) return false;
+  const base64Payload = raw.includes(';base64,') ? raw.split(';base64,')[1].trim() : raw;
+  return base64Payload.length >= 50;
+}
+
 /**
  * @desc    Pre-check a captured PAN card image with Vision OCR before full KYC submission
  * @route   POST /api/v1/profile/kyc/precheck-pan
@@ -1113,10 +1124,7 @@ const precheckPan = async (req, res, deps) => {
     }
 
     const rawImage = typeof panImage === 'string' ? panImage.trim() : '';
-    const isDataUri = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(rawImage);
-    const isRawBase64 = !rawImage.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(rawImage);
-    const base64Payload = rawImage.includes(';base64,') ? rawImage.split(';base64,')[1].trim() : rawImage;
-    if (!rawImage || (!isDataUri && !isRawBase64) || base64Payload.length < 50 || rawImage.length > 10 * 1024 * 1024) {
+    if (!isValidBase64Image(rawImage)) {
       return res.status(400).json({
         success: false,
         readable: false,
@@ -1212,31 +1220,52 @@ const precheckPan = async (req, res, deps) => {
       });
     }
 
+    let panRegistryVerified = false;
+    let registryFullName = null;
     const deepvueSvc = (deps && typeof deps === 'object' && deps.deepvueService)
       ? deps.deepvueService
       : deepvueService;
     if (deepvueSvc && typeof deepvueSvc.verifyPanWithDeepvue === 'function') {
-      const deepvueResult = await deepvueSvc.verifyPanWithDeepvue(normalizedPan);
-      if (deepvueResult && deepvueResult.configured && deepvueResult.valid === false) {
-        return res.json({
-          success: false,
-          readable: true,
-          matchesEnteredPan: true,
-          extractedPanMasked,
-          extractedName,
-          instruction: 'This PAN number is invalid or does not exist in Income Tax records. Check your PAN and try again.'
-        });
+      try {
+        const deepvueResult = await deepvueSvc.verifyPanWithDeepvue(normalizedPan);
+        if (deepvueResult && deepvueResult.configured) {
+          if (deepvueResult.valid === false) {
+            return res.json({
+              success: false,
+              readable: true,
+              matchesEnteredPan: true,
+              extractedPanMasked,
+              extractedName,
+              panRegistryVerified: false,
+              instruction: 'This PAN number is invalid or does not exist in Income Tax records. Check your PAN and try again.'
+            });
+          }
+          if (deepvueResult.valid === true) {
+            panRegistryVerified = true;
+            registryFullName = deepvueResult.fullName ? String(deepvueResult.fullName).trim() : null;
+          }
+        }
+      } catch (dvErr) {
+        console.warn('PAN precheck Deepvue error:', dvErr && dvErr.message ? dvErr.message : dvErr);
       }
     }
 
-    return res.json({
+    const responsePayload = {
       success: true,
       readable: true,
       matchesEnteredPan: true,
       extractedPanMasked,
       extractedName,
       instruction: 'PAN card is clear and matches your entered PAN.'
-    });
+    };
+    if (panRegistryVerified) {
+      responsePayload.panRegistryVerified = true;
+      if (registryFullName) {
+        responsePayload.registryFullName = registryFullName;
+      }
+    }
+
+    return res.json(responsePayload);
   } catch (error) {
     console.error('Precheck PAN Error:', error);
     return res.status(500).json({
@@ -1248,6 +1277,213 @@ const precheckPan = async (req, res, deps) => {
       instruction: 'Unable to verify PAN card photo right now. Please retake and try again.',
       error: 'Failed to pre-check PAN card.'
     });
+  }
+};
+
+/**
+ * @desc    Pre-check Aadhaar Secure QR or front+back card photos before continuing KYC
+ * @route   POST /api/v1/profile/kyc/precheck-aadhaar
+ * @access  Private (requires verified phone & email)
+ */
+const precheckAadhaar = async (req, res, deps) => {
+  const emptyAadhaarResponse = (overrides = {}) => ({
+    success: false,
+    readable: false,
+    qrSignatureVerified: false,
+    extractedAadhaarMasked: '',
+    extractedName: '',
+    extractedDob: '',
+    extractedGender: '',
+    extractedAddress: '',
+    instruction: '',
+    ...overrides
+  });
+
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authorized' });
+    }
+    if (req.user.isPhoneVerified !== true || req.user.isEmailVerified !== true) {
+      return res.status(403).json({
+        error: 'Both phone number and email address must be verified before starting KYC verification.'
+      });
+    }
+
+    const { aadhaarQrRaw, aadhaarNumber, aadhaarFrontImage, aadhaarBackImage } = req.body || {};
+    const qrSvc = (deps && typeof deps === 'object' && deps.aadhaarQrService)
+      ? deps.aadhaarQrService
+      : aadhaarQrService;
+    const aiSvc = (deps && typeof deps === 'object' && deps.aiRouterService)
+      ? deps.aiRouterService
+      : aiRouterService;
+
+    const trimmedQr = typeof aadhaarQrRaw === 'string' ? aadhaarQrRaw.trim() : '';
+
+    // Mode 1: UIDAI Secure QR payload
+    if (trimmedQr.length > 0) {
+      let qrData = null;
+      try {
+        qrData = qrSvc.parseAadhaarSecureQr(trimmedQr);
+      } catch (_qrErr) {
+        return res.json(emptyAadhaarResponse({
+          instruction: 'Could not decode Aadhaar Secure QR code. Please scan the official UIDAI QR code on your Aadhaar card or e-Aadhaar.'
+        }));
+      }
+
+      const last4 = String(qrData.aadhaarLast4 || '').trim();
+      const extractedAadhaarMasked = last4 ? `XXXX-XXXX-${last4}` : '';
+      const extractedName = String(qrData.name || '').trim();
+      const extractedDob = String(qrData.dob || '').trim();
+      const extractedGender = String(qrData.gender || '').trim();
+      const extractedAddress = String(qrData.address || '').trim();
+      const qrSignatureVerified = Boolean(qrData.signatureVerified);
+
+      if (aadhaarNumber && String(aadhaarNumber).trim().length > 0) {
+        const cleanAadhaar = String(aadhaarNumber).replace(/[\s-]+/g, '');
+        if (!qrSvc.isValidAadhaarNumber(cleanAadhaar)) {
+          return res.status(400).json(emptyAadhaarResponse({
+            instruction: 'Enter a valid 12-digit Aadhaar number (Verhoeff checksum failed).',
+            error: 'Invalid 12-digit Aadhaar number.'
+          }));
+        }
+        if (last4 && cleanAadhaar.slice(-4) !== last4) {
+          return res.json(emptyAadhaarResponse({
+            readable: true,
+            qrSignatureVerified,
+            extractedAadhaarMasked,
+            extractedName,
+            extractedDob,
+            extractedGender,
+            extractedAddress,
+            instruction: `The Aadhaar QR (${extractedAadhaarMasked}) does not match the Aadhaar number you entered.`
+          }));
+        }
+      }
+
+      return res.json({
+        success: true,
+        readable: true,
+        qrSignatureVerified,
+        extractedAadhaarMasked,
+        extractedName,
+        extractedDob,
+        extractedGender,
+        extractedAddress,
+        instruction: qrSignatureVerified
+          ? 'Aadhaar Secure QR decoded and UIDAI signature verified.'
+          : 'Aadhaar Secure QR decoded. Please verify your details before continuing.'
+      });
+    }
+
+    // Mode 2: 12-digit Aadhaar number + front & back card images via Vision OCR
+    const cleanAadhaar = String(aadhaarNumber || '').replace(/[\s-]+/g, '');
+    if (!qrSvc.isValidAadhaarNumber(cleanAadhaar)) {
+      return res.status(400).json(emptyAadhaarResponse({
+        instruction: 'Enter a valid 12-digit Aadhaar number or scan your Aadhaar Secure QR code.',
+        error: 'Valid 12-digit Aadhaar number or Aadhaar Secure QR is required.'
+      }));
+    }
+
+    const rawFront = typeof aadhaarFrontImage === 'string' ? aadhaarFrontImage.trim() : '';
+    const rawBack = typeof aadhaarBackImage === 'string' ? aadhaarBackImage.trim() : '';
+    if (!isValidBase64Image(rawFront) || !isValidBase64Image(rawBack)) {
+      return res.status(400).json(emptyAadhaarResponse({
+        instruction: 'Please capture clear photos of both the front and back of your Aadhaar card.',
+        error: 'Valid base64 Aadhaar front and back images are required.'
+      }));
+    }
+
+    let frontOcr = null;
+    let backOcr = null;
+    try {
+      [frontOcr, backOcr] = await Promise.all([
+        aiSvc.extractKycDocumentFromImage(rawFront, 'aadhaar_front'),
+        aiSvc.extractKycDocumentFromImage(rawBack, 'aadhaar_back')
+      ]);
+    } catch (ocrErr) {
+      console.warn('Aadhaar precheck OCR error:', ocrErr && ocrErr.message ? ocrErr.message : ocrErr);
+      frontOcr = null;
+      backOcr = null;
+    }
+
+    if (!frontOcr || typeof frontOcr !== 'object' || frontOcr.extracted !== true) {
+      return res.json(emptyAadhaarResponse({
+        instruction: 'Could not read your Aadhaar front photo clearly. Hold the card steady in bright, even light without glare and retake.'
+      }));
+    }
+
+    if (frontOcr.isLikelyTampered === true || backOcr?.isLikelyTampered === true) {
+      return res.json(emptyAadhaarResponse({
+        instruction: 'Photo looks like a screen capture, heavy glare, or edited image. Place your physical Aadhaar card on a flat surface in good light and retake.'
+      }));
+    }
+
+    if (
+      frontOcr.isValidDocument !== true ||
+      (frontOcr.documentType && frontOcr.documentType !== 'aadhaar_front') ||
+      (typeof frontOcr.confidence === 'number' && frontOcr.confidence < 0.5)
+    ) {
+      const wrongDoc = frontOcr.documentType && frontOcr.documentType !== 'aadhaar_front' && frontOcr.documentType !== 'unknown';
+      return res.json(emptyAadhaarResponse({
+        instruction: wrongDoc
+          ? 'Front photo does not look like an Aadhaar card front. Please capture the front side of your physical Aadhaar card.'
+          : 'Aadhaar front photo is blurry, cut off, or too dark to read. Fit all four corners inside the frame and retake.'
+      }));
+    }
+
+    if (
+      !backOcr ||
+      typeof backOcr !== 'object' ||
+      backOcr.extracted !== true ||
+      backOcr.isValidDocument !== true ||
+      (backOcr.documentType && backOcr.documentType !== 'aadhaar_back') ||
+      (typeof backOcr.confidence === 'number' && backOcr.confidence < 0.5)
+    ) {
+      const wrongBack = backOcr?.documentType && backOcr.documentType !== 'aadhaar_back' && backOcr.documentType !== 'unknown';
+      return res.json(emptyAadhaarResponse({
+        instruction: wrongBack
+          ? 'Back photo does not look like an Aadhaar card back. Please capture the address side of your physical Aadhaar card.'
+          : 'Aadhaar back photo is blurry, cut off, or unreadable. Fit all four corners inside the frame in bright light and retake.'
+      }));
+    }
+
+    const last4 = cleanAadhaar.slice(-4);
+    const extractedAadhaarMasked = `XXXX-XXXX-${last4}`;
+    const ocrDigits = String(frontOcr.documentNumber || '').replace(/\D/g, '');
+    const extractedName = String(frontOcr.fullName || '').trim();
+    const extractedDob = String(frontOcr.dob || '').trim();
+    const extractedGender = String(frontOcr.gender || '').trim();
+    const extractedAddress = String(backOcr.address || frontOcr.address || '').trim();
+
+    if (ocrDigits.length >= 4 && ocrDigits.slice(-4) !== last4) {
+      return res.json(emptyAadhaarResponse({
+        readable: true,
+        extractedAadhaarMasked: `XXXX-XXXX-${ocrDigits.slice(-4)}`,
+        extractedName,
+        extractedDob,
+        extractedGender,
+        extractedAddress,
+        instruction: `The Aadhaar number on the card (XXXX-XXXX-${ocrDigits.slice(-4)}) does not match the Aadhaar number you entered.`
+      }));
+    }
+
+    return res.json({
+      success: true,
+      readable: true,
+      qrSignatureVerified: false,
+      extractedAadhaarMasked,
+      extractedName,
+      extractedDob,
+      extractedGender,
+      extractedAddress,
+      instruction: 'Aadhaar card photos are clear and match your entered Aadhaar number.'
+    });
+  } catch (error) {
+    console.error('Precheck Aadhaar Error:', error);
+    return res.status(500).json(emptyAadhaarResponse({
+      instruction: 'Unable to verify Aadhaar details right now. Please retake and try again.',
+      error: 'Failed to pre-check Aadhaar.'
+    }));
   }
 };
 
@@ -1263,5 +1499,6 @@ module.exports = {
   deleteAccount,
   getKycStatus,
   verifyKyc,
-  precheckPan
+  precheckPan,
+  precheckAadhaar
 };

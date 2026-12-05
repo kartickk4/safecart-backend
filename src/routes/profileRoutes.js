@@ -33,7 +33,8 @@ const {
   deleteAccount,
   getKycStatus,
   verifyKyc,
-  precheckPan
+  precheckPan,
+  precheckAadhaar
 } = loadMod('controllers', 'profileController');
 const { protect } = loadMod('middleware', 'auth');
 const { createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
@@ -125,6 +126,9 @@ router.route('/kyc/status')
 
 router.route('/kyc/precheck-pan')
   .post(protect, kycTokenBucket, kycPrecheckLimiter, precheckPan);
+
+router.route('/kyc/precheck-aadhaar')
+  .post(protect, kycTokenBucket, kycPrecheckLimiter, precheckAadhaar);
 
 router.route('/kyc/verify')
   .post(protect, kycTokenBucket, kycStrictLimiter, verifyKyc);

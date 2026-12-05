@@ -522,6 +522,248 @@ describe('PAN Pre-Check Controller & Route (POST /api/v1/profile/kyc/precheck-pa
     });
   });
 
+  it('returns panRegistryVerified and registryFullName when Deepvue is configured and valid, and fails closed when invalid', async () => {
+    const resDeepvueOk = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resDeepvueOk,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: 'pan',
+            documentNumber: 'ABCPS1234F',
+            fullName: 'RAHUL SHARMA',
+            isLikelyTampered: false,
+            confidence: 0.96
+          })
+        },
+        deepvueService: {
+          verifyPanWithDeepvue: async () => ({
+            configured: true,
+            valid: true,
+            fullName: 'RAHUL SURESH SHARMA'
+          })
+        }
+      }
+    );
+    assert.equal(resDeepvueOk.statusCode, 200);
+    assert.deepEqual(resDeepvueOk.body, {
+      success: true,
+      readable: true,
+      matchesEnteredPan: true,
+      extractedPanMasked: 'AB******4F',
+      extractedName: 'RAHUL SHARMA',
+      panRegistryVerified: true,
+      registryFullName: 'RAHUL SURESH SHARMA',
+      instruction: 'PAN card is clear and matches your entered PAN.'
+    });
+
+    const resDeepvueInvalid = createMockRes();
+    await profileController.precheckPan(
+      { user: verifiedUser, body: { panNumber: 'ABCPS1234F', panImage: validImage } },
+      resDeepvueInvalid,
+      {
+        aiRouterService: {
+          extractKycDocumentFromImage: async () => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: 'pan',
+            documentNumber: 'ABCPS1234F',
+            fullName: 'RAHUL SHARMA',
+            isLikelyTampered: false,
+            confidence: 0.96
+          })
+        },
+        deepvueService: {
+          verifyPanWithDeepvue: async () => ({
+            configured: true,
+            valid: false
+          })
+        }
+      }
+    );
+    assert.equal(resDeepvueInvalid.statusCode, 200);
+    assert.equal(resDeepvueInvalid.body.success, false);
+    assert.equal(resDeepvueInvalid.body.panRegistryVerified, false);
+    assert.match(resDeepvueInvalid.body.instruction, /invalid or does not exist/i);
+  });
+});
+
+describe('Aadhaar Pre-Check Controller & Route (POST /api/v1/profile/kyc/precheck-aadhaar)', () => {
+  const validImage = 'data:image/jpeg;base64,' + 'A'.repeat(120);
+  const verifiedUser = { _id: 'u1', isPhoneVerified: true, isEmailVerified: true };
+
+  it('registers POST /kyc/precheck-aadhaar with auth and rate-limit middlewares', () => {
+    const layer = profileRoutes.stack.find(
+      (l) => l.route && l.route.path === '/kyc/precheck-aadhaar' && l.route.methods.post
+    );
+    assert.ok(layer, 'Expected POST /kyc/precheck-aadhaar route');
+    assert.ok(layer.route.stack.length >= 4, 'Expected auth + tokenBucket + rateLimiter + handler');
+  });
+
+  it('returns 401 when unauthenticated and 403 when phone or email is unverified', async () => {
+    const resUnauth = createMockRes();
+    await profileController.precheckAadhaar({ body: {} }, resUnauth);
+    assert.equal(resUnauth.statusCode, 401);
+
+    const resUnverified = createMockRes();
+    await profileController.precheckAadhaar(
+      { user: { _id: 'u1', isPhoneVerified: true, isEmailVerified: false }, body: {} },
+      resUnverified
+    );
+    assert.equal(resUnverified.statusCode, 403);
+  });
+
+  it('returns 400 when neither valid QR nor valid 12-digit Aadhaar + front/back images are provided', async () => {
+    const resBadNum = createMockRes();
+    await profileController.precheckAadhaar(
+      { user: verifiedUser, body: { aadhaarNumber: '123456789012', aadhaarFrontImage: validImage, aadhaarBackImage: validImage } },
+      resBadNum
+    );
+    assert.equal(resBadNum.statusCode, 400);
+    assert.equal(resBadNum.body.success, false);
+
+    const resMissingImgs = createMockRes();
+    await profileController.precheckAadhaar(
+      {
+        user: verifiedUser,
+        body: { aadhaarNumber: '234567890127', aadhaarFrontImage: 'short', aadhaarBackImage: validImage }
+      },
+      resMissingImgs,
+      { aadhaarQrService: { isValidAadhaarNumber: () => true } }
+    );
+    assert.equal(resMissingImgs.statusCode, 400);
+    assert.equal(resMissingImgs.body.success, false);
+  });
+
+  it('decodes UIDAI Secure QR and returns structured Aadhaar details', async () => {
+    const qrPayload = buildSyntheticSecureQr({
+      referenceId: '987620260101120000123',
+      name: 'Rahul Sharma',
+      dob: '15-08-1995',
+      gender: 'M',
+      house: '42B',
+      street: 'Janpath Road',
+      district: 'New Delhi',
+      state: 'Delhi',
+      pincode: '110001'
+    });
+
+    const resQr = createMockRes();
+    await profileController.precheckAadhaar(
+      { user: verifiedUser, body: { aadhaarQrRaw: qrPayload } },
+      resQr
+    );
+    assert.equal(resQr.statusCode, 200);
+    assert.equal(resQr.body.success, true);
+    assert.equal(resQr.body.readable, true);
+    assert.equal(resQr.body.qrSignatureVerified, false);
+    assert.equal(resQr.body.extractedAadhaarMasked, 'XXXX-XXXX-9876');
+    assert.equal(resQr.body.extractedName, 'Rahul Sharma');
+    assert.equal(resQr.body.extractedDob, '15-08-1995');
+    assert.equal(resQr.body.extractedGender, 'M');
+    assert.match(resQr.body.extractedAddress, /Janpath Road/);
+
+    const resBadQr = createMockRes();
+    await profileController.precheckAadhaar(
+      { user: verifiedUser, body: { aadhaarQrRaw: 'not-a-valid-uidai-qr' } },
+      resBadQr
+    );
+    assert.equal(resBadQr.statusCode, 200);
+    assert.equal(resBadQr.body.success, false);
+    assert.equal(resBadQr.body.readable, false);
+    assert.match(resBadQr.body.instruction, /Secure QR/i);
+  });
+
+  it('extracts Aadhaar details from front+back images via OCR and fails closed on mismatch or tamper', async () => {
+    const resOk = createMockRes();
+    await profileController.precheckAadhaar(
+      {
+        user: verifiedUser,
+        body: {
+          aadhaarNumber: '2345 6789 9876',
+          aadhaarFrontImage: validImage,
+          aadhaarBackImage: validImage
+        }
+      },
+      resOk,
+      {
+        aadhaarQrService: { isValidAadhaarNumber: () => true },
+        aiRouterService: {
+          extractKycDocumentFromImage: async (_img, docType) => {
+            if (docType === 'aadhaar_front') {
+              return {
+                extracted: true,
+                isValidDocument: true,
+                documentType: 'aadhaar_front',
+                documentNumber: '9876',
+                fullName: 'RAHUL SHARMA',
+                dob: '15/08/1995',
+                gender: 'MALE',
+                isLikelyTampered: false,
+                confidence: 0.94
+              };
+            }
+            return {
+              extracted: true,
+              isValidDocument: true,
+              documentType: 'aadhaar_back',
+              address: '42B Janpath Road, New Delhi 110001',
+              isLikelyTampered: false,
+              confidence: 0.92
+            };
+          }
+        }
+      }
+    );
+    assert.equal(resOk.statusCode, 200);
+    assert.deepEqual(resOk.body, {
+      success: true,
+      readable: true,
+      qrSignatureVerified: false,
+      extractedAadhaarMasked: 'XXXX-XXXX-9876',
+      extractedName: 'RAHUL SHARMA',
+      extractedDob: '15/08/1995',
+      extractedGender: 'MALE',
+      extractedAddress: '42B Janpath Road, New Delhi 110001',
+      instruction: 'Aadhaar card photos are clear and match your entered Aadhaar number.'
+    });
+
+    const resMismatch = createMockRes();
+    await profileController.precheckAadhaar(
+      {
+        user: verifiedUser,
+        body: {
+          aadhaarNumber: '234567899876',
+          aadhaarFrontImage: validImage,
+          aadhaarBackImage: validImage
+        }
+      },
+      resMismatch,
+      {
+        aadhaarQrService: { isValidAadhaarNumber: () => true },
+        aiRouterService: {
+          extractKycDocumentFromImage: async (_img, docType) => ({
+            extracted: true,
+            isValidDocument: true,
+            documentType: docType,
+            documentNumber: docType === 'aadhaar_front' ? '1111' : null,
+            fullName: 'RAHUL SHARMA',
+            address: 'Delhi',
+            isLikelyTampered: false,
+            confidence: 0.95
+          })
+        }
+      }
+    );
+    assert.equal(resMismatch.statusCode, 200);
+    assert.equal(resMismatch.body.success, false);
+    assert.equal(resMismatch.body.readable, true);
+    assert.match(resMismatch.body.instruction, /does not match/i);
+  });
+
   it('createShipment blocks users whose kycStatus is not verified (403 KYC_VERIFICATION_REQUIRED)', async () => {
     const shipmentController = require('../src/controllers/shipmentController');
     const req = {
