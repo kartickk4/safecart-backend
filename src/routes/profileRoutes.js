@@ -33,6 +33,7 @@ const {
   deleteAccount,
   getKycStatus,
   verifyKyc,
+  submitFullKyc,
   precheckPan,
   precheckAadhaar
 } = loadMod('controllers', 'profileController');
@@ -132,5 +133,8 @@ router.route('/kyc/precheck-aadhaar')
 
 router.route('/kyc/verify')
   .post(protect, kycTokenBucket, kycStrictLimiter, verifyKyc);
+
+router.route('/kyc/full')
+  .post(protect, kycTokenBucket, kycStrictLimiter, submitFullKyc);
 
 module.exports = router;

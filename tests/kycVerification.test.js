@@ -194,6 +194,7 @@ describe('KYC Verification Service (PAN, Fuzzy Match, Hashing, Fail-Closed Orche
         () => kycVerificationService.verifyUserKyc({
           user: { _id: 'u1', fullName: 'Rahul Sharma', isPhoneVerified: true, isEmailVerified: true },
           payload: {
+            agreedToKycDpdpConsent: true,
             panNumber: 'ABCPS1234F',
             panImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
             selfieImage: 'data:image/jpeg;base64,' + 'B'.repeat(100)
@@ -208,7 +209,7 @@ describe('KYC Verification Service (PAN, Fuzzy Match, Hashing, Fail-Closed Orche
     }
   });
 
-  it('verifies full_cryptographic KYC with valid RSA Secure QR + Vision OCR + Selfie, without storing raw Aadhaar or images', async () => {
+  it('verifies instant KYC with valid RSA Secure QR + Vision OCR + Selfie + DPDP consent, without storing raw Aadhaar or images', async () => {
     const prevSecret = process.env.JWT_SECRET;
     const prevPem = process.env.UIDAI_PUBLIC_KEYS_PEM;
     process.env.JWT_SECRET = 'test-kyc-secret-key';
@@ -236,6 +237,7 @@ describe('KYC Verification Service (PAN, Fuzzy Match, Hashing, Fail-Closed Orche
       const result = await kycVerificationService.verifyUserKyc({
         user: userDoc,
         payload: {
+          agreedToKycDpdpConsent: true,
           panNumber: 'ABCPS1234F',
           panImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
           aadhaarQrRaw: qrRaw,
@@ -273,12 +275,14 @@ describe('KYC Verification Service (PAN, Fuzzy Match, Hashing, Fail-Closed Orche
       });
 
       assert.equal(result.kycStatus, 'verified');
-      assert.equal(result.kycTier, 'full_cryptographic');
+      assert.equal(result.kycTier, 'instant');
       assert.equal(result.kycQrSignatureVerified, true);
       assert.equal(result.kycPanMasked, 'AB******4F');
       assert.equal(result.kycAadhaarLast4, '9876');
       assert.ok(savedUser.kycPanHash);
       assert.ok(savedUser.kycAadhaarHash);
+      assert.equal(savedUser.kycDpdpConsent?.consented, true);
+      assert.ok(savedUser.kycDpdpConsent?.consentedAt instanceof Date);
       assert.equal(savedUser.panImage, undefined);
       assert.equal(savedUser.selfieImage, undefined);
       assert.equal(savedUser.aadhaarNumber, undefined);
@@ -796,5 +800,221 @@ describe('Aadhaar Pre-Check Controller & Route (POST /api/v1/profile/kyc/prechec
     assert.equal(res.statusCode, 403);
     assert.equal(res.body?.code, 'KYC_VERIFICATION_REQUIRED');
     assert.equal(res.body?.kycStatus, 'unverified');
+  });
+});
+
+describe('Two-Tier KYC (Instant vs Normal/Full KYC, DPDP Consent, Private R2 Upload)', () => {
+  it('defines updated User schema enums and fields for two-tier KYC & DPDP consent', () => {
+    const tierEnum = User.schema.path('kycTier').options.enum;
+    const fullStatusEnum = User.schema.path('kycFullStatus').options.enum;
+    const bizTypeEnum = User.schema.path('kycFullDocs.businessDocType').options.enum;
+
+    assert.deepEqual(tierEnum, ['none', 'instant', 'full']);
+    assert.deepEqual(fullStatusEnum, ['none', 'pending_review', 'approved', 'rejected']);
+    assert.deepEqual(bizTypeEnum, ['udyam', 'trade_licence', '']);
+    assert.ok(User.schema.path('kycDpdpConsent.consented'));
+    assert.ok(User.schema.path('kycDpdpConsent.consentedAt'));
+    assert.ok(User.schema.path('kycFullDocs.panDocKey'));
+    assert.ok(User.schema.path('kycFullDocs.businessDocKey'));
+    assert.ok(User.schema.path('kycFullDocs.bankDocKey'));
+  });
+
+  it('requires explicit agreedToKycDpdpConsent: true in verifyUserKyc (Instant KYC)', async () => {
+    await assert.rejects(
+      () => kycVerificationService.verifyUserKyc({
+        user: { _id: 'u1', fullName: 'Rahul Sharma', isPhoneVerified: true, isEmailVerified: true },
+        payload: {
+          panNumber: 'ABCPS1234F',
+          panImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
+          selfieImage: 'data:image/jpeg;base64,' + 'B'.repeat(100)
+        }
+      }),
+      (err) => err.statusCode === 400 && /DPDP/i.test(err.message)
+    );
+  });
+
+  it('registers POST /kyc/full with auth and rate-limit middlewares', () => {
+    const fullLayer = profileRoutes.stack.find(
+      (layer) => layer.route && layer.route.path === '/kyc/full' && layer.route.methods.post
+    );
+    assert.ok(fullLayer, 'Expected POST /kyc/full route to be registered');
+    assert.ok(fullLayer.route.stack.length >= 3, 'Expected protect + rate limiters + handler');
+  });
+
+  it('submitFullKyc requires DPDP consent and Instant KYC verified before uploading docs', async () => {
+    const userDoc = {
+      _id: 'u1',
+      isPhoneVerified: true,
+      isEmailVerified: true,
+      kycStatus: 'unverified',
+      kycTier: 'none'
+    };
+
+    await assert.rejects(
+      () => kycVerificationService.submitFullKyc({
+        user: userDoc,
+        payload: { agreedToKycDpdpConsent: false }
+      }),
+      (err) => err.statusCode === 400 && /DPDP/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () => kycVerificationService.submitFullKyc({
+        user: userDoc,
+        payload: {
+          agreedToKycDpdpConsent: true,
+          businessDocType: 'udyam',
+          panDocImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
+          businessDocImage: 'data:image/jpeg;base64,' + 'B'.repeat(100),
+          bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100)
+        }
+      }),
+      (err) => err.statusCode === 403 && err.extra?.requiresInstantKyc === true
+    );
+  });
+
+  it('submitFullKyc uploads ONLY PAN, Udyam/Trade Licence, and Bank Passbook to private R2 (never Aadhaar, never public URLs)', async () => {
+    let savedUser = null;
+    const uploadedFolders = [];
+    const userDoc = {
+      _id: 'u1',
+      fullName: 'Rahul Sharma',
+      isPhoneVerified: true,
+      isEmailVerified: true,
+      kycStatus: 'verified',
+      kycTier: 'instant',
+      kycFullStatus: 'none',
+      save: async function save() {
+        savedUser = { ...this };
+      }
+    };
+
+    let counter = 0;
+    const mockR2 = {
+      uploadBase64ToR2: async (dataUri, folder) => {
+        counter += 1;
+        uploadedFolders.push(folder);
+        return {
+          key: `${folder}/doc-${counter}.jpg`,
+          url: `https://public.example.com/${folder}/doc-${counter}.jpg`
+        };
+      },
+      deleteFromR2: async () => {}
+    };
+
+    const req = {
+      user: userDoc,
+      body: {
+        agreedToKycDpdpConsent: true,
+        businessDocType: 'udyam',
+        panDocImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
+        businessDocImage: 'data:image/png;base64,' + 'B'.repeat(100),
+        bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100),
+        aadhaarFrontImage: 'data:image/jpeg;base64,' + 'D'.repeat(100)
+      }
+    };
+    const res = createMockRes();
+    await profileController.submitFullKyc(req, res, { r2Service: mockR2 });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.kycTier, 'instant');
+    assert.equal(res.body.kycFullStatus, 'pending_review');
+    assert.equal(res.body.businessDocType, 'udyam');
+    assert.equal(uploadedFolders.length, 3);
+    assert.ok(uploadedFolders.every((f) => f === 'kyc-review-docs'));
+
+    assert.equal(savedUser.kycFullStatus, 'pending_review');
+    assert.ok(savedUser.kycFullSubmittedAt instanceof Date);
+    assert.deepEqual(savedUser.kycFullDocs, {
+      panDocKey: 'kyc-review-docs/doc-1.jpg',
+      businessDocKey: 'kyc-review-docs/doc-2.jpg',
+      businessDocType: 'udyam',
+      bankDocKey: 'kyc-review-docs/doc-3.jpg'
+    });
+    // Never store public URLs or Aadhaar photos
+    assert.equal(JSON.stringify(savedUser).includes('public.example.com'), false);
+    assert.equal(savedUser.aadhaarFrontImage, undefined);
+    assert.equal(savedUser.kycDpdpConsent?.consented, true);
+  });
+
+  it('submitFullKyc cleans up uploaded R2 objects if a subsequent upload fails', async () => {
+    const deletedKeys = [];
+    const userDoc = {
+      _id: 'u1',
+      isPhoneVerified: true,
+      isEmailVerified: true,
+      kycStatus: 'verified',
+      kycTier: 'instant',
+      kycFullStatus: 'none',
+      save: async () => {}
+    };
+
+    let calls = 0;
+    const mockR2 = {
+      uploadBase64ToR2: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error('R2 network error');
+        return { key: `kyc-review-docs/doc-${calls}.jpg`, url: 'https://ignored' };
+      },
+      deleteFromR2: async (key) => {
+        deletedKeys.push(key);
+      }
+    };
+
+    await assert.rejects(
+      () => kycVerificationService.submitFullKyc({
+        user: userDoc,
+        payload: {
+          agreedToKycDpdpConsent: true,
+          businessDocType: 'trade_licence',
+          panDocImage: 'data:image/jpeg;base64,' + 'A'.repeat(100),
+          businessDocImage: 'data:image/jpeg;base64,' + 'B'.repeat(100),
+          bankDocImage: 'data:image/jpeg;base64,' + 'C'.repeat(100)
+        },
+        deps: { r2Service: mockR2 }
+      }),
+      /R2 network error/
+    );
+
+    assert.deepEqual(deletedKeys, ['kyc-review-docs/doc-1.jpg']);
+  });
+
+  it('getProfile and getKycStatus expose kycTier, kycFullStatus, kycFullReviewReason and strip kycFullDocs from getProfile', async () => {
+    const mockUser = {
+      _id: 'u1',
+      email: 'seller@example.com',
+      isPro: true,
+      kycStatus: 'verified',
+      kycTier: 'instant',
+      kycFullStatus: 'rejected',
+      kycFullReviewReason: 'Bank passbook photo was blurry',
+      kycFullDocs: {
+        panDocKey: 'kyc-review-docs/secret-pan.jpg',
+        businessDocKey: 'kyc-review-docs/secret-biz.jpg',
+        businessDocType: 'udyam',
+        bankDocKey: 'kyc-review-docs/secret-bank.jpg'
+      },
+      totalShipments: 3,
+      toObject() {
+        return { ...this };
+      }
+    };
+
+    const profileRes = createMockRes();
+    await profileController.getProfile({ user: mockUser }, profileRes);
+    assert.equal(profileRes.statusCode, 200);
+    assert.equal(profileRes.body.kycTier, 'instant');
+    assert.equal(profileRes.body.kycFullStatus, 'rejected');
+    assert.equal(profileRes.body.kycFullReviewReason, 'Bank passbook photo was blurry');
+    assert.equal(profileRes.body.kycFullDocs, undefined);
+
+    const kycRes = createMockRes();
+    await profileController.getKycStatus({ user: mockUser }, kycRes);
+    assert.equal(kycRes.statusCode, 200);
+    assert.equal(kycRes.body.kycTier, 'instant');
+    assert.equal(kycRes.body.kycFullStatus, 'rejected');
+    assert.equal(kycRes.body.kycFullReviewReason, 'Bank passbook photo was blurry');
+    assert.equal(kycRes.body.kycFullBusinessDocType, 'udyam');
   });
 });

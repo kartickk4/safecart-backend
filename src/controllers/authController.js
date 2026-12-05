@@ -214,6 +214,10 @@ const formatUserResponse = (user, activeRole = null) => {
     referralCredits: user.referralCredits || 0,
     isAdmin: Boolean(user.isAdmin),
     adminRole: user.adminRole || null,
+    kycStatus: user.kycStatus || 'unverified',
+    kycTier: user.kycTier || 'none',
+    kycFullStatus: user.kycFullStatus || 'none',
+    kycFullReviewReason: user.kycFullReviewReason || '',
     totalShipments: Number(user.totalShipments || 0),
     shipmentsCount: Number(user.totalShipments || 0)
   };

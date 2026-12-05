@@ -30,6 +30,7 @@ const aadhaarQrService = require('./aadhaarQrService');
 const addressRtoService = require('./addressRtoService');
 const aiRouterService = require('./aiRouterService');
 const deepvueService = require('./deepvueService');
+const r2Service = require('./r2Service');
 const User = loadMod('models', 'User');
 
 const PAN_REGEX = /^[A-Z]{3}[ABCFGHLJPTF][A-Z]\d{4}[A-Z]$/;
@@ -236,8 +237,15 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     aadhaarFrontImage,
     aadhaarBackImage,
     selfieImage,
-    pickupAddress
+    pickupAddress,
+    agreedToKycDpdpConsent,
+    kycDpdpConsentVersion,
+    kycDpdpConsentScope
   } = payload;
+
+  if (agreedToKycDpdpConsent !== true) {
+    throw makeError(400, 'Explicit DPDP Act 2023 consent (agreedToKycDpdpConsent: true) is required before starting KYC verification.');
+  }
 
   if (!panNumber || !panImage) {
     throw makeError(400, 'PAN number and PAN card photo are required.');
@@ -445,18 +453,18 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   if (qrData) {
     if (qrSignatureVerified && reviewReasons.length === 0 && selfieMatch && dobMatch && nameMatch.matched) {
       kycStatus = 'verified';
-      kycTier = 'full_cryptographic';
+      kycTier = user.kycTier === 'full' ? 'full' : 'instant';
     } else {
       kycStatus = 'pending_review';
-      kycTier = qrSignatureVerified ? 'full_cryptographic' : 'basic';
+      kycTier = user.kycTier === 'full' ? 'full' : 'none';
     }
   } else {
     if (reviewReasons.length === 0 && selfieMatch && dobMatch && nameMatch.matched) {
       kycStatus = 'verified';
-      kycTier = 'basic';
+      kycTier = user.kycTier === 'full' ? 'full' : 'instant';
     } else {
       kycStatus = 'pending_review';
-      kycTier = 'none';
+      kycTier = user.kycTier === 'full' ? 'full' : 'none';
     }
   }
 
@@ -475,6 +483,12 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   user.kycReviewReason = kycReviewReason;
   user.kycPanHash = kycPanHash;
   user.kycAadhaarHash = kycAadhaarHash;
+  user.kycDpdpConsent = {
+    consented: true,
+    consentedAt: user.kycDpdpConsent?.consentedAt || new Date(),
+    version: String(kycDpdpConsentVersion || 'DPDP-KYC-v1.0').trim().slice(0, 64),
+    scope: String(kycDpdpConsentScope || 'instant_kyc_pan_aadhaar_selfie').trim().slice(0, 120)
+  };
 
   user.pickupAddress = {
     street: (addrObj.street || user.pickupAddress?.street || user.address || '').trim(),
@@ -512,6 +526,164 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   };
 }
 
+function normalizeKycDocumentDataUri(rawInput, fieldLabel) {
+  const raw = typeof rawInput === 'string' ? rawInput.trim() : '';
+  if (!raw || raw.length > 10 * 1024 * 1024) {
+    throw makeError(400, `${fieldLabel} must be a valid base64 image or PDF under 10MB.`);
+  }
+  const dataUriMatch = raw.match(/^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (dataUriMatch) {
+    const payload = dataUriMatch[2].replace(/\s+/g, '');
+    if (payload.length < 50) {
+      throw makeError(400, `${fieldLabel} image data is too small or empty.`);
+    }
+    return `data:${dataUriMatch[1].toLowerCase()};base64,${payload}`;
+  }
+  if (!raw.startsWith('data:') && /^[A-Za-z0-9+/=\s]+$/.test(raw)) {
+    const payload = raw.replace(/\s+/g, '');
+    if (payload.length < 50) {
+      throw makeError(400, `${fieldLabel} image data is too small or empty.`);
+    }
+    return `data:image/jpeg;base64,${payload}`;
+  }
+  throw makeError(400, `${fieldLabel} must be a valid JPEG, PNG, WebP, or PDF base64 document.`);
+}
+
+/**
+ * Submit Tier 2 (Normal / Full) KYC documents for 24-hour Admin review.
+ * Uploads ONLY PAN card, Udyam/Trade Licence, and Bank Passbook/Cancelled Cheque to private R2.
+ * NEVER uploads Aadhaar photo or stores public URLs.
+ */
+async function submitFullKyc({ user, payload = {}, deps = {} }) {
+  const r2Svc = deps.r2Service || r2Service;
+
+  if (!user || !user._id) {
+    throw makeError(401, 'Authenticated user is required for Normal KYC submission.');
+  }
+  if (user.isPhoneVerified !== true || user.isEmailVerified !== true) {
+    throw makeError(403, 'Both phone number and email address must be verified before Normal KYC.');
+  }
+  if (payload.agreedToKycDpdpConsent !== true) {
+    throw makeError(400, 'Explicit DPDP Act 2023 consent (agreedToKycDpdpConsent: true) is required before submitting Normal KYC.');
+  }
+
+  if (user.kycTier === 'full' && user.kycFullStatus === 'approved') {
+    throw makeError(409, 'Normal (Full) KYC is already approved for this account.');
+  }
+  if (user.kycFullStatus === 'pending_review') {
+    throw makeError(409, 'Your Normal (Full) KYC submission is already pending admin review (up to 24 hours).');
+  }
+
+  // Require Instant KYC verified first, or verify PAN/Aadhaar/Selfie in-memory if supplied
+  if (user.kycStatus !== 'verified') {
+    const hasInstantPayload = Boolean(
+      payload.panNumber &&
+      (payload.aadhaarQrRaw || payload.aadhaarNumber) &&
+      payload.selfieImage
+    );
+    if (!hasInstantPayload) {
+      throw makeError(403, 'Instant KYC (PAN, Aadhaar & Selfie) must be verified before submitting Normal (Full) KYC.', {
+        requiresInstantKyc: true
+      });
+    }
+    await verifyUserKyc({
+      user,
+      payload: {
+        ...payload,
+        panImage: payload.panImage || payload.panDocImage
+      },
+      deps
+    });
+    if (user.kycStatus !== 'verified') {
+      throw makeError(403, 'Instant KYC could not be automatically verified. Please complete Instant KYC first.', {
+        requiresInstantKyc: true,
+        kycStatus: user.kycStatus,
+        kycReviewReason: user.kycReviewReason
+      });
+    }
+  }
+
+  const businessDocType = String(payload.businessDocType || '').trim().toLowerCase();
+  if (!['udyam', 'trade_licence'].includes(businessDocType)) {
+    throw makeError(400, "businessDocType must be either 'udyam' or 'trade_licence'.");
+  }
+
+  const panDocUri = normalizeKycDocumentDataUri(payload.panDocImage || payload.panImage, 'PAN card photo');
+  const businessDocUri = normalizeKycDocumentDataUri(payload.businessDocImage, 'Udyam / Trade Licence photo');
+  const bankDocUri = normalizeKycDocumentDataUri(payload.bankDocImage, 'Bank Passbook / Cancelled Cheque photo');
+
+  const previousKeys = [
+    user.kycFullDocs?.panDocKey,
+    user.kycFullDocs?.businessDocKey,
+    user.kycFullDocs?.bankDocKey
+  ].filter(Boolean);
+
+  const uploadedKeys = [];
+  try {
+    const panUpload = await r2Svc.uploadBase64ToR2(panDocUri, 'kyc-review-docs');
+    if (!panUpload?.key) throw new Error('Failed to upload PAN document to private storage.');
+    uploadedKeys.push(panUpload.key);
+
+    const businessUpload = await r2Svc.uploadBase64ToR2(businessDocUri, 'kyc-review-docs');
+    if (!businessUpload?.key) throw new Error('Failed to upload business document to private storage.');
+    uploadedKeys.push(businessUpload.key);
+
+    const bankUpload = await r2Svc.uploadBase64ToR2(bankDocUri, 'kyc-review-docs');
+    if (!bankUpload?.key) throw new Error('Failed to upload bank document to private storage.');
+    uploadedKeys.push(bankUpload.key);
+
+    user.kycFullStatus = 'pending_review';
+    user.kycFullSubmittedAt = new Date();
+    user.kycFullReviewedAt = null;
+    user.kycFullReviewedBy = null;
+    user.kycFullReviewReason = '';
+    user.kycFullDocs = {
+      panDocKey: panUpload.key,
+      businessDocKey: businessUpload.key,
+      businessDocType,
+      bankDocKey: bankUpload.key
+    };
+    user.kycDpdpConsent = {
+      consented: true,
+      consentedAt: new Date(),
+      version: String(payload.kycDpdpConsentVersion || 'DPDP-KYC-v1.0').trim().slice(0, 64),
+      scope: String(payload.kycDpdpConsentScope || 'full_kyc_pan_business_bank_review').trim().slice(0, 120)
+    };
+
+    await user.save();
+
+    // Best-effort cleanup of any prior rejected R2 keys
+    if (previousKeys.length > 0 && typeof r2Svc.deleteFromR2 === 'function') {
+      await Promise.allSettled(
+        previousKeys
+          .filter(k => !uploadedKeys.includes(k))
+          .map(k => r2Svc.deleteFromR2(k))
+      );
+    }
+
+    return {
+      success: true,
+      kycStatus: user.kycStatus,
+      kycTier: user.kycTier || 'instant',
+      kycFullStatus: user.kycFullStatus,
+      kycFullSubmittedAt: user.kycFullSubmittedAt.toISOString(),
+      kycFullReviewReason: '',
+      businessDocType,
+      docsUploaded: {
+        pan: true,
+        business: true,
+        bank: true
+      },
+      message: 'Normal (Full) KYC documents submitted for 24-hour admin review.'
+    };
+  } catch (err) {
+    if (uploadedKeys.length > 0 && typeof r2Svc.deleteFromR2 === 'function') {
+      await Promise.allSettled(uploadedKeys.map(k => r2Svc.deleteFromR2(k)));
+    }
+    throw err;
+  }
+}
+
 module.exports = {
   PAN_REGEX,
   maskPan,
@@ -520,5 +692,6 @@ module.exports = {
   normalizeDob,
   matchDob,
   hashKycIdentifier,
-  verifyUserKyc
+  verifyUserKyc,
+  submitFullKyc
 };

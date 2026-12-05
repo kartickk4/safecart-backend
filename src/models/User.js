@@ -206,8 +206,42 @@ const UserSchema = new mongoose.Schema({
   },
   kycTier: {
     type: String,
-    enum: ['none', 'basic', 'full_cryptographic'],
+    enum: ['none', 'instant', 'full'],
     default: 'none'
+  },
+  kycFullStatus: {
+    type: String,
+    enum: ['none', 'pending_review', 'approved', 'rejected'],
+    default: 'none'
+  },
+  kycFullSubmittedAt: {
+    type: Date,
+    default: null
+  },
+  kycFullReviewedAt: {
+    type: Date,
+    default: null
+  },
+  kycFullReviewedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
+  },
+  kycFullReviewReason: {
+    type: String,
+    default: ''
+  },
+  kycFullDocs: {
+    panDocKey: { type: String, default: '' },
+    businessDocKey: { type: String, default: '' },
+    businessDocType: { type: String, enum: ['udyam', 'trade_licence', ''], default: '' },
+    bankDocKey: { type: String, default: '' }
+  },
+  kycDpdpConsent: {
+    consented: { type: Boolean, default: false },
+    consentedAt: { type: Date, default: null },
+    version: { type: String, default: 'DPDP-KYC-v1.0' },
+    scope: { type: String, default: '' }
   },
   kycVerifiedName: {
     type: String,

@@ -112,6 +112,11 @@ const getProfile = async (req, res) => {
     }
     const userJson = req.user.toObject ? req.user.toObject() : { ...req.user };
     if (userJson.bankDetails) userJson.bankDetails = maskBankDetails(userJson.bankDetails);
+    userJson.kycStatus = userJson.kycStatus || 'unverified';
+    userJson.kycTier = userJson.kycTier || 'none';
+    userJson.kycFullStatus = userJson.kycFullStatus || 'none';
+    userJson.kycFullReviewReason = userJson.kycFullReviewReason || '';
+    delete userJson.kycFullDocs;
     userJson.totalShipments = totalShipments;
     userJson.shipmentsCount = totalShipments;
     const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
@@ -1036,6 +1041,17 @@ const getKycStatus = async (req, res) => {
     return res.json({
       kycStatus: req.user.kycStatus || 'unverified',
       kycTier: req.user.kycTier || 'none',
+      kycFullStatus: req.user.kycFullStatus || 'none',
+      kycFullSubmittedAt: req.user.kycFullSubmittedAt || null,
+      kycFullReviewedAt: req.user.kycFullReviewedAt || null,
+      kycFullReviewReason: req.user.kycFullReviewReason || '',
+      kycFullBusinessDocType: req.user.kycFullDocs?.businessDocType || '',
+      kycDpdpConsent: req.user.kycDpdpConsent || {
+        consented: false,
+        consentedAt: null,
+        version: 'DPDP-KYC-v1.0',
+        scope: ''
+      },
       kycVerifiedName: req.user.kycVerifiedName || '',
       kycPanMasked: req.user.kycPanMasked || '',
       kycAadhaarLast4: req.user.kycAadhaarLast4 || '',
@@ -1087,6 +1103,47 @@ const verifyKyc = async (req, res) => {
     }
     console.error('Verify KYC Error:', error);
     return res.status(500).json({ error: 'Failed to process KYC verification.' });
+  }
+};
+
+/**
+ * @desc    Submit Tier 2 (Normal / Full) KYC documents for 24-hour Admin review
+ * @route   POST /api/v1/profile/kyc/full
+ * @access  Private (requires verified phone, email & Instant KYC)
+ */
+const submitFullKyc = async (req, res, deps = {}) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Not authorized' });
+    }
+    if (req.user.isPhoneVerified !== true || req.user.isEmailVerified !== true) {
+      return res.status(403).json({
+        error: 'Both phone number and email address must be verified before starting Normal KYC.'
+      });
+    }
+
+    const svc = deps.kycVerificationService || kycVerificationService;
+    const result = await svc.submitFullKyc({
+      user: req.user,
+      payload: req.body || {},
+      deps
+    });
+
+    return res.json(result);
+  } catch (error) {
+    if (error && error.statusCode) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+        ...(error.extra || {})
+      });
+    }
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        error: 'This PAN or Aadhaar is already linked to another verified account.'
+      });
+    }
+    console.error('Submit Full KYC Error:', error);
+    return res.status(500).json({ error: 'Failed to submit Normal KYC documents.' });
   }
 };
 
@@ -1506,6 +1563,7 @@ module.exports = {
   deleteAccount,
   getKycStatus,
   verifyKyc,
+  submitFullKyc,
   precheckPan,
   precheckAadhaar
 };

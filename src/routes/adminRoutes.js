@@ -47,6 +47,11 @@ router.post('/users/:id/notify', adminController.sendDirectNotification);
 router.post('/users/:id/adjust-balance', adminController.adjustUserBalances);
 router.get('/users/:id/transactions', adminController.getUserTransactions);
 
+// Normal (Full) KYC Review Queue & Private Document Streaming
+router.get('/kyc/pending', adminController.getPendingFullKyc);
+router.get('/kyc/doc/:userId/:docField', adminController.getFullKycDocument);
+router.post('/kyc/:userId/review', adminController.reviewFullKyc);
+
 // Returns & Reverse Logistics
 router.get('/returns', adminController.getAllReturns);
 router.put('/shipments/:id/return-status', adminController.overrideReturnStatus);

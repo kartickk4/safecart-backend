@@ -3400,6 +3400,259 @@ const revokeUserSessions = async (req, res) => {
   }
 };
 
+/**
+ * @desc    List users with pending Normal (Full) KYC review (safe masked info + R2 doc keys)
+ * @route   GET /api/v1/admin/kyc/pending
+ * @access  Private (Admin)
+ */
+const getPendingFullKyc = async (req, res) => {
+  try {
+    const users = await User.find({
+      kycFullStatus: 'pending_review',
+      isDeleted: { $ne: true }
+    })
+      .select(
+        'fullName email phone kycStatus kycTier kycFullStatus kycFullSubmittedAt kycVerifiedName kycPanMasked kycAadhaarLast4 kycQrSignatureVerified kycFullDocs pickupAddress city state pincode createdAt'
+      )
+      .sort({ kycFullSubmittedAt: 1, createdAt: 1 })
+      .limit(100)
+      .lean();
+
+    const maskPhone = (raw) => {
+      const s = String(raw || '').replace(/\D/g, '');
+      if (s.length <= 4) return s ? '******' : '';
+      return `${'*'.repeat(Math.max(6, s.length - 4))}${s.slice(-4)}`;
+    };
+
+    const pendingReviews = users.map((u) => ({
+      _id: u._id,
+      fullName: u.fullName || '',
+      email: u.email || '',
+      phoneMasked: maskPhone(u.phone),
+      kycStatus: u.kycStatus || 'unverified',
+      kycTier: u.kycTier || 'none',
+      kycFullStatus: u.kycFullStatus || 'none',
+      kycFullSubmittedAt: u.kycFullSubmittedAt || null,
+      kycVerifiedName: u.kycVerifiedName || '',
+      kycPanMasked: u.kycPanMasked || '',
+      kycAadhaarLast4: u.kycAadhaarLast4 || '',
+      kycQrSignatureVerified: Boolean(u.kycQrSignatureVerified),
+      businessDocType: u.kycFullDocs?.businessDocType || '',
+      kycFullDocs: {
+        panDocKey: u.kycFullDocs?.panDocKey || '',
+        businessDocKey: u.kycFullDocs?.businessDocKey || '',
+        businessDocType: u.kycFullDocs?.businessDocType || '',
+        bankDocKey: u.kycFullDocs?.bankDocKey || ''
+      },
+      pickupAddress: u.pickupAddress || null,
+      city: u.city || '',
+      state: u.state || '',
+      pincode: u.pincode || '',
+      createdAt: u.createdAt || null
+    }));
+
+    return res.json({
+      success: true,
+      count: pendingReviews.length,
+      pendingReviews
+    });
+  } catch (error) {
+    console.error('Admin getPendingFullKyc error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve pending Normal KYC reviews' });
+  }
+};
+
+/**
+ * @desc    Stream private R2 KYC document image for an Admin reviewer
+ * @route   GET /api/v1/admin/kyc/doc/:userId/:docField
+ * @access  Private (Admin)
+ */
+const getFullKycDocument = async (req, res) => {
+  try {
+    const { userId, docField } = req.params;
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ error: 'Invalid user ID' });
+    }
+
+    const ALLOWED_DOC_FIELDS = ['panDocKey', 'businessDocKey', 'bankDocKey'];
+    if (!ALLOWED_DOC_FIELDS.includes(docField)) {
+      return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, or bankDocKey.' });
+    }
+
+    const user = await User.findById(userId).select('kycFullDocs kycFullStatus').lean();
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const key = user.kycFullDocs?.[docField];
+    if (!key || typeof key !== 'string' || !key.trim()) {
+      return res.status(404).json({ error: 'Document not found or already deleted after review.' });
+    }
+
+    const safeKey = key.trim();
+    if (safeKey.includes('..') || safeKey.startsWith('/')) {
+      return res.status(400).json({ error: 'Invalid document key.' });
+    }
+
+    const { getObjectFromR2 } = require('../services/r2Service');
+    const s3Object = await getObjectFromR2(safeKey);
+    if (!s3Object || !s3Object.Body) {
+      return res.status(404).json({ error: 'Document file not found in R2.' });
+    }
+
+    const headers = {
+      'Content-Type': s3Object.ContentType || 'image/jpeg',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; sandbox;"
+    };
+    if (s3Object.ContentLength !== undefined) {
+      headers['Content-Length'] = s3Object.ContentLength;
+    }
+    if (s3Object.ETag) {
+      headers.ETag = s3Object.ETag;
+    }
+    res.set(headers);
+
+    if (typeof s3Object.Body.pipe === 'function') {
+      return s3Object.Body.pipe(res);
+    }
+    return res.send(Buffer.isBuffer(s3Object.Body) ? s3Object.Body : Buffer.from(s3Object.Body));
+  } catch (error) {
+    if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
+      return res.status(404).json({ error: 'Document file not found in R2.' });
+    }
+    console.error('Admin getFullKycDocument error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve KYC document' });
+  }
+};
+
+/**
+ * @desc    Approve or Reject Normal (Full) KYC submission and delete temporary R2 review files
+ * @route   POST /api/v1/admin/kyc/:userId/review
+ * @access  Private (Admin)
+ */
+const reviewFullKyc = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ error: 'Invalid user ID' });
+    }
+
+    const decision = String(req.body?.decision || '').trim().toLowerCase();
+    if (!['approve', 'reject'].includes(decision)) {
+      return res.status(400).json({ error: "Invalid decision. Must be 'approve' or 'reject'." });
+    }
+
+    const cleanReason = String(req.body?.reason || '').trim().slice(0, 500);
+    if (decision === 'reject' && !cleanReason) {
+      return res.status(400).json({ error: 'A rejection reason is required when rejecting Normal KYC.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (user.kycFullStatus !== 'pending_review') {
+      return res.status(400).json({ error: 'User does not have a pending Normal KYC review.' });
+    }
+
+    const docsToDelete = [
+      user.kycFullDocs?.panDocKey,
+      user.kycFullDocs?.businessDocKey,
+      user.kycFullDocs?.bankDocKey
+    ].filter((k) => typeof k === 'string' && k.trim().length > 0);
+
+    user.kycFullReviewedAt = new Date();
+    user.kycFullReviewedBy = req.user?._id || null;
+
+    if (decision === 'approve') {
+      user.kycTier = 'full';
+      user.kycFullStatus = 'approved';
+      user.kycFullReviewReason = '';
+      if (user.kycStatus !== 'verified') {
+        user.kycStatus = 'verified';
+      }
+    } else {
+      user.kycFullStatus = 'rejected';
+      user.kycFullReviewReason = cleanReason;
+      if (user.kycStatus === 'verified' && user.kycTier !== 'instant') {
+        user.kycTier = 'instant';
+      } else if (user.kycStatus !== 'verified') {
+        user.kycTier = 'none';
+      }
+    }
+
+    user.kycFullDocs = {
+      panDocKey: '',
+      businessDocKey: '',
+      businessDocType: user.kycFullDocs?.businessDocType || '',
+      bankDocKey: ''
+    };
+
+    await user.save();
+
+    const { deleteFromR2 } = require('../services/r2Service');
+    const r2Cleanup = { attempted: docsToDelete.length, deleted: 0, failedKeys: [] };
+    for (const key of docsToDelete) {
+      try {
+        await deleteFromR2(key);
+        r2Cleanup.deleted += 1;
+      } catch (r2Err) {
+        console.error(`[ADMIN KYC REVIEW] Failed to delete R2 key ${key}:`, r2Err.message);
+        r2Cleanup.failedKeys.push(key);
+      }
+    }
+
+    await logAudit(
+      req,
+      decision === 'approve' ? 'APPROVE_FULL_KYC' : 'REJECT_FULL_KYC',
+      'User',
+      user._id,
+      {
+        decision,
+        reason: cleanReason || undefined,
+        r2KeysDeleted: r2Cleanup.deleted,
+        r2FailedKeys: r2Cleanup.failedKeys
+      }
+    );
+
+    try {
+      await createNotification(
+        user._id,
+        decision === 'approve' ? '✅' : '⚠️',
+        decision === 'approve' ? 'Normal (Full) KYC Approved — COD Unlocked' : 'Normal (Full) KYC Rejected',
+        decision === 'approve'
+          ? 'Your business & bank documents have been verified. Cash on Delivery (COD) shipments are now unlocked on your account.'
+          : `Your Normal (Full) KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
+        decision === 'approve' ? 'confirmed' : 'alert'
+      );
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      message:
+        decision === 'approve'
+          ? 'Normal (Full) KYC approved. COD is now unlocked and temporary review documents have been deleted.'
+          : 'Normal (Full) KYC rejected and temporary review documents have been deleted.',
+      user: {
+        _id: user._id,
+        kycTier: user.kycTier,
+        kycFullStatus: user.kycFullStatus,
+        kycFullReviewedAt: user.kycFullReviewedAt,
+        kycFullReviewedBy: user.kycFullReviewedBy,
+        kycFullReviewReason: user.kycFullReviewReason
+      },
+      r2Cleanup
+    });
+  } catch (error) {
+    console.error('Admin reviewFullKyc error:', error);
+    return res.status(500).json({ error: 'Failed to process Normal KYC review' });
+  }
+};
+
 module.exports = {
   getAnalyticsDashboard,
   reconcileLedger,
@@ -3446,6 +3699,9 @@ module.exports = {
   exportData,
   getCacheMetricsHandler,
   clearCacheHandler,
-  revokeUserSessions
+  revokeUserSessions,
+  getPendingFullKyc,
+  getFullKycDocument,
+  reviewFullKyc
 };
 

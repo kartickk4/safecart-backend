@@ -1637,6 +1637,18 @@ const handleChat = async (req, res) => {
           break;
         }
 
+        if (user.kycStatus !== 'verified') {
+          agentReply = `⚠️ *KYC Verification Required*\n\nPlease complete Instant KYC (PAN & Aadhaar) in your Profile before booking shipments.`;
+          session.step = STEPS.CONFIRMATION;
+          break;
+        }
+
+        if ((data.paymentMode || 'prepaid').toLowerCase() === 'cod' && user.kycTier !== 'full') {
+          agentReply = `⚠️ *Normal (Full) KYC Required for COD*\n\nCOD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD, or switch this order to *Prepaid* by replying *"edit mode"*.`;
+          session.step = STEPS.CONFIRMATION;
+          break;
+        }
+
         // ── BOOKING ───────────────────────────────────────────────────────
         agentReply = `⏳ *Booking your shipment...* Please wait a moment.`;
 
@@ -2187,6 +2199,27 @@ const confirmBulkBooking = async (req, res) => {
       });
     }
 
+    if (user.kycStatus !== 'verified') {
+      return res.status(403).json({
+        error: 'Identity & Address KYC verification required',
+        code: 'KYC_VERIFICATION_REQUIRED',
+        kycStatus: user.kycStatus || 'unverified',
+        message: 'Please complete PAN & Aadhaar KYC verification before booking bulk shipments.'
+      });
+    }
+
+    const rowsToProcess = (job.parsedRows || []).filter(r => !bookOnlyValid || r.isValid);
+    const hasCodRows = rowsToProcess.some(r => String(r.paymentMode || '').trim().toLowerCase() === 'cod');
+    if (hasCodRows && user.kycTier !== 'full') {
+      return res.status(403).json({
+        error: 'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.',
+        code: 'FULL_KYC_REQUIRED_FOR_COD',
+        requiresFullKyc: true,
+        kycTier: user.kycTier || 'none',
+        kycFullStatus: user.kycFullStatus || 'none'
+      });
+    }
+
     job.status = 'processing';
     await job.save();
 
@@ -2217,6 +2250,14 @@ async function processBulkRows(job, user) {
   for (let i = 0; i < job.parsedRows.length; i++) {
     const row = job.parsedRows[i];
     if (!row.isValid) { failCount++; continue; }
+
+    // Block COD rows in bulk if seller has not completed Normal (Full) KYC
+    if (String(row.paymentMode || '').trim().toLowerCase() === 'cod' && user.kycTier !== 'full') {
+      row.isValid = false;
+      row.errorReason = 'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.';
+      failCount++;
+      continue;
+    }
 
     // Block COD and Offline orders in bulk if seller wallet balance is negative
     if ((Number(user.walletBalance) || 0) < 0 && (row.paymentMode === 'cod' || row.paymentMode === 'paid_offline')) {
