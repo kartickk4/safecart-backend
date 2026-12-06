@@ -203,4 +203,47 @@ describe('Support Tickets & My Claims Controllers', () => {
       Notification.prototype.save = origNotifSave;
     }
   });
+
+  it('returns enabled=false when CHATWOOT_IDENTITY_HMAC_SECRET is unset and valid HMAC-SHA256 when set', async () => {
+    const crypto = require('crypto');
+    const userId = new mongoose.Types.ObjectId();
+    const prevSecret = process.env.CHATWOOT_IDENTITY_HMAC_SECRET;
+
+    try {
+      delete process.env.CHATWOOT_IDENTITY_HMAC_SECRET;
+      const disabledRes = createMockRes();
+      await supportController.getChatwootIdentity({ user: { _id: userId } }, disabledRes);
+      assert.equal(disabledRes.statusCode, 200);
+      assert.equal(disabledRes.body.enabled, false);
+
+      process.env.CHATWOOT_IDENTITY_HMAC_SECRET = 'test_chatwoot_hmac_secret';
+      const enabledRes = createMockRes();
+      await supportController.getChatwootIdentity(
+        {
+          user: {
+            _id: userId,
+            fullName: 'Kartick',
+            email: 'kartick@securekaro.in',
+            role: 'Supplier',
+            kycTier: 'full'
+          }
+        },
+        enabledRes
+      );
+      assert.equal(enabledRes.statusCode, 200);
+      assert.equal(enabledRes.body.enabled, true);
+      assert.equal(enabledRes.body.identifier, String(userId));
+      const expectedHash = crypto
+        .createHmac('sha256', 'test_chatwoot_hmac_secret')
+        .update(String(userId))
+        .digest('hex');
+      assert.equal(enabledRes.body.identifierHash, expectedHash);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.CHATWOOT_IDENTITY_HMAC_SECRET;
+      } else {
+        process.env.CHATWOOT_IDENTITY_HMAC_SECRET = prevSecret;
+      }
+    }
+  });
 });

@@ -84,7 +84,42 @@ const getMyTickets = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Generate HMAC-SHA256 identity hash for authenticated Chatwoot widget sessions
+ * @route   GET /api/v1/support/chatwoot-identity
+ * @access  Private
+ */
+const getChatwootIdentity = async (req, res) => {
+  try {
+    const secret = (process.env.CHATWOOT_IDENTITY_HMAC_SECRET || '').trim();
+    if (!secret) {
+      return res.json({ enabled: false });
+    }
+
+    const identifier = String(req.user._id);
+    const identifierHash = crypto
+      .createHmac('sha256', secret)
+      .update(identifier)
+      .digest('hex');
+
+    return res.json({
+      enabled: true,
+      identifier,
+      identifierHash,
+      name: req.user.fullName || 'SecureKaro User',
+      email: req.user.email || undefined,
+      phone: req.user.phone || undefined,
+      role: req.user.role || 'Buyer',
+      kycTier: req.user.kycTier || 'none'
+    });
+  } catch (error) {
+    console.error('Chatwoot Identity Error:', error);
+    return res.status(500).json({ error: 'Failed to generate chat identity' });
+  }
+};
+
 module.exports = {
   createTicket,
-  getMyTickets
+  getMyTickets,
+  getChatwootIdentity
 };

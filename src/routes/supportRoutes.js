@@ -19,12 +19,13 @@ function loadMod(type, name) {
   return require(`./${name}`);
 }
 
-const { createTicket, getMyTickets } = loadMod('controllers', 'supportController');
+const { createTicket, getMyTickets, getChatwootIdentity } = loadMod('controllers', 'supportController');
 const { protect } = loadMod('middleware', 'auth');
 
 const router = express.Router();
 
 router.post('/', protect, createTicket);
 router.get('/my', protect, getMyTickets);
+router.get('/chatwoot-identity', protect, getChatwootIdentity);
 
 module.exports = router;
