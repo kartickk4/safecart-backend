@@ -328,9 +328,11 @@ const getTrackingDetails = async (carrierSlug, awbCode) => {
 const bookShipment = async (shipment, senderUser, overrideCarrierSlug) => {
   const chosenCarrier = (overrideCarrierSlug || shipment.carrierSlug || process.env.DEFAULT_CARRIER || 'delhivery').toLowerCase();
 
-  if (!overrideCarrierSlug && shipment.carrierSlug && shipment.awbCode) {
+  // Never overwrite a real courier AWB with a simulated TC-* fallback
+  const hasRealAwb = Boolean(shipment.awbCode && !String(shipment.awbCode).startsWith('TC-'));
+  if (hasRealAwb || (!overrideCarrierSlug && shipment.carrierSlug && shipment.awbCode)) {
     return {
-      carrierSlug: shipment.carrierSlug.toLowerCase(),
+      carrierSlug: (shipment.carrierSlug || chosenCarrier).toLowerCase(),
       awbCode: shipment.awbCode,
       shippingLabelUrl: shipment.shippingLabelUrl || 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'
     };

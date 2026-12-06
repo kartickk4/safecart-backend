@@ -1272,11 +1272,21 @@ const executeOrderPaymentAndCourierBooking = async (shipment, paymentDetails = {
   // 1. Auto-schedule courier pickup slot using the courier company the buyer selected
   const pickupSchedule = await autoScheduleCourierPickup(shipment, sender, chosenCarrierSlug);
 
-  // 2. Trigger carrier booking to generate real AWB and shipping label for the chosen carrier
-  const logisticsData = await carrierTracking.bookShipment(shipment, sender, chosenCarrierSlug);
+  // 2. Only call simulated carrierTracking.bookShipment if pickup didn't already assign a real AWB
+  const hasRealPickupAwb = Boolean(
+    (pickupSchedule?.awbCode && !String(pickupSchedule.awbCode).startsWith('TC-')) ||
+    (shipment.awbCode && !String(shipment.awbCode).startsWith('TC-'))
+  );
+  const logisticsData = hasRealPickupAwb
+    ? {
+        carrierSlug: shipment.carrierSlug || pickupSchedule?.carrierSlug || chosenCarrierSlug,
+        awbCode: pickupSchedule?.awbCode || shipment.awbCode,
+        shippingLabelUrl: pickupSchedule?.labelUrl || shipment.shippingLabelUrl
+      }
+    : await carrierTracking.bookShipment(shipment, sender, chosenCarrierSlug);
 
   shipment.carrierSlug = logisticsData.carrierSlug || pickupSchedule?.carrierSlug || chosenCarrierSlug;
-  shipment.awbCode = logisticsData.awbCode || pickupSchedule?.pickupToken || shipment.awbCode;
+  shipment.awbCode = pickupSchedule?.awbCode || (shipment.awbCode && !String(shipment.awbCode).startsWith('TC-') ? shipment.awbCode : null) || logisticsData.awbCode || pickupSchedule?.pickupToken || shipment.awbCode;
   shipment.shippingLabelUrl = (logisticsData?.shippingLabelUrl && !logisticsData.shippingLabelUrl.includes('dummy.pdf'))
     ? logisticsData.shippingLabelUrl
     : (shipment.shippingLabelUrl && !shipment.shippingLabelUrl.includes('dummy.pdf'))
