@@ -614,14 +614,71 @@ const cancelEscrow = async (shipmentId, userId, reason = 'Cancelled by user') =>
     console.warn(`[SELLER FREIGHT REFUND WARNING] for ${shipmentId}:`, refundErr.message);
   }
 
-  // Persist refunded charge flags on the already-cancelled shipment
+  // ── Reverse Seller Cashback Credited on Booking (Clawback) ──
+  let cashbackReversed = 0;
+  const cashbackToReverse = parseFloat(
+    (Number(shipment.supplierCashbackPaid) || Number(shipment.supplierCashbackAmount) || 0).toFixed(2)
+  );
+  try {
+    if (cashbackToReverse > 0 && shipment.senderId) {
+      const existingCashbackReversal = await WalletTransaction.findOne({
+        type: 'debit',
+        source: 'cancelled_shipment_cashback_reversal',
+        status: 'success',
+        'metadata.shipmentId': shipment.shipmentId
+      }).lean();
+
+      if (!existingCashbackReversal) {
+        const updatedForCb = await User.findOneAndUpdate(
+          { _id: shipment.senderId },
+          { $inc: { walletBalance: -cashbackToReverse } },
+          { new: true }
+        );
+        if (updatedForCb) {
+          const cbBalAfter = parseFloat(Number(updatedForCb.walletBalance).toFixed(2));
+          const cbBalBefore = parseFloat((cbBalAfter + cashbackToReverse).toFixed(2));
+          const nextTotalCashback = Math.max(
+            0,
+            parseFloat(((Number(updatedForCb.totalCashbackEarned) || 0) - cashbackToReverse).toFixed(2))
+          );
+          if (cbBalAfter !== updatedForCb.walletBalance || nextTotalCashback !== updatedForCb.totalCashbackEarned) {
+            await User.updateOne(
+              { _id: updatedForCb._id },
+              { $set: { walletBalance: cbBalAfter, totalCashbackEarned: nextTotalCashback } }
+            );
+          }
+          cashbackReversed = cashbackToReverse;
+          walletBalanceRemaining = cbBalAfter;
+
+          await recordTransaction({
+            userId: updatedForCb._id,
+            type: 'debit',
+            amount: cashbackToReverse,
+            source: 'cancelled_shipment_cashback_reversal',
+            description: `Cashback reversal for cancelled shipment ${shipment.shipmentId}`,
+            paymentGateway: 'system',
+            balanceBefore: cbBalBefore,
+            balanceAfter: cbBalAfter,
+            metadata: { shipmentId: shipment.shipmentId, reversedCashback: cashbackToReverse }
+          });
+        }
+      }
+      shipment.supplierCashbackPaid = 0;
+      shipment.supplierCashbackAmount = 0;
+    }
+  } catch (cbRevErr) {
+    console.warn(`[SELLER CASHBACK REVERSAL WARNING] for ${shipmentId}:`, cbRevErr.message);
+  }
+
+  // Persist refunded charge & cashback flags on the already-cancelled shipment
   await Shipment.updateOne(
     { _id: shipment._id },
     {
       $set: {
         codFeePaid: shipment.codFeePaid,
         courierChargeStatus: shipment.courierChargeStatus,
-        returnShippingChargeStatus: shipment.returnShippingChargeStatus
+        returnShippingChargeStatus: shipment.returnShippingChargeStatus,
+        ...(cashbackToReverse > 0 ? { supplierCashbackPaid: 0, supplierCashbackAmount: 0 } : {})
       }
     }
   );
@@ -688,6 +745,7 @@ const cancelEscrow = async (shipmentId, userId, reason = 'Cancelled by user') =>
   return {
     ...shipmentSnapshot,
     refundedAmount,
+    cashbackReversed,
     ...(walletBalanceRemaining !== undefined ? { walletBalanceRemaining } : {})
   };
 };
