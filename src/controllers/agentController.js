@@ -360,19 +360,19 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
 
   if (isTrackingQuery) {
     let shipment;
+    const orConds = [{ senderId: user._id }, { receiverId: user._id }];
+    if (user.isPhoneVerified && user.phone) {
+      const ten = String(user.phone).replace(/\D/g, '').slice(-10);
+      if (ten.length === 10) {
+        orConds.push({ receiverPhone: { $in: [ten, `+91${ten}`, `91${ten}`, user.phone.trim()] } });
+      }
+    }
     if (splMatch) {
       const searchId = splMatch[1].toUpperCase();
-      const orConds = [{ senderId: user._id }, { receiverId: user._id }];
-      if (user.isPhoneVerified && user.phone) {
-        const ten = String(user.phone).replace(/\D/g, '').slice(-10);
-        if (ten.length === 10) {
-          orConds.push({ receiverPhone: { $in: [ten, `+91${ten}`, `91${ten}`, user.phone.trim()] } });
-        }
-      }
       shipment = await Shipment.findOne({ shipmentId: searchId, $or: orConds });
     } else {
-      // Find latest shipment of this user
-      shipment = await Shipment.findOne({ senderId: user._id }).sort({ createdAt: -1 });
+      // Find latest shipment for this user (as sender or receiver)
+      shipment = await Shipment.findOne({ $or: orConds }).sort({ createdAt: -1 });
     }
 
     if (!shipment) {
