@@ -6,6 +6,7 @@ const { initTrackingJob } = require(path.join(__dirname, 'jobs', 'trackingPoll')
 const { initReturnWindowCron } = require(path.join(__dirname, 'jobs', 'returnWindowAutoClose'));
 const { initWalletReconciliationCron } = require(path.join(__dirname, 'jobs', 'walletReconciliation'));
 const { initMediaCleanupCron } = require(path.join(__dirname, 'jobs', 'mediaCleanupCron'));
+const { initAbandonedOrderExpiryCron } = require(path.join(__dirname, 'jobs', 'abandonedOrderExpiry'));
 
 const logger = require(path.join(__dirname, 'utils', 'logger'));
 
@@ -33,6 +34,7 @@ connectDB().then(() => {
   initReturnWindowCron();
   initWalletReconciliationCron();
   initMediaCleanupCron();
+  initAbandonedOrderExpiryCron();
 }).catch(err => {
   logger.warn({ error: err.message }, 'Database initialization warning');
 });

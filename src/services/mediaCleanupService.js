@@ -1,5 +1,5 @@
 const Shipment = require('../models/Shipment');
-const { deleteFromR2 } = require('./r2Service');
+const r2Service = require('./r2Service');
 
 /**
  * Extract Cloudflare R2 object key from public URL or relative path
@@ -60,37 +60,40 @@ const cleanupCompletedShipmentPhotos = async (retentionDays = 7) => {
   let failedDeletionsCount = 0;
 
   for (const s of eligibleShipments) {
-    const urlsToDelete = [
-      s.parcelPhotoUrl,
-      s.packingScalePhotoUrl,
-      s.defectPhotoUrl
-    ].filter(Boolean);
+    const photoFields = ['parcelPhotoUrl', 'packingScalePhotoUrl', 'defectPhotoUrl'];
+    let shipmentHadFailure = false;
+    let shipmentModified = false;
 
-    for (const url of urlsToDelete) {
-      const key = extractR2KeyFromUrl(url);
-      if (key) {
-        try {
-          await deleteFromR2(key);
-          deletedPhotosCount++;
-          console.log(`[R2 MEDIA CLEANUP] Deleted key "${key}" from Cloudflare R2 for shipment #${s.shipmentId}`);
-        } catch (delErr) {
-          failedDeletionsCount++;
-          console.warn(`[R2 MEDIA CLEANUP] Notice on deleting key "${key}":`, delErr.message);
-        }
+    for (const field of photoFields) {
+      const key = extractR2KeyFromUrl(s[field]);
+      if (!key) continue;
+      try {
+        await r2Service.deleteFromR2(key);
+        deletedPhotosCount++;
+        s[field] = 'DELETED_STORAGE_RETENTION';
+        shipmentModified = true;
+        console.log(`[R2 MEDIA CLEANUP] Deleted key "${key}" from Cloudflare R2 for shipment #${s.shipmentId}`);
+      } catch (delErr) {
+        failedDeletionsCount++;
+        shipmentHadFailure = true;
+        console.warn(`[R2 MEDIA CLEANUP] Notice on deleting key "${key}":`, delErr.message);
       }
     }
 
-    // Mark shipment as cleaned up in database so it is never re-scanned
-    s.parcelPhotoCleanedUp = true;
-    s.parcelPhotoCleanedUpAt = new Date();
-    if (s.parcelPhotoUrl && extractR2KeyFromUrl(s.parcelPhotoUrl)) {
-      s.parcelPhotoUrl = 'DELETED_STORAGE_RETENTION';
+    // Only mark shipment fully cleaned up if every R2 deletion succeeded;
+    // otherwise leave parcelPhotoCleanedUp=false so failed keys are retried on the next run.
+    if (!shipmentHadFailure) {
+      s.parcelPhotoCleanedUp = true;
+      s.parcelPhotoCleanedUpAt = new Date();
+      shipmentModified = true;
     }
-    if (s.packingScalePhotoUrl && extractR2KeyFromUrl(s.packingScalePhotoUrl)) {
-      s.packingScalePhotoUrl = 'DELETED_STORAGE_RETENTION';
+
+    if (shipmentModified) {
+      await s.save();
     }
-    await s.save();
-    shipmentsCleanedCount++;
+    if (!shipmentHadFailure) {
+      shipmentsCleanedCount++;
+    }
   }
 
   // Assuming average photo size of ~350 KB
