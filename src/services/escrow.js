@@ -69,6 +69,36 @@ const assertReceiverOrAdmin = async (shipment, callerId, actionLabel = 'perform 
   throw new Error(`Unauthorized: Only the shipment receiver can ${actionLabel}`);
 };
 
+const assertParticipantIfCallerProvided = async (shipment, callerId, actionLabel = 'release this shipment payment') => {
+  if (!callerId) return;
+  const resolvedId = callerId._id ? callerId._id.toString() : callerId.toString();
+  if (shipment.senderId && shipment.senderId.toString() === resolvedId) return;
+  if (shipment.receiverId && shipment.receiverId.toString() === resolvedId) return;
+  const callerDoc = typeof callerId === 'object' && callerId.phone !== undefined
+    ? callerId
+    : await User.findById(resolvedId).select('phone role isAdmin').lean();
+  if (callerDoc) {
+    if (callerDoc.isAdmin || callerDoc.role === 'Admin' || callerDoc.role === 'super_admin') return;
+    const userPhone = (callerDoc.phone || '').replace(/\D/g, '').slice(-10);
+    const shipPhone = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    if (userPhone && shipPhone && userPhone === shipPhone) return;
+  }
+  throw new Error(`Unauthorized: User is not authorized to ${actionLabel}`);
+};
+
+/**
+ * Returns true when order principal was settled directly between buyer & seller
+ * (paid_offline, or prepaid aggregator shipment without platform gateway payment).
+ * Only COD and gateway-funded escrow orders credit shipment.amount to seller wallet.
+ */
+const isDirectSellerSettledMode = (shipment) => {
+  if (!shipment) return true;
+  if (shipment.paymentMode === 'paid_offline') return true;
+  if (shipment.paymentMode === 'cod') return false;
+  const hasGatewayPayment = Boolean(shipment.youpiPaymentId) || shipment.courierChargeDeductedFrom === 'escrow_settlement';
+  return !hasGatewayPayment;
+};
+
 /**
  * Handles release of escrowed funds.
  * Releases 100% principal amount to the Supplier upon return window completion.
@@ -79,18 +109,7 @@ const releaseEscrow = async (shipmentId, receiverId) => {
     throw new Error('Shipment not found');
   }
 
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
-
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
+  await assertParticipantIfCallerProvided(shipment, receiverId, 'modify this shipment');
 
   // Validate shipment state
   if (shipment.escrowStage === 6) {
@@ -121,7 +140,7 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   const isCod = shipment.paymentMode === 'cod';
   const codFeeAlreadyPaid = Boolean(shipment.codFeePaid);
   const codHandlingFee = (isCod && !codFeeAlreadyPaid) ? (shipment.codHandlingCharge > 0 ? shipment.codHandlingCharge : 30) : 0;
-  const isPaidOffline = shipment.paymentMode === 'paid_offline';
+  const isPaidOffline = isDirectSellerSettledMode(shipment);
 
   // In online/escrow and COD modes, courier & COD fees are net-settled from escrow.
   // If the seller already paid the courier freight & COD fee upfront at booking (codFeePaid === true),
@@ -1010,12 +1029,7 @@ const requestReturnEscrow = async (
     throw new Error('Shipment not found');
   }
 
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
+  await assertParticipantIfCallerProvided(shipment, receiverId, 'modify this shipment');
 
   if (shipment.status === 'Released') {
     throw new Error('Cannot request return after order payment has been released');
@@ -1316,7 +1330,7 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
   const createdDate = shipment.createdAt ? new Date(shipment.createdAt) : new Date();
   const daysHeld = Math.max(1, Math.ceil((Date.now() - createdDate.getTime()) / (1000 * 60 * 60 * 24)));
   const formattedPrincipal = `₹${new Intl.NumberFormat('en-IN').format(shipment.amount)}`;
-  const isPaidOffline = shipment.paymentMode === 'paid_offline';
+  const isPaidOffline = isDirectSellerSettledMode(shipment);
   const receiver = await findReceiverUser(shipment);
   const supplier = await User.findById(shipment.senderId);
 
@@ -1680,12 +1694,7 @@ const confirmDelivery = async (shipmentId, receiverId, { choice = 'keep_open_24h
     throw new Error('Shipment not found');
   }
 
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
+  await assertParticipantIfCallerProvided(shipment, receiverId, 'modify this shipment');
 
   // Check if parcel delivery has already been confirmed (either with window closed or open)
   if (shipment.deliveryConfirmed || shipment.status === 'Released') {
@@ -1822,12 +1831,7 @@ const closeReturnRequest = async (shipmentId, receiverId) => {
     throw new Error('Shipment not found');
   }
 
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
+  await assertParticipantIfCallerProvided(shipment, receiverId, 'modify this shipment');
 
   if (shipment.returnStatus !== 'Requested' && shipment.status !== 'Return Requested') {
     throw new Error('There is no active return request to close for this shipment');
@@ -1909,12 +1913,7 @@ const closeReturnWindow = async (shipmentId, receiverId) => {
     throw new Error('Shipment not found');
   }
 
-  // Authorization check: Verify caller identity matches shipment participant
-  if (receiverId && shipment.receiverId && shipment.receiverId.toString() !== receiverId.toString()) {
-    if (shipment.senderId && shipment.senderId.toString() !== receiverId.toString()) {
-      throw new Error('Unauthorized: User is not authorized to release this shipment payment');
-    }
-  }
+  await assertParticipantIfCallerProvided(shipment, receiverId, 'modify this shipment');
 
   if (shipment.status === 'Released' || shipment.returnWindowClosed) {
     throw new Error('Return window is already closed and funds released');
@@ -2641,7 +2640,7 @@ const confirmReplacementDelivery = async (shipmentId, receiverId, { viaQrOtp = f
   }
   Object.assign(shipment, replUpdateFields);
 
-  const isPaidOffline = shipment.paymentMode === 'paid_offline';
+  const isPaidOffline = isDirectSellerSettledMode(shipment);
   const receiver = await findReceiverUser(shipment, receiverId);
   const supplier = await User.findById(shipment.senderId);
 

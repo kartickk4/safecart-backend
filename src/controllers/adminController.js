@@ -367,6 +367,10 @@ const getUserById = async (req, res) => {
 const suspendUser = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid ticket ID' });
+    }
     const { reason } = req.body;
     const user = await User.findById(req.params.id);
 
@@ -433,6 +437,10 @@ const suspendUser = async (req, res) => {
 const unsuspendUser = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid ticket ID' });
+    }
     const user = await User.findById(req.params.id);
 
     if (!user) {
@@ -2464,6 +2472,10 @@ const deleteUser = async (req, res) => {
 const toggleUserVerification = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid ticket ID' });
+    }
     const { id } = req.params;
     const { isPhoneVerified, isEmailVerified } = req.body;
 
@@ -3408,6 +3420,7 @@ const revokeUserSessions = async (req, res) => {
  */
 const getPendingFullKyc = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const users = await User.find({
       kycFullStatus: 'pending_review',
       isDeleted: { $ne: true }
@@ -3471,6 +3484,7 @@ const getPendingFullKyc = async (req, res) => {
  */
 const getFullKycDocument = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { userId, docField } = req.params;
     if (!mongoose.isValidObjectId(userId)) {
       return res.status(400).json({ error: 'Invalid user ID' });
@@ -3537,6 +3551,7 @@ const getFullKycDocument = async (req, res) => {
  */
 const reviewFullKyc = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const { userId } = req.params;
     if (!mongoose.isValidObjectId(userId)) {
       return res.status(400).json({ error: 'Invalid user ID' });
@@ -3666,6 +3681,10 @@ const getSupportTickets = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
 
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid ticket ID' });
+    }
+
     const { status } = req.query;
     const filter = {};
     if (status && status !== 'all' && ['Open', 'In Progress', 'Resolved', 'Closed'].includes(status)) {
@@ -3696,6 +3715,10 @@ const getSupportTickets = async (req, res) => {
 const updateSupportTicket = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid ticket ID' });
+    }
 
     const { status, adminReply } = req.body || {};
     const allowedStatuses = ['Open', 'In Progress', 'Resolved', 'Closed'];

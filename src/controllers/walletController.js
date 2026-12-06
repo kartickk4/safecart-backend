@@ -677,11 +677,11 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    // Deduct from cashbackBalance first, or walletBalance if needed — compute exact split before fee
+    // Deduct from cashbackBalance first, then walletBalance if needed — compute exact split before fee
     let remainingDeduction = requested;
-    const walletDeduction = parseFloat(Math.min(currentWallet, remainingDeduction).toFixed(2));
-    remainingDeduction = parseFloat((remainingDeduction - walletDeduction).toFixed(2));
     const cashbackDeduction = parseFloat(Math.min(currentCashback, remainingDeduction).toFixed(2));
+    remainingDeduction = parseFloat((remainingDeduction - cashbackDeduction).toFixed(2));
+    const walletDeduction = parseFloat(Math.min(currentWallet, remainingDeduction).toFixed(2));
 
     // ── Fee Logic ────────────────────────────────────────────────────────────
     // Buyer cashback: < ₹100 → ₹3 fee; Seller wallet deduction: < ₹2,000 → ₹2 fee

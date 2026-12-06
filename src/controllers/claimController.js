@@ -52,7 +52,8 @@ const fileClaim = async (req, res) => {
       (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
     );
 
-    if (!isSender && !isReceiver && req.user.role !== 'Admin') {
+    const isClaimAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    if (!isSender && !isReceiver && !isClaimAdmin) {
       return res.status(403).json({ error: 'Not authorized to file a claim on this shipment' });
     }
 
@@ -91,7 +92,18 @@ const fileClaim = async (req, res) => {
       role: claimRole,
       reason,
       description: cleanDesc,
-      evidenceUrls: Array.isArray(evidenceUrls) ? evidenceUrls.slice(0, 10).filter(u => typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:image/'))).map(u => u.trim()) : [],
+      evidenceUrls: Array.isArray(evidenceUrls)
+        ? evidenceUrls
+            .slice(0, 10)
+            .filter(
+              (u) =>
+                typeof u === 'string' &&
+                (u.startsWith('http://') ||
+                  u.startsWith('https://') ||
+                  /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(u.trim()))
+            )
+            .map((u) => u.trim())
+        : [],
       status: 'Under Review'
     });
 
@@ -165,7 +177,8 @@ const getClaimByShipmentId = async (req, res) => {
       (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
     );
 
-    if (!isSender && !isReceiver && req.user.role !== 'Admin') {
+    const isClaimAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    if (!isSender && !isReceiver && !isClaimAdmin) {
       return res.status(403).json({ error: 'Not authorized to view this claim' });
     }
 

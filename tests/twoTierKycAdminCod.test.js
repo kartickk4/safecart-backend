@@ -221,7 +221,7 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
     });
 
     try {
-      const req = { user: { _id: new mongoose.Types.ObjectId(), email: 'admin@securekaro.in' } };
+      const req = { user: { _id: new mongoose.Types.ObjectId(), email: 'admin@securekaro.in', adminRole: 'operations_admin' } };
       const res = createMockRes();
       await adminController.getPendingFullKyc(req, res);
 
@@ -264,13 +264,13 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
 
     try {
       // Invalid docField -> 400
-      const badReq = { params: { userId: userId.toString(), docField: 'aadhaarPhoto' } };
+      const badReq = { params: { userId: userId.toString(), docField: 'aadhaarPhoto' }, user: { _id: new mongoose.Types.ObjectId(), adminRole: 'operations_admin' } };
       const badRes = createMockRes();
       await adminController.getFullKycDocument(badReq, badRes);
       assert.equal(badRes.statusCode, 400);
 
       // Valid docField -> streams image with no-store & nosniff headers
-      const req = { params: { userId: userId.toString(), docField: 'panDocKey' } };
+      const req = { params: { userId: userId.toString(), docField: 'panDocKey' }, user: { _id: new mongoose.Types.ObjectId(), adminRole: 'operations_admin' } };
       const res = createMockRes();
       await adminController.getFullKycDocument(req, res);
 
@@ -322,7 +322,7 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
       const req = {
         params: { userId: userId.toString() },
         body: { decision: 'approve' },
-        user: { _id: adminId, email: 'admin@securekaro.in' },
+        user: { _id: adminId, email: 'admin@securekaro.in', adminRole: 'operations_admin' },
         headers: {},
         socket: { remoteAddress: '127.0.0.1' }
       };
@@ -394,7 +394,7 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
         {
           params: { userId: userId.toString() },
           body: { decision: 'reject', reason: '   ' },
-          user: { _id: adminId, email: 'admin@securekaro.in' },
+          user: { _id: adminId, email: 'admin@securekaro.in', adminRole: 'operations_admin' },
           headers: {}
         },
         badRes
@@ -407,7 +407,7 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
         {
           params: { userId: userId.toString() },
           body: { decision: 'reject', reason: 'Photocopy of Udyam certificate is blurry' },
-          user: { _id: adminId, email: 'admin@securekaro.in' },
+          user: { _id: adminId, email: 'admin@securekaro.in', adminRole: 'operations_admin' },
           headers: {},
           socket: { remoteAddress: '127.0.0.1' }
         },

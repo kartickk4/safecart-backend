@@ -828,7 +828,7 @@ const createShipment = async (req, res) => {
       paymentLink: paymentLinkInfo.linkUrl,
       returnAllowed: isReturnAllowed,
       paymentLinkSmsText: smsRes.smsText,
-      paymentMode: isCod ? 'cod' : (paymentMode || 'prepaid'),
+      paymentMode: isCod ? 'cod' : normalizedMode,
       isPrepaid: isPrepaidOrder,
       codAmount: isCod ? Number(amount) : 0,
       codCharge: isCod ? codCharge : 0,
@@ -1028,6 +1028,7 @@ const createShipment = async (req, res) => {
     if (shippingChargesPaidNow) {
       sellerCashback = cashbackDetails.amount;
       try {
+        const cbBefore = Number(sender.walletBalance) || 0;
         const updatedForCashback = await User.findOneAndUpdate(
           { _id: sender._id },
           { $inc: { walletBalance: sellerCashback, totalCashbackEarned: sellerCashback } },
@@ -1035,6 +1036,23 @@ const createShipment = async (req, res) => {
         );
         if (updatedForCashback) {
           sender.walletBalance = parseFloat(Number(updatedForCashback.walletBalance).toFixed(2));
+        }
+
+        if (sellerCashback > 0) {
+          await recordTransaction({
+            userId: sender._id,
+            walletType: 'seller',
+            type: 'credit',
+            amount: sellerCashback,
+            source: 'cashback_reward',
+            status: 'success',
+            paymentGateway: 'system',
+            idempotencyKey: `SELLER_CB_${shipment.shipmentId}`,
+            description: `Seller shipping cashback for ${shipment.shipmentId}`,
+            balanceBefore: cbBefore,
+            balanceAfter: sender.walletBalance,
+            metadata: { shipmentId: shipment.shipmentId, tier: cashbackDetails?.tier }
+          });
         }
 
         shipment.supplierCashbackPaid = sellerCashback;
