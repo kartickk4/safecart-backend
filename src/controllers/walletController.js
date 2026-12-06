@@ -9,6 +9,8 @@ const {
 } = require('../middleware/walletSecurity');
 const { createNotification } = require('../services/notification');
 const { verifyUserWithdrawableLedger } = require('../services/reconciliationService');
+const { getSellerDailyCashbackStatus } = require('../services/cashbackTierService');
+const Shipment = require('../models/Shipment');
 const AuditLog = require('../models/AuditLog');
 const { redisClient, isConnected: isRedisConnected } = require('../config/redis');
 
@@ -437,9 +439,10 @@ const getWalletBalance = async (req, res) => {
 
     const currentBalance = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
     const cashback = parseFloat((Number(user.cashbackBalance) || 0).toFixed(2));
-    const [activeShipmentsCount, ledgerCheck] = await Promise.all([
+    const [activeShipmentsCount, ledgerCheck, dailyCashback] = await Promise.all([
       getActiveShipmentsCount(user._id),
-      verifyUserWithdrawableLedger(user._id)
+      verifyUserWithdrawableLedger(user._id),
+      getSellerDailyCashbackStatus({ ShipmentModel: Shipment, senderId: user._id }).catch(() => null)
     ]);
     const securityReserve = calculateSecurityReserve(activeShipmentsCount);
     const returnWindowHold = ledgerCheck?.returnWindowHold || 0;
@@ -476,7 +479,8 @@ const getWalletBalance = async (req, res) => {
         reservePerShipment: 100,
         maxReserveCap: 1000,
         totalRecharged,
-        totalDeducted
+        totalDeducted,
+        dailyCashback
       },
       buyerWallet: {
         walletBalance: currentBalance,
@@ -501,6 +505,7 @@ const getWalletBalance = async (req, res) => {
       cashbackBalance: cashback,
       totalRecharged,
       totalDeducted,
+      dailyCashback,
       recentTransactions
     });
   } catch (error) {

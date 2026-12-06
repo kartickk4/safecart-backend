@@ -3,6 +3,7 @@ const Reward = require('../models/Reward');
 const SystemConfig = require('../models/SystemConfig');
 const WalletTransaction = require('../models/WalletTransaction');
 const { createNotification } = require('./notification');
+const { getSellerDailyCashbackForOrder } = require('./cashbackTierService');
 
 const recordCashbackLedger = async ({
   userId,
@@ -132,8 +133,13 @@ const grantSellerCashback = async (shipmentId) => {
       console.warn('[Reward Service] Config lookup fallback for seller cashback amount:', cErr.message);
     }
 
-    // Determine cashback amount in rupees (85% ₹7-8, 10% ₹8-9, 5% ₹10)
-    const cashbackAmount = generateWeightedCashback();
+    // Determine cashback amount using authoritative stepped daily volume policy (IST)
+    const cashbackDetails = await getSellerDailyCashbackForOrder({
+      ShipmentModel: Shipment,
+      senderId: shipment.senderId,
+      excludeShipmentId: shipment._id
+    });
+    const cashbackAmount = cashbackDetails.amount;
 
     // Atomic claim on Shipment BEFORE crediting cashbackBalance (prevents TOCTOU double-credit)
     const claimedShipment = await Shipment.findOneAndUpdate(

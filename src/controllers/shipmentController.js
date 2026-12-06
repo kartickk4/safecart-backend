@@ -11,6 +11,7 @@ const whatsappService = require('../services/whatsappService');
 const { getCarrierRatesAsync, getSmartRecommendation } = require('../services/carrierRateService');
 const { autoScheduleCourierPickup } = require('../services/pickupService');
 const { calculateServiceFee } = require('../utils/feeConfig');
+const { getSellerDailyCashbackForOrder } = require('../services/cashbackTierService');
 const crypto = require('crypto');
 const { cacheManager } = require('../services/cacheManager');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
@@ -995,16 +996,27 @@ const createShipment = async (req, res) => {
     // Refresh affected dashboard summaries
     invalidateDashboardCache();
 
-    // 🎁 Probabilistic Seller Cashback: 85% chance ₹7-8, 10% chance ₹8-9, 5% chance ₹10
-    const cbRand = Math.random() * 100;
-    let sellerCashback = 10;
-    if (cbRand < 85) {
-      sellerCashback = Math.random() < 0.5 ? 7 : 8;
-    } else if (cbRand < 95) {
-      sellerCashback = Math.random() < 0.5 ? 8 : 9;
-    } else {
-      sellerCashback = 10;
+    // 🎁 Stepped Daily Volume Seller Cashback (authoritative IST daily count, fixed floor ₹3)
+    // Orders 1-5/day = ₹8 | Orders 6-15/day = ₹5 | Orders 16+/day = ₹3 (floor)
+    let cashbackDetails;
+    try {
+      cashbackDetails = await getSellerDailyCashbackForOrder({
+        ShipmentModel: Shipment,
+        senderId: sender._id,
+        excludeShipmentId: shipment._id
+      });
+    } catch (cbTierErr) {
+      console.warn('[CASHBACK] Fallback to base tier on count error:', cbTierErr.message);
+      cashbackDetails = {
+        amount: 8,
+        tier: 'standard',
+        tierLabel: 'Orders 1–5/day',
+        orderNumberToday: 1,
+        dailyResetTimezone: 'IST',
+        floorAmount: 3
+      };
     }
+    const sellerCashback = cashbackDetails.amount;
 
     try {
       const updatedForCashback = await User.findOneAndUpdate(
@@ -1026,6 +1038,7 @@ const createShipment = async (req, res) => {
     res.status(201).json({
       ...shipment.toObject(),
       cashbackEarned: sellerCashback,
+      cashbackDetails,
       serviceFee: feeCalc.fee,
       serviceFeeRate: feeCalc.rate,
       serviceFeeNote: feeCalc.note,
