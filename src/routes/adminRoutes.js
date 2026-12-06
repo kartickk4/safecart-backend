@@ -76,6 +76,10 @@ router.post('/shipments/:id/force-refund', adminController.forceRefundEscrow);
 router.get('/disputes', adminController.getAllDisputes);
 router.post('/disputes/:id/resolve', adminController.resolveDispute);
 
+// Support Tickets Desk
+router.get('/support-tickets', adminController.getSupportTickets);
+router.put('/support-tickets/:id', adminController.updateSupportTicket);
+
 // Financial Ledger, Live Escrow & Withdrawals
 router.get('/finance/summary', adminController.getFinancialSummary);
 router.get('/finance/escrow-live', adminController.getLiveEscrowBreakdown);

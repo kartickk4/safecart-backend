@@ -30,6 +30,7 @@ const Reward = loadMod('models', 'Reward');
 const BulkJob = loadMod('models', 'BulkJob');
 const SystemConfig = loadMod('models', 'SystemConfig');
 const CarrierJourney = loadMod('models', 'CarrierJourney');
+const SupportTicket = loadMod('models', 'SupportTicket');
 const { createNotification } = loadMod('services', 'notification');
 const { cacheManager } = loadMod('services', 'cacheManager');
 const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
@@ -3656,6 +3657,101 @@ const reviewFullKyc = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Get Support Tickets for Admin Operations / Support
+ * @route   GET /api/v1/<admin-prefix>/support-tickets
+ * @access  Admin (super_admin, operations_admin, support_admin)
+ */
+const getSupportTickets = async (req, res) => {
+  try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    const { status } = req.query;
+    const filter = {};
+    if (status && status !== 'all' && ['Open', 'In Progress', 'Resolved', 'Closed'].includes(status)) {
+      filter.status = status;
+    }
+
+    const [tickets, openCount] = await Promise.all([
+      SupportTicket.find(filter)
+        .populate('userId', 'fullName email phone role')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      SupportTicket.countDocuments({ status: { $in: ['Open', 'In Progress'] } })
+    ]);
+
+    return res.json({ success: true, tickets, openCount });
+  } catch (error) {
+    console.error('Admin getSupportTickets error:', error);
+    return res.status(500).json({ error: 'Failed to load support tickets' });
+  }
+};
+
+/**
+ * @desc    Reply to / update status of a Support Ticket
+ * @route   PUT /api/v1/<admin-prefix>/support-tickets/:id
+ * @access  Admin (super_admin, operations_admin, support_admin)
+ */
+const updateSupportTicket = async (req, res) => {
+  try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
+
+    const { status, adminReply } = req.body || {};
+    const allowedStatuses = ['Open', 'In Progress', 'Resolved', 'Closed'];
+    if (status !== undefined && !allowedStatuses.includes(status)) {
+      return res.status(400).json({ error: 'Invalid status. Allowed: Open, In Progress, Resolved, Closed' });
+    }
+    if (adminReply !== undefined && (typeof adminReply !== 'string' || adminReply.trim().length > 3000)) {
+      return res.status(400).json({ error: 'Admin reply must be a string under 3000 characters' });
+    }
+
+    const ticket = await SupportTicket.findById(req.params.id);
+    if (!ticket) {
+      return res.status(404).json({ error: 'Support ticket not found' });
+    }
+
+    const previousStatus = ticket.status;
+    if (status) {
+      ticket.status = status;
+      if (status === 'Resolved' || status === 'Closed') {
+        ticket.resolvedAt = new Date();
+      }
+    }
+    const cleanReply = typeof adminReply === 'string' ? adminReply.trim() : '';
+    if (cleanReply) {
+      ticket.adminReply = cleanReply;
+      ticket.repliedBy = req.user._id;
+      ticket.repliedAt = new Date();
+    }
+
+    await ticket.save();
+
+    await logAudit(req, 'UPDATE_SUPPORT_TICKET', 'SupportTicket', ticket.ticketId, {
+      previousStatus,
+      newStatus: ticket.status,
+      hasReply: Boolean(cleanReply)
+    });
+
+    if (cleanReply || (status && status !== previousStatus)) {
+      await createNotification(
+        ticket.userId,
+        'help',
+        `Support Ticket ${ticket.ticketId} — ${ticket.status}`,
+        cleanReply
+          ? `Support response on "${ticket.subject}": ${cleanReply.slice(0, 220)}`
+          : `Your support ticket "${ticket.subject}" status changed to ${ticket.status}.`,
+        ticket.status === 'Resolved' ? 'confirmed' : 'info'
+      );
+    }
+
+    return res.json({ success: true, ticket });
+  } catch (error) {
+    console.error('Admin updateSupportTicket error:', error);
+    return res.status(500).json({ error: 'Failed to update support ticket' });
+  }
+};
+
 module.exports = {
   getAnalyticsDashboard,
   reconcileLedger,
@@ -3705,6 +3801,8 @@ module.exports = {
   revokeUserSessions,
   getPendingFullKyc,
   getFullKycDocument,
-  reviewFullKyc
+  reviewFullKyc,
+  getSupportTickets,
+  updateSupportTicket
 };
 

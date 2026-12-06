@@ -52,6 +52,7 @@ const adminRoutes = loadModule('routes/adminRoutes.js', 'adminRoutes.js');
 const adminTwoFARoutes = loadModule('routes/adminTwoFARoutes.js', 'adminTwoFARoutes.js');
 const whatsappRoutes = loadModule('routes/whatsappRoutes.js', 'whatsappRoutes.js');
 const uploadRoutes = loadModule('routes/uploadRoutes.js', 'uploadRoutes.js');
+const supportRoutes = loadModule('routes/supportRoutes.js', 'supportRoutes.js');
 const { enforcePrivacyHeaders } = loadModule('middleware/cacheMiddleware.js', 'middleware/cacheMiddleware.js');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
@@ -490,6 +491,7 @@ app.use('/api/v1/agent', agentLimiter, agentRoutes);
 app.use(ADMIN_API_PATH, adminRoutes);
 app.use('/api/v1/whatsapp', whatsappRoutes);
 app.use('/api/v1/upload', uploadRoutes);
+app.use('/api/v1/support', supportRoutes);
 
 // Backward-compatibility and direct-route aliases (prevents 404 if /api/v1 is omitted)
 app.use('/auth/send-otp', otpStrictLimiter);
@@ -503,6 +505,7 @@ app.use('/claims', globalLimiter, claimRoutes);
 app.use('/notifications', globalLimiter, notificationRoutes);
 app.use('/rewards', globalLimiter, rewardRoutes);
 app.use('/wallet', globalLimiter, walletRoutes);
+app.use('/support', globalLimiter, supportRoutes);
 app.use('/agent', globalLimiter, agentLimiter, agentRoutes);
 app.use('/upload', globalLimiter, uploadRoutes);
 

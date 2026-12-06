@@ -19,7 +19,7 @@ function loadMod(type, name) {
   return require(`./${name}`);
 }
 
-const { fileClaim, getClaimByShipmentId, getMyClaimsCount } = loadMod('controllers', 'claimController');
+const { fileClaim, getClaimByShipmentId, getMyClaimsCount, getMyClaims } = loadMod('controllers', 'claimController');
 const { protect } = loadMod('middleware', 'auth');
 
 const router = express.Router();
@@ -29,6 +29,9 @@ router.route('/')
 
 router.route('/my-count')
   .get(protect, getMyClaimsCount);
+
+router.route('/my')
+  .get(protect, getMyClaims);
 
 router.route('/:shipmentId')
   .get(protect, getClaimByShipmentId);

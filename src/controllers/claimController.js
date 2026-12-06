@@ -191,9 +191,48 @@ const getMyClaimsCount = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Get current user's filed claims enriched with shipment amount/status
+ * @route   GET /api/v1/claims/my
+ * @access  Private
+ */
+const getMyClaims = async (req, res) => {
+  try {
+    const claims = await Claim.find({ filedBy: req.user._id })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    if (!claims.length) {
+      return res.json({ success: true, claims: [] });
+    }
+
+    const shipmentIds = claims.map(c => c.shipmentId);
+    const shipments = await Shipment.find({ shipmentId: { $in: shipmentIds } })
+      .select('shipmentId amount status')
+      .lean();
+    const shipmentMap = new Map(shipments.map(s => [s.shipmentId, s]));
+
+    const enriched = claims.map(c => {
+      const ship = shipmentMap.get(c.shipmentId);
+      return {
+        ...c,
+        amount: ship?.amount ?? 0,
+        shipmentStatus: ship?.status || 'Locked'
+      };
+    });
+
+    return res.json({ success: true, claims: enriched });
+  } catch (error) {
+    console.error('Get My Claims Error:', error);
+    return res.status(500).json({ error: 'Internal Server Error' });
+  }
+};
+
 module.exports = {
   fileClaim,
   getClaimByShipmentId,
-  getMyClaimsCount
+  getMyClaimsCount,
+  getMyClaims
 };
 
