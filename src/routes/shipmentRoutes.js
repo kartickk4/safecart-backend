@@ -64,7 +64,10 @@ const {
   getWeightDisputeEvidence,
   triggerNdrAlert,
   publicNdrResolve,
-  getNdrShipments
+  getNdrShipments,
+  getShipmentTaxInvoice,
+  getShipmentManifest,
+  getBulkManifestPdf
 } = loadMod('controllers', 'shipmentController');
 const { getSupportedCouriersList, getPincodeInfo } = loadMod('services', 'carrierRateService');
 const { protect, admin } = loadMod('middleware', 'auth');
@@ -270,8 +273,17 @@ router.route('/:id/parcel-photo')
   .put(protect, uploadParcelPhoto);
 
 // ── In-Box QR Label (seller prints & puts inside parcel) ──────────────────
+router.route('/manifest')
+  .post(protect, getBulkManifestPdf);
+
 router.route('/:id/label')
   .get(protect, getPrintableShippingLabel);
+
+router.route('/:id/invoice')
+  .get(protect, getShipmentTaxInvoice);
+
+router.route('/:id/manifest')
+  .get(protect, getShipmentManifest);
 
 router.route('/:id/qr-label')
   .get(protect, getQrLabel);

@@ -310,7 +310,10 @@ const getShipmentById = async (req, res) => {
     }
 
     // Verify user is either sender or receiver
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
@@ -1807,7 +1810,10 @@ const cancelShipment = async (req, res) => {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
@@ -1837,7 +1843,10 @@ const markUndelivered = async (req, res) => {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin === true;
 
     // Only sender/supplier or Admin may mark undelivered (prevents receiver from forcing seller RTO wallet debits)
@@ -2119,7 +2128,10 @@ const generatePaymentLink = async (req, res) => {
     }
 
     // IDOR Protection: Only the sender, receiver, or admin can access the payment link
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
     if (!isSender && !isReceiver && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Not authorized to access payment links for this shipment' });
@@ -2535,7 +2547,10 @@ const optInPhotoReview = async (req, res) => {
     }
 
     // IDOR Protection: Caller must be sender, receiver, or admin
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user?.role !== 'Admin') {
@@ -2572,7 +2587,10 @@ const refusePhotoReview = async (req, res) => {
     }
 
     // IDOR Protection: Caller must be sender, receiver, or admin
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
 
     if (!isSender && !isReceiver && req.user?.role !== 'Admin') {
@@ -4166,7 +4184,10 @@ const getPrintableShippingLabel = async (req, res) => {
     }
 
     // Ownership check: only sender, linked supplier, receiver, or admin can access the printable label
-    const isSender = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
     const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
     const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
     if (!isSender && !isReceiver && !isAdmin) {
@@ -4552,6 +4573,121 @@ const getPrintableShippingLabel = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Download GST Tax Invoice PDF for a shipment
+ * @route   GET /api/v1/shipments/:id/invoice
+ * @access  Private (Sender, Linked Supplier, Receiver, or Admin)
+ */
+const getShipmentTaxInvoice = async (req, res) => {
+  try {
+    const rawId = (req.params.id || '').trim().toUpperCase();
+    const shipment = await Shipment.findOne({ shipmentId: rawId })
+      .populate('senderId', 'fullName businessName phone address pincode pickupAddress email gstin')
+      .lean();
+
+    if (!shipment) {
+      return res.status(404).json({ error: 'Shipment not found' });
+    }
+
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
+    const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    if (!isSender && !isReceiver && !isAdmin) {
+      return res.status(403).json({ error: 'Not authorized to access this tax invoice' });
+    }
+
+    const { generateTaxInvoicePdfBuffer } = require('../services/invoiceManifestPdfService');
+    const pdfBuf = await generateTaxInvoicePdfBuffer(shipment, shipment.senderId || {});
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="tax-invoice-${shipment.shipmentId}.pdf"`);
+    return res.send(pdfBuf);
+  } catch (err) {
+    console.error('Tax invoice PDF error:', err);
+    return res.status(500).json({ error: 'Error generating GST tax invoice' });
+  }
+};
+
+/**
+ * @desc    Download Courier Pickup Manifest PDF for a single shipment
+ * @route   GET /api/v1/shipments/:id/manifest
+ * @access  Private (Sender, Linked Supplier, or Admin)
+ */
+const getShipmentManifest = async (req, res) => {
+  try {
+    const rawId = (req.params.id || '').trim().toUpperCase();
+    const shipment = await Shipment.findOne({ shipmentId: rawId })
+      .populate('senderId', 'fullName businessName phone address pincode pickupAddress email')
+      .lean();
+
+    if (!shipment) {
+      return res.status(404).json({ error: 'Shipment not found' });
+    }
+
+    const isSender = await isAuthorizedSenderOrSupplier(req.user, {
+      ...shipment,
+      senderId: shipment.senderId?._id || shipment.senderId
+    });
+    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    if (!isSender && !isAdmin) {
+      return res.status(403).json({ error: 'Not authorized to access this courier manifest' });
+    }
+
+    const { generateManifestPdfBuffer } = require('../services/invoiceManifestPdfService');
+    const pdfBuf = await generateManifestPdfBuffer([shipment], shipment.senderId || {});
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="manifest-${shipment.shipmentId}.pdf"`);
+    return res.send(pdfBuf);
+  } catch (err) {
+    console.error('Manifest PDF error:', err);
+    return res.status(500).json({ error: 'Error generating courier manifest' });
+  }
+};
+
+/**
+ * @desc    Download Bulk Courier Pickup Manifest PDF for multiple shipments
+ * @route   POST /api/v1/shipments/manifest
+ * @access  Private (Sender or Admin)
+ */
+const getBulkManifestPdf = async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.shipmentIds) ? req.body.shipmentIds : [];
+    const shipmentIds = [...new Set(rawIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean))].slice(0, 50);
+
+    if (shipmentIds.length === 0) {
+      return res.status(400).json({ error: 'Provide at least one shipmentId in shipmentIds array' });
+    }
+
+    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const query = isAdmin
+      ? { shipmentId: { $in: shipmentIds } }
+      : { shipmentId: { $in: shipmentIds }, senderId: req.user._id };
+
+    const shipments = await Shipment.find(query)
+      .populate('senderId', 'fullName businessName phone address pincode pickupAddress email')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    if (!shipments.length) {
+      return res.status(404).json({ error: 'No matching shipments found for manifest' });
+    }
+
+    const { generateManifestPdfBuffer } = require('../services/invoiceManifestPdfService');
+    const pdfBuf = await generateManifestPdfBuffer(shipments, shipments[0].senderId || req.user);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="courier-manifest-bulk.pdf"');
+    return res.send(pdfBuf);
+  } catch (err) {
+    console.error('Bulk manifest PDF error:', err);
+    return res.status(500).json({ error: 'Error generating bulk courier manifest' });
+  }
+};
+
 module.exports = {
   getPrintableShippingLabel,
   getShipments,
@@ -4598,6 +4734,9 @@ module.exports = {
   getWeightDisputeEvidence,
   triggerNdrAlert,
   publicNdrResolve,
-  getNdrShipments
+  getNdrShipments,
+  getShipmentTaxInvoice,
+  getShipmentManifest,
+  getBulkManifestPdf
 };
 
