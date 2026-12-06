@@ -175,24 +175,48 @@ const reconcileUserWallet = async (userId) => {
   const user = await User.findById(userId).select('walletBalance cashbackBalance fullName email role');
   if (!user) return { error: 'User not found' };
 
-  const userMatch = { $or: [{ sellerId: user._id }, { userId: user._id }], status: 'success' };
+  const userScope = { $or: [{ sellerId: user._id }, { userId: user._id }] };
+  const effectiveStatusFilter = {
+    $or: [
+      { status: 'success' },
+      { status: 'pending', type: 'debit', source: { $in: ['withdrawal', 'cashback_withdrawal'] } }
+    ]
+  };
 
-  const ledgerAgg = await WalletTransaction.aggregate([
-    { $match: userMatch },
-    { $group: { _id: '$type', total: { $sum: '$amount' } } }
+  const [sellerAgg, cashbackAgg] = await Promise.all([
+    WalletTransaction.aggregate([
+      { $match: { $and: [userScope, effectiveStatusFilter, { walletType: { $ne: 'buyer_cashback' } }] } },
+      { $group: { _id: '$type', total: { $sum: '$amount' } } }
+    ]),
+    WalletTransaction.aggregate([
+      { $match: { $and: [userScope, effectiveStatusFilter, { walletType: 'buyer_cashback' }] } },
+      { $group: { _id: '$type', total: { $sum: '$amount' } } }
+    ])
   ]);
 
   let totalCredit = 0;
   let totalDebit = 0;
-  for (const item of ledgerAgg) {
+  for (const item of sellerAgg) {
     if (item._id === 'credit') totalCredit = parseFloat(Number(item.total).toFixed(2));
     if (item._id === 'debit') totalDebit = parseFloat(Number(item.total).toFixed(2));
+  }
+
+  let cashbackCredit = 0;
+  let cashbackDebit = 0;
+  for (const item of cashbackAgg) {
+    if (item._id === 'credit') cashbackCredit = parseFloat(Number(item.total).toFixed(2));
+    if (item._id === 'debit') cashbackDebit = parseFloat(Number(item.total).toFixed(2));
   }
 
   const expectedBalance = parseFloat((totalCredit - totalDebit).toFixed(2));
   const actualBalance = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
   const discrepancy = parseFloat((actualBalance - expectedBalance).toFixed(2));
-  const isHealthy = Math.abs(discrepancy) < 0.01;
+
+  const expectedCashbackBalance = parseFloat((cashbackCredit - cashbackDebit).toFixed(2));
+  const actualCashbackBalance = parseFloat((Number(user.cashbackBalance) || 0).toFixed(2));
+  const cashbackDiscrepancy = parseFloat((actualCashbackBalance - expectedCashbackBalance).toFixed(2));
+
+  const isHealthy = Math.abs(discrepancy) < 0.01 && Math.abs(cashbackDiscrepancy) < 0.01;
 
   return {
     userId: user._id,
@@ -203,6 +227,9 @@ const reconcileUserWallet = async (userId) => {
     totalCredit,
     totalDebit,
     discrepancy,
+    actualCashbackBalance,
+    expectedCashbackBalance,
+    cashbackDiscrepancy,
     isHealthy
   };
 };
