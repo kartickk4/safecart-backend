@@ -590,11 +590,16 @@ const verifyOtp = async (req, res) => {
   }
 
   try {
-    const normalizedPhone = (phone || '').toString().trim().replace(/\s+/g, '');
+    const rawNormalized = (phone || '').toString().trim().replace(/\s+/g, '');
+    const phoneCheck = validateIndianMobile(rawNormalized);
+    const normalizedPhone = rawNormalized;
+    const phoneIdentifiers = phoneCheck.valid
+      ? [...new Set([rawNormalized, phoneCheck.e164, phoneCheck.clean10, `+91${phoneCheck.clean10}`])]
+      : [rawNormalized];
 
     // Query MongoDB for valid OTP matching phone and role
     const validOtp = await Otp.findOne({
-      identifier: normalizedPhone,
+      identifier: { $in: phoneIdentifiers },
       type: 'phone',
       role
     }).sort({ createdAt: -1 });
@@ -1374,7 +1379,7 @@ const googleAuth = async (req, res) => {
       }
       isNewUser = true;
       const salt = await bcrypt.genSalt(10);
-      const dummyPassword = await bcrypt.hash(`google-auth-${Date.now()}-${Math.random()}`, salt);
+      const dummyPassword = await bcrypt.hash(`google-auth-${crypto.randomBytes(24).toString('hex')}`, salt);
 
       // Check for referrer if referral code provided
       let referrer = null;
@@ -1384,7 +1389,7 @@ const googleAuth = async (req, res) => {
 
       const newReferralCode = await generateReferralCode();
 
-      const effectiveGoogleId = (googleId && String(googleId).trim()) || verifiedSub || '';
+      const effectiveGoogleId = verifiedSub || (googleId && String(googleId).trim()) || '';
 
       user = await User.create({
         email: normalizedEmail,
@@ -1401,7 +1406,7 @@ const googleAuth = async (req, res) => {
         consentRecord: buildConsentRecord(req)
       });
     } else {
-      const effectiveGoogleId = (googleId && String(googleId).trim()) || verifiedSub || '';
+      const effectiveGoogleId = verifiedSub || (googleId && String(googleId).trim()) || '';
       if (!user.googleId && effectiveGoogleId) user.googleId = effectiveGoogleId;
       if (!user.avatarUrl && avatarUrl) user.avatarUrl = avatarUrl;
       user.isEmailVerified = true;

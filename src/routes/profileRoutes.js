@@ -38,7 +38,9 @@ const {
   precheckAadhaar
 } = loadMod('controllers', 'profileController');
 const { protect } = loadMod('middleware', 'auth');
-const { createTokenBucketMiddleware } = loadMod('middleware', 'ipRateLimiter');
+const { createTokenBucketMiddleware, getClientIp } = loadMod('middleware', 'ipRateLimiter');
+
+const profileRateKey = (req) => (req.user?._id ? `${req.user._id}:${getClientIp(req)}` : getClientIp(req));
 
 const router = express.Router();
 
@@ -57,11 +59,7 @@ const otpStrictLimiter = rateLimit({
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many OTP requests. Please try again in 15 minutes.' },
-  keyGenerator: (req) => {
-    // Use forwarded IP if behind a proxy, else direct IP
-    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
-    return ip.replace(/^::ffff:/, ''); // normalise IPv4-mapped IPv6
-  }
+  keyGenerator: profileRateKey
 });
 
 router.route('/')
@@ -103,10 +101,7 @@ const kycStrictLimiter = rateLimit({
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many KYC verification attempts. Please try again in 15 minutes.' },
-  keyGenerator: (req) => {
-    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
-    return ip.replace(/^::ffff:/, '');
-  }
+  keyGenerator: profileRateKey
 });
 
 const kycPrecheckLimiter = rateLimit({
@@ -116,10 +111,7 @@ const kycPrecheckLimiter = rateLimit({
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
   message: { error: 'Too many PAN precheck attempts. Please try again in 15 minutes.' },
-  keyGenerator: (req) => {
-    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
-    return ip.replace(/^::ffff:/, '');
-  }
+  keyGenerator: profileRateKey
 });
 
 router.route('/kyc/status')

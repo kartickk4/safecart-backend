@@ -590,9 +590,9 @@ const createShipment = async (req, res) => {
     if (isCod) {
       // ── Security: prefer server-side matchedQuote.codCharge over client hint ──
       const clientCodCharge = Number(req.body.codCharge);
-      const fallbackCod = (!isNaN(clientCodCharge) && clientCodCharge >= 0)
-        ? Math.min(clientCodCharge, 5000)
-        : 0;
+      const fallbackCod = (!isNaN(clientCodCharge) && clientCodCharge > 0)
+        ? Math.min(Math.max(clientCodCharge, 30), 5000)
+        : 30;
       codCharge = serverMatchedCodCharge > 0
         ? serverMatchedCodCharge
         : fallbackCod;
