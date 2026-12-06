@@ -996,8 +996,10 @@ const createShipment = async (req, res) => {
     // Refresh affected dashboard summaries
     invalidateDashboardCache();
 
-    // 🎁 Stepped Daily Volume Seller Cashback (authoritative IST daily count, fixed floor ₹3)
-    // Orders 1-5/day = ₹8 | Orders 6-15/day = ₹5 | Orders 16+/day = ₹3 (floor)
+    // 🎁 Stepped Daily Volume Seller Cashback (authoritative IST daily count, fixed floor ₹5)
+    // Orders 1-10/day = ₹8 | Orders 11-25/day = ₹7 | Orders 26-50/day = ₹6 | Orders 51+/day = ₹5 (floor)
+    // Only credited immediately when shipping/COD charges are paid now; deferred to settlement if Deduct from Settlement.
+    const shippingChargesPaidNow = shipment.courierChargeStatus === 'Deducted' || shipment.codFeePaid === true;
     let cashbackDetails;
     try {
       cashbackDetails = await getSellerDailyCashbackForOrder({
@@ -1010,34 +1012,49 @@ const createShipment = async (req, res) => {
       cashbackDetails = {
         amount: 8,
         tier: 'standard',
-        tierLabel: 'Orders 1–5/day',
+        tierLabel: 'Orders 1–10/day',
         orderNumberToday: 1,
         dailyResetTimezone: 'IST',
-        floorAmount: 3
+        floorAmount: 5
       };
     }
-    const sellerCashback = cashbackDetails.amount;
 
-    try {
-      const updatedForCashback = await User.findOneAndUpdate(
-        { _id: sender._id },
-        { $inc: { walletBalance: sellerCashback, totalCashbackEarned: sellerCashback } },
-        { new: true }
-      );
-      if (updatedForCashback) {
-        sender.walletBalance = parseFloat(Number(updatedForCashback.walletBalance).toFixed(2));
+    let sellerCashback = 0;
+    let cashbackPendingSettlement = false;
+
+    if (shippingChargesPaidNow) {
+      sellerCashback = cashbackDetails.amount;
+      try {
+        const updatedForCashback = await User.findOneAndUpdate(
+          { _id: sender._id },
+          { $inc: { walletBalance: sellerCashback, totalCashbackEarned: sellerCashback } },
+          { new: true }
+        );
+        if (updatedForCashback) {
+          sender.walletBalance = parseFloat(Number(updatedForCashback.walletBalance).toFixed(2));
+        }
+
+        shipment.supplierCashbackPaid = sellerCashback;
+        shipment.supplierCashbackAmount = sellerCashback;
+        await shipment.save();
+      } catch (cbSaveErr) {
+        console.warn('[CASHBACK] Note on saving seller cashback:', cbSaveErr.message);
       }
-
-      shipment.supplierCashbackPaid = sellerCashback;
-      shipment.supplierCashbackAmount = sellerCashback;
-      await shipment.save();
-    } catch (cbSaveErr) {
-      console.warn('[CASHBACK] Note on saving seller cashback:', cbSaveErr.message);
+    } else {
+      cashbackPendingSettlement = true;
+      cashbackDetails = {
+        ...cashbackDetails,
+        expectedAmount: cashbackDetails.amount,
+        amount: 0,
+        pendingSettlement: true,
+        message: 'Cashback will be credited once shipping charges are debited at settlement.'
+      };
     }
 
     res.status(201).json({
       ...shipment.toObject(),
       cashbackEarned: sellerCashback,
+      cashbackPendingSettlement,
       cashbackDetails,
       serviceFee: feeCalc.fee,
       serviceFeeRate: feeCalc.rate,

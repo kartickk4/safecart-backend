@@ -41,46 +41,52 @@ function createMockShipmentModel(records = []) {
 }
 
 describe('Stepped Daily Volume Seller Cashback Policy', () => {
-  it('exposes clean tier definitions with fixed ₹3 floor', () => {
-    assert.equal(SELLER_CASHBACK_FLOOR, 3);
-    assert.equal(SELLER_CASHBACK_TIERS.length, 3);
+  it('exposes clean tier definitions with fixed ₹5 floor', () => {
+    assert.equal(SELLER_CASHBACK_FLOOR, 5);
+    assert.equal(SELLER_CASHBACK_TIERS.length, 4);
     assert.deepEqual(
       SELLER_CASHBACK_TIERS.map((t) => ({ min: t.minOrder, max: t.maxOrder, amount: t.amount })),
       [
-        { min: 1, max: 5, amount: 8 },
-        { min: 6, max: 15, amount: 5 },
-        { min: 16, max: null, amount: 3 }
+        { min: 1, max: 10, amount: 8 },
+        { min: 11, max: 25, amount: 7 },
+        { min: 26, max: 50, amount: 6 },
+        { min: 51, max: null, amount: 5 }
       ]
     );
   });
 
-  it('awards full ₹8 base cashback for Orders 1-5/day', () => {
-    for (let orderNum = 1; orderNum <= 5; orderNum++) {
+  it('awards full ₹8 base cashback for Orders 1-10/day', () => {
+    for (let orderNum = 1; orderNum <= 10; orderNum++) {
       const res = calculateSteppedDailyCashback(orderNum);
       assert.equal(res.amount, 8);
       assert.equal(res.tier, 'standard');
       assert.equal(res.orderNumberToday, orderNum);
-      assert.equal(res.floorAmount, 3);
+      assert.equal(res.floorAmount, 5);
     }
   });
 
-  it('awards stepped ₹5 cashback for Orders 6-15/day', () => {
-    for (let orderNum = 6; orderNum <= 15; orderNum++) {
+  it('awards stepped ₹7 for Orders 11-25/day and ₹6 for Orders 26-50/day', () => {
+    for (let orderNum = 11; orderNum <= 25; orderNum++) {
+      const res = calculateSteppedDailyCashback(orderNum);
+      assert.equal(res.amount, 7);
+      assert.equal(res.tier, 'volume_step_1');
+      assert.equal(res.floorAmount, 5);
+    }
+    for (let orderNum = 26; orderNum <= 50; orderNum++) {
+      const res = calculateSteppedDailyCashback(orderNum);
+      assert.equal(res.amount, 6);
+      assert.equal(res.tier, 'volume_step_2');
+      assert.equal(res.floorAmount, 5);
+    }
+  });
+
+  it('awards fixed ₹5 floor for Orders 51+/day and never drops lower at order 100 or 1000', () => {
+    for (const orderNum of [51, 52, 100, 1000]) {
       const res = calculateSteppedDailyCashback(orderNum);
       assert.equal(res.amount, 5);
-      assert.equal(res.tier, 'high_volume');
-      assert.equal(res.orderNumberToday, orderNum);
-      assert.equal(res.floorAmount, 3);
-    }
-  });
-
-  it('awards fixed ₹3 floor for Orders 16+/day and never drops lower at order 50, 100, or 1000', () => {
-    for (const orderNum of [16, 17, 25, 50, 100, 1000]) {
-      const res = calculateSteppedDailyCashback(orderNum);
-      assert.equal(res.amount, 3);
       assert.equal(res.tier, 'floor');
       assert.equal(res.orderNumberToday, orderNum);
-      assert.equal(res.floorAmount, 3);
+      assert.equal(res.floorAmount, 5);
     }
   });
 
@@ -136,7 +142,7 @@ describe('Stepped Daily Volume Seller Cashback Policy', () => {
 
     const ShipmentModel = createMockShipmentModel(records);
 
-    // At 23:30 IST on Dec 6: 15 prior active orders -> 16th order hits floor ₹3
+    // At 23:30 IST on Dec 6: 15 prior active orders -> 16th order gets ₹7 (Orders 11-25/day)
     const dec6Result = await getSellerDailyCashbackForOrder({
       ShipmentModel,
       senderId: senderA,
@@ -145,11 +151,11 @@ describe('Stepped Daily Volume Seller Cashback Policy', () => {
     });
     assert.equal(dec6Result.previousOrdersToday, 15);
     assert.equal(dec6Result.orderNumberToday, 16);
-    assert.equal(dec6Result.amount, 3);
-    assert.equal(dec6Result.tier, 'floor');
+    assert.equal(dec6Result.amount, 7);
+    assert.equal(dec6Result.tier, 'volume_step_1');
     assert.equal(dec6Result.dailyResetTimezone, 'IST');
 
-    // Wallet status at 23:35 IST on Dec 6 (with all 16 saved): next order is #17 -> ₹3
+    // Wallet status at 23:35 IST on Dec 6 (with all 16 saved): next order is #17 -> ₹7
     const dec6Status = await getSellerDailyCashbackStatus({
       ShipmentModel,
       senderId: senderA,
@@ -157,8 +163,8 @@ describe('Stepped Daily Volume Seller Cashback Policy', () => {
     });
     assert.equal(dec6Status.todayOrdersCount, 16);
     assert.equal(dec6Status.nextOrderNumber, 17);
-    assert.equal(dec6Status.nextOrderCashback, 3);
-    assert.equal(dec6Status.tier, 'floor');
+    assert.equal(dec6Status.nextOrderCashback, 7);
+    assert.equal(dec6Status.tier, 'volume_step_1');
 
     // Daily reset at 00:01 IST on Dec 7 (2026-12-06T18:31:00.000Z):
     // Previous day's 16 shipments no longer count -> Order #1 of Dec 7 gets full ₹8!

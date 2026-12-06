@@ -223,6 +223,47 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   shipment.confirmationWindowClosed = true;
   shipment.withdrawableAt = releasedAt;
 
+  if (sender && !(Number(shipment.supplierCashbackPaid) > 0)) {
+    try {
+      const { getSellerDailyCashbackForOrder } = require('./cashbackTierService');
+      const settlementCb = await getSellerDailyCashbackForOrder({
+        ShipmentModel: Shipment,
+        senderId: sender._id,
+        excludeShipmentId: shipment._id
+      });
+      const deferredCashback = Number(settlementCb?.amount) || 0;
+      if (deferredCashback > 0) {
+        const updatedCbSender = await User.findOneAndUpdate(
+          { _id: sender._id },
+          { $inc: { walletBalance: deferredCashback, totalCashbackEarned: deferredCashback } },
+          { new: true }
+        );
+        if (updatedCbSender) {
+          const cbAfter = parseFloat(Number(updatedCbSender.walletBalance).toFixed(2));
+          const cbBefore = parseFloat((cbAfter - deferredCashback).toFixed(2));
+          sender.walletBalance = cbAfter;
+          await Shipment.updateOne(
+            { _id: shipment._id },
+            { $set: { supplierCashbackPaid: deferredCashback, supplierCashbackAmount: deferredCashback } }
+          );
+          await recordTransaction({
+            userId: updatedCbSender._id,
+            type: 'credit',
+            amount: deferredCashback,
+            source: 'cashback_reward',
+            description: `Seller cashback credited on settlement for ${shipment.shipmentId}`,
+            paymentGateway: 'system',
+            balanceBefore: cbBefore,
+            balanceAfter: cbAfter,
+            metadata: { shipmentId: shipment.shipmentId, stage: 'settlement', tier: settlementCb.tier }
+          });
+        }
+      }
+    } catch (settlementCbErr) {
+      console.warn(`[SETTLEMENT CASHBACK WARNING] for ${shipmentId}:`, settlementCbErr.message);
+    }
+  }
+
   // Credit sender wallet balance if online escrow mode
   if (!isPaidOffline && sender) {
     const balBefore = Number(sender.walletBalance) || 0;

@@ -3,27 +3,34 @@
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const SELLER_CASHBACK_FLOOR = 3;
+const SELLER_CASHBACK_FLOOR = 5;
 
 const SELLER_CASHBACK_TIERS = Object.freeze([
   Object.freeze({
     id: 'standard',
-    label: 'Orders 1–5/day',
+    label: 'Orders 1–10/day',
     minOrder: 1,
-    maxOrder: 5,
+    maxOrder: 10,
     amount: 8
   }),
   Object.freeze({
-    id: 'high_volume',
-    label: 'Orders 6–15/day',
-    minOrder: 6,
-    maxOrder: 15,
-    amount: 5
+    id: 'volume_step_1',
+    label: 'Orders 11–25/day',
+    minOrder: 11,
+    maxOrder: 25,
+    amount: 7
+  }),
+  Object.freeze({
+    id: 'volume_step_2',
+    label: 'Orders 26–50/day',
+    minOrder: 26,
+    maxOrder: 50,
+    amount: 6
   }),
   Object.freeze({
     id: 'floor',
-    label: 'Orders 16+/day',
-    minOrder: 16,
+    label: 'Orders 51+/day',
+    minOrder: 51,
     maxOrder: null,
     amount: SELLER_CASHBACK_FLOOR
   })
@@ -55,9 +62,10 @@ function getIstDayWindow(now = new Date()) {
 
 /**
  * Pure stepped daily volume cashback calculation.
- * - Orders 1-5/day: ₹8 (full base)
- * - Orders 6-15/day: ₹5 (stepped reduction)
- * - Orders 16+/day: ₹3 (fixed minimum floor; never decays to 0)
+ * - Orders 1-10/day: ₹8 (full base)
+ * - Orders 11-25/day: ₹7 (step 1)
+ * - Orders 26-50/day: ₹6 (step 2)
+ * - Orders 51+/day: ₹5 (fixed minimum floor; never decays to 0)
  *
  * @param {number} orderNumberToday 1-indexed order number for the sender today (IST)
  * @returns {{ amount: number, tier: string, tierLabel: string, orderNumberToday: number, floorAmount: number }}
@@ -66,30 +74,22 @@ function calculateSteppedDailyCashback(orderNumberToday) {
   const parsed = Number(orderNumberToday);
   const normalizedOrder = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
 
-  if (normalizedOrder <= 5) {
-    return {
-      amount: 8,
-      tier: 'standard',
-      tierLabel: 'Orders 1–5/day',
-      orderNumberToday: normalizedOrder,
-      floorAmount: SELLER_CASHBACK_FLOOR
-    };
-  }
-
-  if (normalizedOrder <= 15) {
-    return {
-      amount: 5,
-      tier: 'high_volume',
-      tierLabel: 'Orders 6–15/day',
-      orderNumberToday: normalizedOrder,
-      floorAmount: SELLER_CASHBACK_FLOOR
-    };
+  for (const tierDef of SELLER_CASHBACK_TIERS) {
+    if (tierDef.maxOrder === null || normalizedOrder <= tierDef.maxOrder) {
+      return {
+        amount: tierDef.amount,
+        tier: tierDef.id,
+        tierLabel: tierDef.id === 'floor' ? `${tierDef.label} (Floor)` : tierDef.label,
+        orderNumberToday: normalizedOrder,
+        floorAmount: SELLER_CASHBACK_FLOOR
+      };
+    }
   }
 
   return {
     amount: SELLER_CASHBACK_FLOOR,
     tier: 'floor',
-    tierLabel: 'Orders 16+/day (Floor)',
+    tierLabel: 'Orders 51+/day (Floor)',
     orderNumberToday: normalizedOrder,
     floorAmount: SELLER_CASHBACK_FLOOR
   };
