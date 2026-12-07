@@ -176,4 +176,47 @@ describe('Security Audit Fixes Verification', () => {
       Notification.prototype.save = origNotifSave;
     }
   });
+
+  it('masks buyer phone/name in publicQrGetInfo and enforces full 10-digit phone on sendOtp & confirm', async () => {
+    const shipmentController = require('../src/controllers/shipmentController');
+    const origFindOne = Shipment.findOne;
+
+    Shipment.findOne = async () => ({
+      shipmentId: 'SPL-QR-PRIV',
+      description: 'Book',
+      amount: 1978,
+      receiverName: 'Niladri',
+      receiverPhone: '9876542371',
+      status: 'In Transit',
+      returnAllowed: true,
+      inboxQrToken: 'tok-priv',
+      inboxQrUsed: false,
+      deliveryOtpHash: Shipment.computeShipmentOtpHash('SPL-QR-PRIV', '123456'),
+      deliveryOtpAttempts: 0,
+      deliveryOtpUsed: false,
+      deliveryOtpExpiresAt: new Date(Date.now() + 60000)
+    });
+
+    try {
+      const infoRes = createMockRes();
+      await shipmentController.publicQrGetInfo({ params: { token: 'tok-priv' }, query: {} }, infoRes);
+      assert.equal(infoRes.statusCode, 200);
+      assert.equal(infoRes.body.maskedPhone.includes('2371'), false);
+      assert.equal(infoRes.body.receiverName, 'N******');
+
+      const shortOtpRes = createMockRes();
+      await shipmentController.publicQrSendOtp({ params: { token: 'tok-priv' }, query: {}, body: { phone: '2371' } }, shortOtpRes);
+      assert.equal(shortOtpRes.statusCode, 403);
+
+      const missingPhoneConfirmRes = createMockRes();
+      await shipmentController.publicQrConfirm({
+        params: { token: 'tok-priv' },
+        query: {},
+        body: { otp: '123456', action: 'confirm' }
+      }, missingPhoneConfirmRes);
+      assert.equal(missingPhoneConfirmRes.statusCode, 400);
+    } finally {
+      Shipment.findOne = origFindOne;
+    }
+  });
 });

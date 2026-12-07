@@ -3013,9 +3013,9 @@ const publicQrGetInfo = async (req, res) => {
 
     const isReplacement = token && shipment.replacementQrToken === token;
 
-    const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
-    const last4 = cleanStored.slice(-4);
-    const maskedPhone = last4 ? `+91 ******${last4}` : 'Registered Phone';
+    const rawFirst = shipment.receiverName ? shipment.receiverName.trim().split(/\s+/)[0] : '';
+    const maskedReceiverName = rawFirst ? `${rawFirst[0]}${'*'.repeat(Math.max(3, rawFirst.length - 1))}` : 'Receiver';
+    const maskedPhone = shipment.receiverPhone ? '+91 •••••• ••••' : 'Registered Phone';
 
     if (isReplacement) {
       return res.json({
@@ -3034,7 +3034,7 @@ const publicQrGetInfo = async (req, res) => {
         deliveryConfirmedAt: shipment.replacementDeliveredAt || shipment.replacementQrConfirmedAt,
         inboxQrUsed: shipment.replacementQrUsed,
         inboxQrConfirmedAt: shipment.replacementQrConfirmedAt,
-        receiverName: shipment.receiverName ? shipment.receiverName.split(' ')[0] : 'Receiver',
+        receiverName: maskedReceiverName,
         maskedPhone,
         cashbackEligible: false,
         cashbackPreview: null
@@ -3076,7 +3076,7 @@ const publicQrGetInfo = async (req, res) => {
       returnWindowChoice: shipment.returnWindowChoice,
       inboxQrUsed: shipment.inboxQrUsed,
       inboxQrConfirmedAt: shipment.inboxQrConfirmedAt,
-      receiverName: shipment.receiverName ? shipment.receiverName.split(' ')[0] : 'Receiver',
+      receiverName: maskedReceiverName,
       maskedPhone,
       // Cashback metadata (shown as teaser — exact amount only revealed after confirm)
       cashbackEligible: cashbackWindowOpen,
@@ -3115,19 +3115,18 @@ const publicQrSendOtp = async (req, res) => {
       return res.status(404).json({ error: 'QR code not found. This may be from an old or invalid shipment.' });
     }
 
-    // ── Phone Identity Check ─────────────────────────────────────────────────
-    const cleanInput = phone.replace(/\D/g, '');
-    const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
+    // ── Phone Identity Check (strict full 10-digit match) ──────────────────
+    const rawDigits = phone.replace(/\D/g, '');
+    const cleanInput = rawDigits.slice(-10);
+    const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
     const fullMatch =
-      cleanInput.length >= 10 && (
-        cleanInput === cleanStored ||
-        cleanInput === `91${cleanStored}` ||
-        `91${cleanInput}` === cleanStored
-      );
+      (rawDigits.length === 10 || (rawDigits.length === 12 && rawDigits.startsWith('91'))) &&
+      cleanStored.length === 10 &&
+      cleanInput === cleanStored;
 
     if (!fullMatch) {
       return res.status(403).json({
-        error: 'Mobile number does not match the registered receiver for this order. Please check and try again.'
+        error: 'Mobile number does not match the registered receiver for this order. Please enter your full 10-digit mobile number.'
       });
     }
 
@@ -3145,6 +3144,7 @@ const publicQrSendOtp = async (req, res) => {
       shipment.replacementDeliveryOtp = otp;
       shipment.replacementDeliveryOtpExpiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 min
       shipment.replacementDeliveryOtpUsed = false;
+      shipment.replacementDeliveryOtpAttempts = 0;
       await shipment.save();
 
       const phoneForWa = cleanStored.length === 10 ? cleanStored : cleanInput;
@@ -3197,6 +3197,7 @@ const publicQrSendOtp = async (req, res) => {
     shipment.deliveryOtp = otp;
     shipment.deliveryOtpExpiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 min
     shipment.deliveryOtpUsed = false;
+    shipment.deliveryOtpAttempts = 0;
     await shipment.save();
 
     // ── Send SMS ─────────────────────────────────────────────────────────────
@@ -3283,21 +3284,19 @@ const publicQrConfirm = async (req, res) => {
 
     const isReplacement = token && shipment.replacementQrToken === token;
 
-    // ── Phone re-check (double verification) ────────────────────────────────
-    if (phone !== undefined && phone !== null && phone !== '') {
-      if (typeof phone !== 'string') {
-        return res.status(400).json({ error: 'Invalid phone number format.' });
+    // ── Phone re-check (mandatory whenever shipment has a registered receiverPhone) ──
+    const cleanStoredConfirm = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    if (cleanStoredConfirm.length === 10) {
+      if (typeof phone !== 'string' || !phone.trim()) {
+        return res.status(400).json({ error: 'Registered 10-digit mobile number is required to confirm.' });
       }
-      const cleanInput = phone.replace(/\D/g, '');
-      const cleanStored = (shipment.receiverPhone || '').replace(/\D/g, '');
+      const rawInputDigits = phone.replace(/\D/g, '');
+      const cleanInputConfirm = rawInputDigits.slice(-10);
       const fullMatch =
-        cleanInput.length >= 10 && (
-          cleanInput === cleanStored ||
-          cleanInput === `91${cleanStored}` ||
-          `91${cleanInput}` === cleanStored
-        );
+        (rawInputDigits.length === 10 || (rawInputDigits.length === 12 && rawInputDigits.startsWith('91'))) &&
+        cleanInputConfirm === cleanStoredConfirm;
       if (!fullMatch) {
-        return res.status(403).json({ error: 'Phone number mismatch. Please use the same number you used to request the OTP.' });
+        return res.status(403).json({ error: 'Phone number mismatch. Please use the same full 10-digit number you used to request the OTP.' });
       }
     }
 
