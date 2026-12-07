@@ -3014,8 +3014,10 @@ const publicQrGetInfo = async (req, res) => {
     const isReplacement = token && shipment.replacementQrToken === token;
 
     const rawFirst = shipment.receiverName ? shipment.receiverName.trim().split(/\s+/)[0] : '';
-    const maskedReceiverName = rawFirst ? `${rawFirst[0]}${'*'.repeat(Math.max(3, rawFirst.length - 1))}` : 'Receiver';
-    const maskedPhone = shipment.receiverPhone ? '+91 •••••• ••••' : 'Registered Phone';
+    const maskedReceiverName = rawFirst || 'Receiver';
+    const cleanStoredInfo = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    const last2 = cleanStoredInfo.length === 10 ? cleanStoredInfo.slice(-2) : '';
+    const maskedPhone = last2 ? `+91 ••••••••${last2}` : 'Registered Phone';
 
     if (isReplacement) {
       return res.json({

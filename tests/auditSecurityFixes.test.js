@@ -201,8 +201,9 @@ describe('Security Audit Fixes Verification', () => {
       const infoRes = createMockRes();
       await shipmentController.publicQrGetInfo({ params: { token: 'tok-priv' }, query: {} }, infoRes);
       assert.equal(infoRes.statusCode, 200);
+      assert.equal(infoRes.body.maskedPhone, '+91 ••••••••71');
       assert.equal(infoRes.body.maskedPhone.includes('2371'), false);
-      assert.equal(infoRes.body.receiverName, 'N******');
+      assert.equal(infoRes.body.receiverName, 'Niladri');
 
       const shortOtpRes = createMockRes();
       await shipmentController.publicQrSendOtp({ params: { token: 'tok-priv' }, query: {}, body: { phone: '2371' } }, shortOtpRes);
