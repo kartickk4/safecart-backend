@@ -785,14 +785,7 @@ const verifyOtp = async (req, res) => {
           user.fullName = req.body.fullName.trim();
         }
       }
-      // If user had a placeholder email, upgrade to the real email if provided
-      if (req.body.email && req.body.email.includes('@') && user.email && user.email.includes('-otp.in')) {
-        const candidateEmail = req.body.email.toLowerCase().trim();
-        const existingEmailUser = await User.findOne({ email: candidateEmail, role, _id: { $ne: user._id } });
-        if (!existingEmailUser) {
-          user.email = candidateEmail;
-        }
-      }
+      // SECURITY: Do not attach an unverified email during Phone OTP login; email must be verified via Email OTP.
       // If password provided, update it
       if (req.body.password && typeof req.body.password === 'string' && req.body.password.trim().length >= 6) {
         const salt = await bcrypt.genSalt(10);
