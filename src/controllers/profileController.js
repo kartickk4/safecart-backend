@@ -122,8 +122,8 @@ const getProfile = async (req, res) => {
     const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
     userJson.requiresPhoneVerification = isGoogleUser && (!userJson.phone || userJson.isPhoneVerified !== true);
     try {
-      const pwdCheck = await User.findById(req.user._id).select('+passwordHash').lean();
-      userJson.hasPassword = Boolean(pwdCheck?.passwordHash);
+      const pwdCheck = await User.findById(req.user._id).select('+passwordHash authProvider').lean();
+      userJson.hasPassword = Boolean(pwdCheck?.passwordHash && pwdCheck?.authProvider !== 'google');
     } catch {
       userJson.hasPassword = false;
     }
@@ -1196,8 +1196,7 @@ const maskEmailForDisplay = (email) => {
  */
 const requestPasswordChangeLink = async (req, res) => {
   try {
-    const { currentPassword } = req.body || {};
-    const user = await User.findById(req.user._id).select('+passwordHash');
+    const user = await User.findById(req.user._id).select('email fullName role tokenVersion');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -1206,17 +1205,6 @@ const requestPasswordChangeLink = async (req, res) => {
       return res.status(400).json({
         error: 'Please add and verify a real email address on your profile first before changing your password.'
       });
-    }
-
-    // If account already has a password, require current password before sending the email link
-    if (user.passwordHash) {
-      if (!currentPassword || typeof currentPassword !== 'string') {
-        return res.status(401).json({ error: 'Please enter your current password first.' });
-      }
-      const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
-      if (!isMatch) {
-        return res.status(401).json({ error: 'Current password is incorrect.' });
-      }
     }
 
     const Otp = loadMod('models', 'Otp');
