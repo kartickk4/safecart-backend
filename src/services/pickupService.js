@@ -206,25 +206,44 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
       shipment.codHandlingCharge = shipment.codCharge || 30;
     }
 
-    // For paid_offline orders (no escrow vault), courier charge is debited directly from seller wallet
-    if (shipment.paymentMode === 'paid_offline' && sender) {
-      const curWallet = Number(sender.walletBalance) || 0;
-      sender.walletBalance = parseFloat((curWallet - assignedRate).toFixed(2));
-      await sender.save();
-      try {
-        const { recordTransaction } = require('./walletService');
-        await recordTransaction({
-          userId: sender._id,
-          type: 'debit',
-          amount: assignedRate,
-          source: 'freight_deduction',
-          description: `Courier freight deducted for shipment ${shipment.shipmentId}`,
-          balanceBefore: curWallet,
-          balanceAfter: sender.walletBalance,
-          metadata: { shipmentId: shipment.shipmentId }
-        });
-      } catch {}
-      shipment.courierChargeDeducted = assignedRate;
+    // For paid_offline orders (no escrow vault), courier charge is debited atomically from seller wallet
+    if (shipment.paymentMode === 'paid_offline' && sender && shipment.courierChargeStatus !== 'Deducted') {
+      const chargeAmount = parseFloat(Number(assignedRate).toFixed(2));
+      if (!Number.isFinite(chargeAmount) || chargeAmount < 0) {
+        return { success: false, error: 'Invalid courier freight amount.' };
+      }
+      if (chargeAmount > 0) {
+        const User = require('../models/User');
+        const updatedSender = await User.findOneAndUpdate(
+          { _id: sender._id, walletBalance: { $gte: chargeAmount } },
+          { $inc: { walletBalance: -chargeAmount } },
+          { new: true }
+        );
+        if (!updatedSender) {
+          return {
+            success: false,
+            error: `Insufficient seller wallet balance (₹${chargeAmount.toFixed(2)} required for courier freight).`
+          };
+        }
+        const balAfter = parseFloat(Number(updatedSender.walletBalance).toFixed(2));
+        const balBefore = parseFloat((balAfter + chargeAmount).toFixed(2));
+        sender.walletBalance = balAfter;
+        try {
+          const { recordTransaction } = require('./walletService');
+          await recordTransaction({
+            userId: sender._id,
+            type: 'debit',
+            amount: chargeAmount,
+            source: 'freight_deduction',
+            description: `Courier freight deducted for shipment ${shipment.shipmentId}`,
+            idempotencyKey: `PICKUP_FREIGHT_${shipment.shipmentId}`,
+            balanceBefore: balBefore,
+            balanceAfter: balAfter,
+            metadata: { shipmentId: shipment.shipmentId }
+          });
+        } catch {}
+      }
+      shipment.courierChargeDeducted = chargeAmount;
       shipment.courierChargeDeductedFrom = 'seller_wallet';
       shipment.courierChargeStatus = 'Deducted';
     }
