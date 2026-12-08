@@ -121,6 +121,12 @@ const getProfile = async (req, res) => {
     userJson.shipmentsCount = totalShipments;
     const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
     userJson.requiresPhoneVerification = isGoogleUser && (!userJson.phone || userJson.isPhoneVerified !== true);
+    try {
+      const pwdCheck = await User.findById(req.user._id).select('+passwordHash').lean();
+      userJson.hasPassword = Boolean(pwdCheck?.passwordHash);
+    } catch {
+      userJson.hasPassword = false;
+    }
     res.json(userJson);
   } catch (error) {
     console.error('Get Profile Error:', error);
@@ -1040,6 +1046,80 @@ const verifyEmailOtp = async (req, res) => {
 };
 
 /**
+ * @desc    Change (or set) authenticated user password
+ * @route   PUT /api/v1/profile/change-password
+ * @access  Private
+ */
+const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+    if (newPassword.length > 128) {
+      return res.status(400).json({ error: 'Password must not exceed 128 characters.' });
+    }
+
+    const user = await User.findById(req.user._id).select('+passwordHash');
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (user.passwordHash) {
+      if (!currentPassword || typeof currentPassword !== 'string') {
+        return res.status(401).json({ error: 'Please enter your current password.' });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!isMatch) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
+      if (currentPassword === newPassword) {
+        return res.status(400).json({ error: 'New password must be different from your current password.' });
+      }
+    }
+
+    const salt = await bcrypt.genSalt(12);
+    user.passwordHash = await bcrypt.hash(newPassword, salt);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+
+    try {
+      const { logSecurityEvent } = require('../utils/securityMonitor');
+      logSecurityEvent({
+        event: 'PASSWORD_CHANGED',
+        severity: 'medium',
+        userId: user._id,
+        req,
+        details: { hadExistingPassword: Boolean(currentPassword) }
+      });
+    } catch (_) {}
+
+    await user.save();
+
+    if (user.email && !isPlaceholderOtpEmail(user.email)) {
+      try {
+        const emailService = loadMod('services', 'emailService');
+        if (emailService && emailService.sendPasswordChangedAlert) {
+          await emailService.sendPasswordChangedAlert(user.email, user.fullName || 'User');
+        }
+      } catch (_) {}
+    }
+
+    const accessToken = generateAccessToken(user);
+    setAuthCookie(res, accessToken);
+
+    return res.json({
+      success: true,
+      hasPassword: true,
+      message: 'Password updated successfully!',
+      accessToken
+    });
+  } catch (error) {
+    console.error('Change Password Error:', error);
+    return res.status(500).json({ error: 'Failed to update password. Please try again.' });
+  }
+};
+
+/**
  * @desc    Apply referral code after account creation and OTP verification
  * @route   POST /api/v1/profile/apply-referral
  * @access  Private
@@ -1796,6 +1876,7 @@ module.exports = {
   verifyPhoneOtp,
   sendEmailVerificationOtp,
   verifyEmailOtp,
+  changePassword,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,

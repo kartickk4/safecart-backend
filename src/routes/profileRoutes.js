@@ -30,6 +30,7 @@ const {
   verifyPhoneOtp,
   sendEmailVerificationOtp,
   verifyEmailOtp,
+  changePassword,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,
@@ -94,6 +95,9 @@ router.route('/send-email-otp')
 
 router.route('/verify-email-otp')
   .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyEmailOtp);
+
+router.route('/change-password')
+  .put(protect, phoneOtpTokenBucket, otpStrictLimiter, changePassword);
 
 const kycTokenBucket = createTokenBucketMiddleware({
   name: 'profile-kyc',
