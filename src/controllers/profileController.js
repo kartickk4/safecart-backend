@@ -1046,13 +1046,181 @@ const verifyEmailOtp = async (req, res) => {
 };
 
 /**
- * @desc    Change (or set) authenticated user password
+ * @desc    Direct password change disabled — requires server-signed email confirmation link
  * @route   PUT /api/v1/profile/change-password
  * @access  Private
  */
 const changePassword = async (req, res) => {
+  return res.status(403).json({
+    error: 'Direct password change is disabled for security. Please request a confirmation link sent to your registered email.'
+  });
+};
+
+const maskEmailForDisplay = (email) => {
+  const str = String(email || '').trim();
+  const [local, domain] = str.split('@');
+  if (!local || !domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+};
+
+/**
+ * @desc    Request a server-signed, single-use email confirmation link to change/set password
+ * @route   POST /api/v1/profile/request-password-change
+ * @access  Private
+ */
+const requestPasswordChangeLink = async (req, res) => {
   try {
-    const { currentPassword, newPassword } = req.body || {};
+    const { currentPassword } = req.body || {};
+    const user = await User.findById(req.user._id).select('+passwordHash');
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (!user.email || isPlaceholderOtpEmail(user.email)) {
+      return res.status(400).json({
+        error: 'Please add and verify a real email address on your profile first before changing your password.'
+      });
+    }
+
+    // If account already has a password, require current password before sending the email link
+    if (user.passwordHash) {
+      if (!currentPassword || typeof currentPassword !== 'string') {
+        return res.status(401).json({ error: 'Please enter your current password first.' });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!isMatch) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
+    }
+
+    const Otp = loadMod('models', 'Otp');
+    const userKey = user._id.toString();
+    const latestLink = await Otp.findOne({ identifier: userKey, type: 'password_change_link' }).sort({ createdAt: -1 });
+    if (latestLink) {
+      const elapsedSec = Math.floor((Date.now() - new Date(latestLink.createdAt).getTime()) / 1000);
+      if (elapsedSec < 60) {
+        const retryAfterSec = 60 - elapsedSec;
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${retryAfterSec} seconds before requesting another confirmation link.`,
+          retryAfterSec
+        });
+      }
+    }
+
+    const crypto = require('crypto');
+    const rawJti = crypto.randomBytes(32).toString('hex');
+    const hashedJti = crypto.createHash('sha256').update(rawJti).digest('hex');
+
+    await Otp.deleteMany({ identifier: userKey, type: 'password_change_link' });
+    await Otp.create({
+      identifier: userKey,
+      otp: hashedJti,
+      type: 'password_change_link',
+      role: user.role || 'Supplier'
+    });
+
+    const signedToken = jwt.sign(
+      {
+        id: userKey,
+        jti: rawJti,
+        tv: Number(user.tokenVersion || 0),
+        purpose: 'password_change_link'
+      },
+      JWT_SECRET,
+      { expiresIn: '15m' }
+    );
+
+    const frontendBase = (process.env.FRONTEND_URL || 'https://securekaro.in').replace(/\/+$/, '');
+    const confirmUrl = `${frontendBase}/?action=confirm-password-change&token=${encodeURIComponent(signedToken)}`;
+
+    const emailService = loadMod('services', 'emailService');
+    if (emailService && emailService.sendPasswordChangeConfirmationLink) {
+      const sendRes = await emailService.sendPasswordChangeConfirmationLink(
+        user.email,
+        user.fullName || 'User',
+        confirmUrl
+      );
+      if (sendRes && sendRes.success === false) {
+        await Otp.deleteMany({ identifier: userKey, type: 'password_change_link' });
+        return res.status(502).json({ error: 'Unable to send confirmation email right now. Please try again.' });
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: `Confirmation link sent to ${maskEmailForDisplay(user.email)}. Click the link in your email within 15 minutes to set your new password.`
+    });
+  } catch (error) {
+    console.error('Request Password Change Link Error:', error);
+    return res.status(500).json({ error: 'Failed to send password confirmation link. Please try again.' });
+  }
+};
+
+/**
+ * @desc    Read-only validation of server-signed password change token (safe against email scanners)
+ * @route   POST /api/v1/profile/verify-password-change-token
+ * @access  Public (Token-authenticated)
+ */
+const verifyPasswordChangeToken = async (req, res) => {
+  try {
+    const { token } = req.body || {};
+    if (!token || typeof token !== 'string') {
+      return res.status(400).json({ valid: false, error: 'Missing password change confirmation token.' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token.trim(), JWT_SECRET);
+    } catch {
+      return res.status(400).json({ valid: false, error: 'This confirmation link is invalid or has expired.' });
+    }
+
+    if (!decoded || decoded.purpose !== 'password_change_link' || !decoded.id || !decoded.jti) {
+      return res.status(400).json({ valid: false, error: 'Invalid confirmation link.' });
+    }
+
+    const crypto = require('crypto');
+    const hashedJti = crypto.createHash('sha256').update(String(decoded.jti)).digest('hex');
+    const Otp = loadMod('models', 'Otp');
+    const record = await Otp.findOne({
+      identifier: String(decoded.id),
+      type: 'password_change_link',
+      otp: hashedJti
+    });
+
+    if (!record || (Date.now() - new Date(record.createdAt).getTime() > 15 * 60 * 1000)) {
+      if (record) await Otp.deleteOne({ _id: record._id });
+      return res.status(400).json({ valid: false, error: 'This confirmation link has expired or already been used.' });
+    }
+
+    const user = await User.findById(decoded.id).select('email tokenVersion');
+    if (!user || Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
+      return res.status(400).json({ valid: false, error: 'This confirmation link is no longer valid. Please request a new one.' });
+    }
+
+    return res.json({
+      valid: true,
+      maskedEmail: maskEmailForDisplay(user.email)
+    });
+  } catch (error) {
+    console.error('Verify Password Change Token Error:', error);
+    return res.status(500).json({ valid: false, error: 'Unable to validate confirmation link.' });
+  }
+};
+
+/**
+ * @desc    Confirm password change via single-use server-signed email link token
+ * @route   POST /api/v1/profile/confirm-password-change
+ * @access  Public (Token-authenticated, atomic single-use)
+ */
+const confirmPasswordChange = async (req, res) => {
+  try {
+    const { token, newPassword } = req.body || {};
+    if (!token || typeof token !== 'string') {
+      return res.status(400).json({ error: 'Missing password change confirmation token.' });
+    }
     if (typeof newPassword !== 'string' || newPassword.trim().length < 6) {
       return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
     }
@@ -1060,20 +1228,40 @@ const changePassword = async (req, res) => {
       return res.status(400).json({ error: 'Password must not exceed 128 characters.' });
     }
 
-    const user = await User.findById(req.user._id).select('+passwordHash');
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
+    let decoded;
+    try {
+      decoded = jwt.verify(token.trim(), JWT_SECRET);
+    } catch {
+      return res.status(400).json({ error: 'This confirmation link is invalid or has expired.' });
+    }
+
+    if (!decoded || decoded.purpose !== 'password_change_link' || !decoded.id || !decoded.jti) {
+      return res.status(400).json({ error: 'Invalid confirmation link.' });
+    }
+
+    const crypto = require('crypto');
+    const hashedJti = crypto.createHash('sha256').update(String(decoded.jti)).digest('hex');
+    const Otp = loadMod('models', 'Otp');
+
+    // Atomically consume single-use token so it cannot be replayed
+    const consumed = await Otp.findOneAndDelete({
+      identifier: String(decoded.id),
+      type: 'password_change_link',
+      otp: hashedJti
+    });
+
+    if (!consumed || (Date.now() - new Date(consumed.createdAt).getTime() > 15 * 60 * 1000)) {
+      return res.status(400).json({ error: 'This confirmation link has expired or already been used.' });
+    }
+
+    const user = await User.findById(decoded.id).select('+passwordHash');
+    if (!user || Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
+      return res.status(400).json({ error: 'This confirmation link is no longer valid. Please request a new one.' });
     }
 
     if (user.passwordHash) {
-      if (!currentPassword || typeof currentPassword !== 'string') {
-        return res.status(401).json({ error: 'Please enter your current password.' });
-      }
-      const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
-      if (!isMatch) {
-        return res.status(401).json({ error: 'Current password is incorrect.' });
-      }
-      if (currentPassword === newPassword) {
+      const isSame = await bcrypt.compare(newPassword, user.passwordHash);
+      if (isSame) {
         return res.status(400).json({ error: 'New password must be different from your current password.' });
       }
     }
@@ -1085,11 +1273,10 @@ const changePassword = async (req, res) => {
     try {
       const { logSecurityEvent } = require('../utils/securityMonitor');
       logSecurityEvent({
-        event: 'PASSWORD_CHANGED',
+        event: 'PASSWORD_CHANGED_VIA_EMAIL_LINK',
         severity: 'medium',
         userId: user._id,
-        req,
-        details: { hadExistingPassword: Boolean(currentPassword) }
+        req
       });
     } catch (_) {}
 
@@ -1104,17 +1291,13 @@ const changePassword = async (req, res) => {
       } catch (_) {}
     }
 
-    const accessToken = generateAccessToken(user);
-    setAuthCookie(res, accessToken);
-
+    res.clearCookie('securekaro_token');
     return res.json({
       success: true,
-      hasPassword: true,
-      message: 'Password updated successfully!',
-      accessToken
+      message: 'Password updated successfully! All previous sessions have been signed out for security. Please sign in with your new password.'
     });
   } catch (error) {
-    console.error('Change Password Error:', error);
+    console.error('Confirm Password Change Error:', error);
     return res.status(500).json({ error: 'Failed to update password. Please try again.' });
   }
 };
@@ -1877,6 +2060,9 @@ module.exports = {
   sendEmailVerificationOtp,
   verifyEmailOtp,
   changePassword,
+  requestPasswordChangeLink,
+  verifyPasswordChangeToken,
+  confirmPasswordChange,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,

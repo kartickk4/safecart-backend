@@ -214,9 +214,59 @@ const sendPasswordChangedAlert = async (to, role = 'User') => {
   }
 };
 
+/**
+ * Send Server-Signed Password Change Confirmation Link
+ */
+const sendPasswordChangeConfirmationLink = async (to, fullName = 'User', confirmUrl) => {
+  try {
+    if (!resend) {
+      console.log(`[EMAIL MOCK] Password Change Link for ${to}: ${confirmUrl}`);
+      return { success: true, mocked: true };
+    }
+
+    const safeName = escapeHtml(fullName);
+    const safeUrl = escapeHtml(confirmUrl);
+    const subject = 'Confirm Password Change Request — SecureKaro';
+    const body = `
+      <h2 style="margin-top:0; color:#0f172a;">Confirm Your Password Change</h2>
+      <p style="font-size:15px; line-height:1.6;">
+        Hello ${safeName},<br/><br/>
+        We received a request to change your SecureKaro account password. Click the button below to verify your email and set your new password:
+      </p>
+      <div style="text-align:center; margin:28px 0;">
+        <a href="${safeUrl}" target="_blank" style="display:inline-block; background:#1e56e3; color:#ffffff; text-decoration:none; font-weight:700; font-size:14px; padding:13px 26px; border-radius:10px;">
+          Confirm &amp; Change Password →
+        </a>
+      </div>
+      <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:14px; margin:20px 0;">
+        <p style="margin:0; font-size:13px; color:#92400e; font-weight:500;">
+          ⏳ This server-signed link expires in <strong>15 minutes</strong> and can only be used once.
+        </p>
+      </div>
+      <p class="security-note">
+        If you did NOT request a password change, do not click the link and contact <strong>logistic@securekaro.in</strong> immediately.
+      </p>
+    `;
+
+    const response = await resend.emails.send({
+      from: getFromEmail(),
+      reply_to: getReplyToEmail(),
+      to,
+      subject,
+      html: getBrandedHtml(subject, body),
+    });
+
+    return { success: true, data: response.data };
+  } catch (error) {
+    console.error('[EMAIL SERVICE] Failed to send password change confirmation link:', error.message);
+    return { success: false, error: error.message };
+  }
+};
+
 module.exports = {
   sendOtpEmail,
   sendPasswordResetEmail,
   sendPasswordChangedAlert,
+  sendPasswordChangeConfirmationLink,
   sendEscrowAlertEmail
 };
