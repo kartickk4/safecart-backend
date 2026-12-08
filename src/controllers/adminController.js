@@ -506,22 +506,23 @@ const updateUserRole = async (req, res) => {
 
     const prevRole = { role: user.role, isAdmin: user.isAdmin, adminRole: user.adminRole, isPro: user.isPro };
 
-    if (role && ['User', 'Supplier', 'Receiver', 'Admin', 'super_admin'].includes(role)) {
+    if (
+      (role && ['Admin', 'super_admin'].includes(role)) ||
+      isAdmin === true ||
+      Boolean(adminRole)
+    ) {
+      return res.status(403).json({
+        error: 'Admin privileges are strictly restricted to the primary owner (kartickdas6289@gmail.com).'
+      });
+    }
+
+    if (role && ['User', 'Supplier', 'Receiver'].includes(role)) {
       user.role = role;
     }
 
-    if (isAdmin !== undefined) {
-      user.isAdmin = Boolean(isAdmin);
-      if (user.isAdmin && !user.adminRole) {
-        user.adminRole = 'operations_admin';
-      }
-    }
-
-    if (adminRole !== undefined) {
-      user.adminRole = adminRole;
-      if (adminRole) {
-        user.isAdmin = true;
-      }
+    if (isAdmin === false) {
+      user.isAdmin = false;
+      user.adminRole = undefined;
     }
 
     if (isPro !== undefined) {

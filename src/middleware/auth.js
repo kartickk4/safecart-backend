@@ -166,27 +166,20 @@ const optionalAuth = async (req, res, next) => {
   return next();
 };
 
+const PRIMARY_OWNER_ADMIN_EMAIL = 'kartickdas6289@gmail.com';
+
 const admin = (req, res, next) => {
-  // SECURITY: Admin privileges must be confirmed from database records.
-  // Supports dual-role accounts where role is 'Supplier'/'Receiver' but user has isAdmin=true or adminRole assigned.
-  const isSuperAdminEmail = req.user?.email && req.user?.isEmailVerified === true && (
-    (process.env.ADMIN_EMAIL && req.user.email.toLowerCase().trim() === process.env.ADMIN_EMAIL.toLowerCase().trim()) ||
-    (process.env.SUPER_ADMIN_EMAIL && req.user.email.toLowerCase().trim() === process.env.SUPER_ADMIN_EMAIL.toLowerCase().trim())
+  // SECURITY: Strictly lock ALL administrative access to the primary owner's verified email only.
+  const normalizedEmail = (req.user?.email || '').toLowerCase().trim();
+  const isOwnerAdmin = Boolean(
+    req.user &&
+    normalizedEmail === PRIMARY_OWNER_ADMIN_EMAIL &&
+    req.user.isEmailVerified === true
   );
 
-  const hasAdminPrivileges = req.user && (
-    req.user.role === 'Admin' ||
-    req.user.role === 'super_admin' ||
-    req.user.isAdmin === true ||
-    Boolean(req.user.adminRole) ||
-    isSuperAdminEmail
-  );
-
-  if (hasAdminPrivileges) {
+  if (isOwnerAdmin) {
     req.user.isAdmin = true;
-    if (!req.user.adminRole) {
-      req.user.adminRole = (isSuperAdminEmail || req.user.role === 'super_admin') ? 'super_admin' : 'support_admin';
-    }
+    req.user.adminRole = 'super_admin';
     return next();
   }
 
@@ -196,7 +189,7 @@ const admin = (req, res, next) => {
     severity: 'high',
     req
   });
-  return res.status(403).json({ error: 'Access denied: Requires administrative privileges.' });
+  return res.status(403).json({ error: 'Access denied: Administrative access is restricted to the primary owner.' });
 };
 
 // ─── 2FA Middleware (Admin Only) ──────────────────────────────────────────────
