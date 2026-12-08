@@ -310,6 +310,38 @@ const updateProfile = async (req, res) => {
       );
 
       if (bankActuallyChanged) {
+        // Server-side name-match & format check before consuming OTP token
+        if (nextAcc && !nextHolder) {
+          return res.status(400).json({ error: 'Account Holder Name is required when saving a bank account.' });
+        }
+        if (nextIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(nextIfsc)) {
+          return res.status(400).json({ error: 'Please enter a valid 11-character IFSC code (e.g., HDFC0001234).' });
+        }
+        if (nextUpi && !/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/.test(nextUpi)) {
+          return res.status(400).json({ error: 'Please enter a valid UPI ID (e.g., name@okhdfcbank).' });
+        }
+        if (nextHolder) {
+          const { matchNames } = loadMod('services', 'kycVerificationService');
+          const referenceNames = [
+            user.fullName,
+            user.kycData?.panName,
+            user.kycData?.aadhaarName,
+            user.kycFullDocs?.panName
+          ].filter((n) => {
+            const s = String(n || '').trim();
+            return s.length >= 2 && !/^(Supplier|Receiver|User)\s+\d+$/i.test(s);
+          });
+
+          if (typeof matchNames === 'function' && referenceNames.length > 0) {
+            const isNameMatched = referenceNames.some((refName) => matchNames(refName, nextHolder).matched);
+            if (!isNameMatched) {
+              return res.status(400).json({
+                error: 'Bank Account Holder Name must match your registered Profile / KYC (PAN or Aadhaar) name.'
+              });
+            }
+          }
+        }
+
         const { bankUpdateToken } = req.body || {};
         if (!bankUpdateToken || typeof bankUpdateToken !== 'string') {
           return res.status(403).json({
