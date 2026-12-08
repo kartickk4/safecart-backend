@@ -28,6 +28,8 @@ const {
   getReferralStats,
   sendPhoneVerificationOtp,
   verifyPhoneOtp,
+  sendEmailVerificationOtp,
+  verifyEmailOtp,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,
@@ -86,6 +88,12 @@ router.route('/send-phone-otp')
 
 router.route('/verify-phone-otp')
   .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyPhoneOtp);
+
+router.route('/send-email-otp')
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, sendEmailVerificationOtp);
+
+router.route('/verify-email-otp')
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyEmailOtp);
 
 const kycTokenBucket = createTokenBucketMiddleware({
   name: 'profile-kyc',

@@ -244,12 +244,9 @@ const updateProfile = async (req, res) => {
     if (email) {
       const normalizedEmail = email.toLowerCase().trim();
       if (normalizedEmail !== (user.email || '').toLowerCase().trim()) {
-        const existingEmail = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } });
-        if (existingEmail) {
-          return res.status(400).json({ error: 'This email is already registered with another account.' });
-        }
-        user.email = normalizedEmail;
-        user.isEmailVerified = false;
+        return res.status(403).json({
+          error: 'Email address cannot be changed directly. Please verify your new email via Email OTP first.'
+        });
       }
     }
 
@@ -800,6 +797,245 @@ const verifyPhoneOtp = async (req, res) => {
   } catch (error) {
     console.error('Verify Phone OTP Error:', error);
     return res.status(500).json({ error: 'Verification failed. Please try again.' });
+  }
+};
+
+const isPlaceholderOtpEmail = (value) => {
+  if (!value) return false;
+  const lower = String(value).toLowerCase().trim();
+  return (
+    lower.endsWith('@securekaro-otp.in') ||
+    lower.endsWith('@safecart-otp.in') ||
+    lower.includes('-otp.in')
+  );
+};
+
+/**
+ * @desc    Send OTP to current or new email address for verified email change
+ * @route   POST /api/v1/profile/send-email-otp
+ * @access  Private
+ */
+const sendEmailVerificationOtp = async (req, res) => {
+  const isOldEmailStep = Boolean(req.body.isOldEmailStep);
+  const rawTarget = isOldEmailStep ? req.user?.email : req.body.email;
+  const normalizedEmail = (rawTarget || '').toString().toLowerCase().trim();
+
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return res.status(400).json({
+      error: isOldEmailStep
+        ? 'No existing registered email found on your account.'
+        : 'Please enter a valid email address.'
+    });
+  }
+
+  if (isOldEmailStep && isPlaceholderOtpEmail(normalizedEmail)) {
+    return res.status(400).json({
+      error: 'Your account currently uses a temporary OTP email. Please enter and verify your new email directly.'
+    });
+  }
+
+  try {
+    if (!isOldEmailStep) {
+      if (isPlaceholderOtpEmail(normalizedEmail)) {
+        return res.status(400).json({ error: 'Please enter a valid personal or business email address.' });
+      }
+      if (normalizedEmail === (req.user?.email || '').toLowerCase().trim() && req.user?.isEmailVerified) {
+        return res.status(400).json({ error: 'This email address is already verified on your account.' });
+      }
+      const existingEmail = await User.findOne({ email: normalizedEmail, _id: { $ne: req.user._id } });
+      if (existingEmail) {
+        return res.status(400).json({ error: 'This email is already registered with another account.' });
+      }
+
+      try {
+        const emailVerifierService = loadMod('services', 'emailVerifierService');
+        if (emailVerifierService && emailVerifierService.verifyEmailAddress) {
+          const validation = await emailVerifierService.verifyEmailAddress(normalizedEmail);
+          if (validation && validation.valid === false) {
+            return res.status(400).json({ error: validation.reason || 'Please enter a valid, deliverable email address.' });
+          }
+        }
+      } catch (verifyErr) {
+        console.warn('[PROFILE EMAIL OTP] Deliverability check warning:', verifyErr.message);
+      }
+    }
+
+    const Otp = loadMod('models', 'Otp');
+    const latestOtp = await Otp.findOne({ identifier: normalizedEmail, type: 'email' }).sort({ createdAt: -1 });
+    if (latestOtp) {
+      const elapsedSec = Math.floor((Date.now() - new Date(latestOtp.createdAt).getTime()) / 1000);
+      if (elapsedSec < 60) {
+        const retryAfterSec = 60 - elapsedSec;
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${retryAfterSec} seconds before requesting another email OTP.`,
+          retryAfterSec
+        });
+      }
+    }
+
+    const bcrypt = require('bcryptjs');
+    const crypto = require('crypto');
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+
+    await Otp.deleteMany({ type: 'email', identifier: normalizedEmail });
+    const hashedOtp = await bcrypt.hash(otpCode, 8);
+    await Otp.create({
+      identifier: normalizedEmail,
+      otp: hashedOtp,
+      type: 'email',
+      role: req.user?.role || 'Supplier'
+    });
+
+    const emailService = loadMod('services', 'emailService');
+    if (emailService && emailService.sendOtpEmail) {
+      await emailService.sendOtpEmail(normalizedEmail, otpCode, req.user?.role || 'User');
+    }
+
+    return res.json({
+      message: `Verification OTP sent to ${normalizedEmail}. Valid for 5 minutes.`,
+      isOldEmailStep
+    });
+  } catch (error) {
+    console.error('Send Email OTP Error:', error);
+    return res.status(500).json({ error: 'Failed to send email verification OTP. Please try again.' });
+  }
+};
+
+/**
+ * @desc    Verify email OTP (supports Step 1 old email authorization and Step 2 new email commit)
+ * @route   POST /api/v1/profile/verify-email-otp
+ * @access  Private
+ */
+const verifyEmailOtp = async (req, res) => {
+  const { email, otp, isOldEmailStep } = req.body;
+  const isOld = Boolean(isOldEmailStep);
+  const targetEmail = isOld
+    ? (req.user?.email || email || '').toString().toLowerCase().trim()
+    : (email || req.user?.email || '').toString().toLowerCase().trim();
+
+  if (!targetEmail || !otp) {
+    return res.status(400).json({ error: 'Both email address and 6-digit OTP code are required.' });
+  }
+
+  try {
+    const Otp = loadMod('models', 'Otp');
+    const bcrypt = require('bcryptjs');
+
+    const validOtp = await Otp.findOne({
+      identifier: targetEmail,
+      type: 'email'
+    }).sort({ createdAt: -1 });
+
+    if (!validOtp || (Date.now() - new Date(validOtp.createdAt).getTime() > 5 * 60 * 1000)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
+    }
+
+    if ((validOtp.attempts || 0) >= 5) {
+      await Otp.deleteOne({ _id: validOtp._id });
+      return res.status(429).json({ error: 'Too many failed attempts. Please request a new OTP.' });
+    }
+
+    const inputOtp = String(otp).trim();
+    let isMatch = (validOtp.otp === inputOtp);
+    if (!isMatch) {
+      try {
+        isMatch = await bcrypt.compare(inputOtp, validOtp.otp);
+      } catch (_) {
+        isMatch = false;
+      }
+    }
+
+    if (!isMatch) {
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
+    }
+
+    // Atomically consume OTP so concurrent requests cannot reuse it
+    const consumedOtp = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumedOtp) {
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code or request a new one.' });
+    }
+
+    // STEP 1: Verifying existing verified email -> return short-lived signed proof token
+    if (isOld) {
+      const oldEmailToken = jwt.sign(
+        { id: req.user._id.toString(), purpose: 'old_email_verified' },
+        JWT_SECRET,
+        { expiresIn: '10m' }
+      );
+      return res.json({
+        message: 'Current email verified! Please proceed to enter and verify your new email address.',
+        oldEmailVerified: true,
+        oldEmailToken
+      });
+    }
+
+    // STEP 2: If user already has a verified non-placeholder email, require valid Step-1 oldEmailToken
+    const currentUserDoc = await User.findById(req.user._id).select('email isEmailVerified');
+    if (currentUserDoc?.email && currentUserDoc.isEmailVerified && !isPlaceholderOtpEmail(currentUserDoc.email)) {
+      const { oldEmailToken } = req.body;
+      if (!oldEmailToken) {
+        return res.status(403).json({
+          error: 'Current email verification (Step 1) is required before changing your email address.'
+        });
+      }
+      try {
+        const decodedStep1 = jwt.verify(String(oldEmailToken), JWT_SECRET);
+        if (decodedStep1.id !== req.user._id.toString() || decodedStep1.purpose !== 'old_email_verified') {
+          return res.status(403).json({ error: 'Invalid current email verification token.' });
+        }
+      } catch (_) {
+        return res.status(403).json({
+          error: 'Expired or invalid current email verification token. Please verify your current email again.'
+        });
+      }
+    }
+
+    const existingEmail = await User.findOne({ email: targetEmail, _id: { $ne: req.user._id } });
+    if (existingEmail) {
+      return res.status(400).json({ error: 'This email is already registered with another account.' });
+    }
+
+    const user = await User.findById(req.user._id);
+    const emailChanged = user.email?.toLowerCase().trim() !== targetEmail;
+    user.email = targetEmail;
+    user.isEmailVerified = true;
+
+    if (emailChanged && !isPlaceholderOtpEmail(currentUserDoc?.email)) {
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+      try {
+        const { logSecurityEvent } = require('../utils/securityMonitor');
+        logSecurityEvent({
+          event: 'SENSITIVE_ACCOUNT_CHANGE',
+          severity: 'medium',
+          userId: user._id,
+          req,
+          details: { emailChanged: true, verifiedViaOtp: true }
+        });
+      } catch (_) {}
+    }
+
+    await user.save();
+
+    const accessToken = generateAccessToken(user);
+    setAuthCookie(res, accessToken);
+
+    const userResponse = user.toObject ? user.toObject() : { ...user };
+    delete userResponse.passwordHash;
+    if (userResponse.bankDetails) userResponse.bankDetails = maskBankDetails(userResponse.bankDetails);
+
+    return res.json({
+      message: 'Email address updated and verified successfully!',
+      isEmailVerified: true,
+      email: user.email,
+      accessToken,
+      user: userResponse
+    });
+  } catch (error) {
+    console.error('Verify Email OTP Error:', error);
+    return res.status(500).json({ error: 'Email verification failed. Please try again.' });
   }
 };
 
@@ -1558,6 +1794,8 @@ module.exports = {
   getReferralStats,
   sendPhoneVerificationOtp,
   verifyPhoneOtp,
+  sendEmailVerificationOtp,
+  verifyEmailOtp,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,
