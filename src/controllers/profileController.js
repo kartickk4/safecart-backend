@@ -122,8 +122,8 @@ const getProfile = async (req, res) => {
     const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
     userJson.requiresPhoneVerification = isGoogleUser && (!userJson.phone || userJson.isPhoneVerified !== true);
     try {
-      const pwdCheck = await User.findById(req.user._id).select('+passwordHash authProvider').lean();
-      userJson.hasPassword = Boolean(pwdCheck?.passwordHash && pwdCheck?.authProvider !== 'google');
+      const pwdCheck = await User.findById(req.user._id).select('+passwordHash authProvider googleId').lean();
+      userJson.hasPassword = hasUserSetPassword(pwdCheck);
     } catch {
       userJson.hasPassword = false;
     }
@@ -931,6 +931,13 @@ const verifyPhoneOtp = async (req, res) => {
   }
 };
 
+const hasUserSetPassword = (user) => {
+  if (!user || !user.passwordHash) return false;
+  if (user.authProvider === 'google' || user.authProvider === 'phone_otp') return false;
+  if (user.googleId && user.authProvider !== 'local') return false;
+  return true;
+};
+
 const isPlaceholderOtpEmail = (value) => {
   if (!value) return false;
   const lower = String(value).toLowerCase().trim();
@@ -1196,7 +1203,8 @@ const maskEmailForDisplay = (email) => {
  */
 const requestPasswordChangeLink = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).select('email fullName role tokenVersion');
+    const { currentPassword } = req.body || {};
+    const user = await User.findById(req.user._id).select('+passwordHash email fullName role tokenVersion authProvider googleId');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -1205,6 +1213,16 @@ const requestPasswordChangeLink = async (req, res) => {
       return res.status(400).json({
         error: 'Please add and verify a real email address on your profile first before changing your password.'
       });
+    }
+
+    if (hasUserSetPassword(user)) {
+      if (!currentPassword || typeof currentPassword !== 'string') {
+        return res.status(401).json({ error: 'Please enter your current password first.' });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!isMatch) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
     }
 
     const Otp = loadMod('models', 'Otp');
@@ -1381,6 +1399,7 @@ const confirmPasswordChange = async (req, res) => {
 
     const salt = await bcrypt.genSalt(12);
     user.passwordHash = await bcrypt.hash(newPassword, salt);
+    user.authProvider = 'local';
     user.tokenVersion = (user.tokenVersion || 0) + 1;
 
     try {
