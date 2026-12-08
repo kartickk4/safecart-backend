@@ -263,10 +263,51 @@ const sendPasswordChangeConfirmationLink = async (to, fullName = 'User', confirm
   }
 };
 
+/**
+ * Send Security Alert when payout bank/UPI details are updated
+ */
+const sendBankDetailsChangedAlert = async (to, fullName = 'User') => {
+  try {
+    if (!resend) {
+      console.log(`[EMAIL MOCK] Bank details changed alert for ${to}`);
+      return { success: true, mocked: true };
+    }
+
+    const safeName = escapeHtml(fullName);
+    const subject = 'Security Alert: Payout Bank / UPI Details Updated — SecureKaro';
+    const body = `
+      <h2 style="margin-top:0; color:#0f172a;">Payout Bank Details Updated</h2>
+      <p style="font-size:15px; line-height:1.6;">
+        Hello ${safeName},<br/><br/>
+        Your SecureKaro payout bank account or UPI details were just updated after OTP verification. For your protection, all withdrawals are locked for a <strong>2-hour security cooling-off period</strong>.
+      </p>
+      <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:14px; margin:20px 0;">
+        <p style="margin:0; font-size:13px; color:#991b1b; font-weight:500;">
+          ⚠️ If you did NOT authorize this change, contact <strong>logistic@securekaro.in</strong> immediately to freeze payouts on your account.
+        </p>
+      </div>
+    `;
+
+    const response = await resend.emails.send({
+      from: getFromEmail(),
+      reply_to: getReplyToEmail(),
+      to,
+      subject,
+      html: getBrandedHtml(subject, body),
+    });
+
+    return { success: true, data: response.data };
+  } catch (error) {
+    console.warn('[EMAIL SERVICE] Bank details changed alert warning:', error.message);
+    return { success: false, error: error.message };
+  }
+};
+
 module.exports = {
   sendOtpEmail,
   sendPasswordResetEmail,
   sendPasswordChangedAlert,
   sendPasswordChangeConfirmationLink,
+  sendBankDetailsChangedAlert,
   sendEscrowAlertEmail
 };

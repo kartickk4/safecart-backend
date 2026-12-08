@@ -34,6 +34,8 @@ const {
   requestPasswordChangeLink,
   verifyPasswordChangeToken,
   confirmPasswordChange,
+  sendBankVerificationOtp,
+  verifyBankVerificationOtp,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,
@@ -110,6 +112,12 @@ router.route('/verify-password-change-token')
 
 router.route('/confirm-password-change')
   .post(phoneOtpTokenBucket, otpStrictLimiter, confirmPasswordChange);
+
+router.route('/send-bank-otp')
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, sendBankVerificationOtp);
+
+router.route('/verify-bank-otp')
+  .post(protect, phoneOtpTokenBucket, otpStrictLimiter, verifyBankVerificationOtp);
 
 const kycTokenBucket = createTokenBucketMiddleware({
   name: 'profile-kyc',

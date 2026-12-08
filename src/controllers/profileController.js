@@ -285,47 +285,140 @@ const updateProfile = async (req, res) => {
       };
     }
 
-    // Update bank details if provided
-    if (bankDetails) {
-      const prevUpi = (user.bankDetails?.upiId || '').toLowerCase().trim();
+    // Update bank details if provided (strictly requires server-verified single-use bankUpdateToken)
+    if (bankDetails && typeof bankDetails === 'object') {
+      const prevHolder = (user.bankDetails?.accountHolderName || '').trim();
       const prevAcc = (user.bankDetails?.accountNumber || '').trim();
-      const newUpi = (bankDetails.upiId || '').toLowerCase().trim();
-      const newAcc = (bankDetails.accountNumber || '').trim();
+      const prevIfsc = (user.bankDetails?.ifscCode || '').toUpperCase().trim();
+      const prevBank = (user.bankDetails?.bankName || '').trim();
+      const prevUpi = (user.bankDetails?.upiId || '').toLowerCase().trim();
 
-      user.bankDetails = {
-        accountHolderName: (bankDetails.accountHolderName !== undefined ? bankDetails.accountHolderName : user.bankDetails?.accountHolderName) || '',
-        accountNumber: (bankDetails.accountNumber !== undefined ? bankDetails.accountNumber : user.bankDetails?.accountNumber) || '',
-        ifscCode: (bankDetails.ifscCode !== undefined ? bankDetails.ifscCode : user.bankDetails?.ifscCode) || '',
-        bankName: (bankDetails.bankName !== undefined ? bankDetails.bankName : user.bankDetails?.bankName) || '',
-        upiId: (bankDetails.upiId !== undefined ? bankDetails.upiId : user.bankDetails?.upiId) || ''
-      };
+      const nextHolder = (bankDetails.accountHolderName !== undefined ? bankDetails.accountHolderName : prevHolder).trim();
+      const rawNextAcc = (bankDetails.accountNumber !== undefined ? bankDetails.accountNumber : prevAcc).trim();
+      // Preserve existing accountNumber if frontend sent a masked value like ••••1234
+      const nextAcc = rawNextAcc.includes('•') || rawNextAcc.includes('*') ? prevAcc : rawNextAcc;
+      const nextIfsc = (bankDetails.ifscCode !== undefined ? bankDetails.ifscCode : prevIfsc).toUpperCase().trim();
+      const nextBank = (bankDetails.bankName !== undefined ? bankDetails.bankName : prevBank).trim();
+      const nextUpi = (bankDetails.upiId !== undefined ? bankDetails.upiId : prevUpi).toLowerCase().trim();
 
-      // If destination actually changed, mark timestamp for security cooling-off period
-      if ((newUpi && newUpi !== prevUpi) || (newAcc && newAcc !== prevAcc)) {
+      const bankActuallyChanged = (
+        nextHolder !== prevHolder ||
+        nextAcc !== prevAcc ||
+        nextIfsc !== prevIfsc ||
+        nextBank !== prevBank ||
+        nextUpi !== prevUpi
+      );
+
+      if (bankActuallyChanged) {
+        const { bankUpdateToken } = req.body || {};
+        if (!bankUpdateToken || typeof bankUpdateToken !== 'string') {
+          return res.status(403).json({
+            error: 'OTP verification is required on the server to update your payout bank or UPI details.'
+          });
+        }
+
+        let decodedBank;
+        try {
+          decodedBank = jwt.verify(bankUpdateToken.trim(), JWT_SECRET);
+        } catch {
+          return res.status(403).json({
+            error: 'Expired or invalid bank verification token. Please verify via OTP again.'
+          });
+        }
+
+        if (
+          !decodedBank ||
+          decodedBank.purpose !== 'bank_details_update' ||
+          decodedBank.id !== user._id.toString() ||
+          !decodedBank.jti
+        ) {
+          return res.status(403).json({ error: 'Invalid bank verification token.' });
+        }
+
+        const crypto = require('crypto');
+        const hashedJti = crypto.createHash('sha256').update(String(decodedBank.jti)).digest('hex');
+        const Otp = loadMod('models', 'Otp');
+        const consumedToken = await Otp.findOneAndDelete({
+          identifier: user._id.toString(),
+          type: 'bank_update_token',
+          otp: hashedJti
+        });
+        if (!consumedToken || (Date.now() - new Date(consumedToken.createdAt).getTime() > 10 * 60 * 1000)) {
+          return res.status(403).json({
+            error: 'Bank verification token has expired or already been used. Please verify via OTP again.'
+          });
+        }
+
+        user.bankDetails = {
+          accountHolderName: nextHolder,
+          accountNumber: nextAcc,
+          ifscCode: nextIfsc,
+          bankName: nextBank,
+          upiId: nextUpi
+        };
+
+        // Mark timestamp for 2-hour security cooling-off period
         user.payoutDetailsUpdatedAt = new Date();
-      }
 
-      // Sync updated bank details across verified sibling accounts only
-      try {
-        const syncConditions = [];
-        if (user.isEmailVerified && user.email) {
-          syncConditions.push({ email: user.email.toLowerCase().trim(), isEmailVerified: true });
-        }
-        if (user.isPhoneVerified && user.phone) {
-          syncConditions.push({ phone: user.phone.trim(), isPhoneVerified: true });
-        }
-        if (syncConditions.length > 0) {
-          const syncSet = { bankDetails: user.bankDetails };
-          if (user.payoutDetailsUpdatedAt) {
-            syncSet.payoutDetailsUpdatedAt = user.payoutDetailsUpdatedAt;
+        try {
+          const { logSecurityEvent } = require('../utils/securityMonitor');
+          logSecurityEvent({
+            event: 'BANK_DETAILS_UPDATED',
+            severity: 'high',
+            userId: user._id,
+            req,
+            details: {
+              accountChanged: nextAcc !== prevAcc,
+              upiChanged: nextUpi !== prevUpi
+            }
+          });
+        } catch (_) {}
+
+        try {
+          const { createNotification } = loadMod('services', 'notification');
+          if (createNotification) {
+            await createNotification(
+              user._id,
+              'security',
+              'Payout Bank / UPI Details Updated',
+              'Your payout destination was updated. For your security, withdrawals are locked for a 2-hour cooling-off period.',
+              'security'
+            );
           }
-          await User.updateMany(
-            { $or: syncConditions },
-            { $set: syncSet }
-          );
+        } catch (_) {}
+
+        if (user.email && !isPlaceholderOtpEmail(user.email)) {
+          try {
+            const emailService = loadMod('services', 'emailService');
+            if (emailService && emailService.sendBankDetailsChangedAlert) {
+              await emailService.sendBankDetailsChangedAlert(user.email, user.fullName || 'User');
+            }
+          } catch (_) {}
         }
-      } catch (syncErr) {
-        console.warn('[PROFILE] Bank details sync warning:', syncErr.message);
+
+        // Sync updated bank details across verified sibling accounts only
+        try {
+          const syncConditions = [];
+          if (user.isEmailVerified && user.email) {
+            syncConditions.push({ email: user.email.toLowerCase().trim(), isEmailVerified: true });
+          }
+          if (user.isPhoneVerified && user.phone) {
+            syncConditions.push({ phone: user.phone.trim(), isPhoneVerified: true });
+          }
+          if (syncConditions.length > 0) {
+            await User.updateMany(
+              { $or: syncConditions },
+              {
+                $set: {
+                  bankDetails: user.bankDetails,
+                  payoutDetailsUpdatedAt: user.payoutDetailsUpdatedAt
+                }
+              }
+            );
+          }
+        } catch (syncErr) {
+          console.warn('[PROFILE] Bank details sync warning:', syncErr.message);
+        }
       }
     }
 
@@ -1303,6 +1396,158 @@ const confirmPasswordChange = async (req, res) => {
 };
 
 /**
+ * @desc    Send OTP to registered phone or email to authorize payout bank/UPI update
+ * @route   POST /api/v1/profile/send-bank-otp
+ * @access  Private
+ */
+const sendBankVerificationOtp = async (req, res) => {
+  try {
+    const method = req.body?.method === 'email' ? 'email' : 'phone';
+    const user = await User.findById(req.user._id).select('phone isPhoneVerified email isEmailVerified role fullName');
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const Otp = loadMod('models', 'Otp');
+    const userKey = user._id.toString();
+    const otpType = method === 'email' ? 'bank_update_email' : 'bank_update_phone';
+
+    const latestOtp = await Otp.findOne({ identifier: userKey, type: otpType }).sort({ createdAt: -1 });
+    if (latestOtp) {
+      const elapsedSec = Math.floor((Date.now() - new Date(latestOtp.createdAt).getTime()) / 1000);
+      if (elapsedSec < 60) {
+        const retryAfterSec = 60 - elapsedSec;
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${retryAfterSec} seconds before requesting another OTP.`,
+          retryAfterSec
+        });
+      }
+    }
+
+    const crypto = require('crypto');
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const hashedOtp = await bcrypt.hash(otpCode, 8);
+
+    if (method === 'email') {
+      if (!user.email || isPlaceholderOtpEmail(user.email)) {
+        return res.status(400).json({ error: 'No verified real email found on your account. Use Mobile OTP instead.' });
+      }
+      await Otp.deleteMany({ identifier: userKey, type: otpType });
+      await Otp.create({ identifier: userKey, otp: hashedOtp, type: otpType, role: user.role || 'Supplier' });
+
+      const emailService = loadMod('services', 'emailService');
+      if (emailService && emailService.sendOtpEmail) {
+        await emailService.sendOtpEmail(user.email, otpCode, user.role || 'User');
+      }
+      return res.json({
+        success: true,
+        method: 'email',
+        message: `Verification OTP sent to ${maskEmailForDisplay(user.email)}.`
+      });
+    }
+
+    if (!user.phone) {
+      return res.status(400).json({ error: 'No registered mobile number found on your account. Use Email OTP instead.' });
+    }
+    const { validateIndianMobile, checkAndRecordSmsQuota } = loadMod('utils', 'smsPumpingGuard');
+    const phoneCheck = validateIndianMobile(user.phone.replace(/\s+/g, ''));
+    if (!phoneCheck.valid) {
+      return res.status(400).json({ error: phoneCheck.error });
+    }
+    const smsQuota = checkAndRecordSmsQuota(phoneCheck.clean10);
+    if (!smsQuota.allowed) {
+      res.setHeader('Retry-After', String(smsQuota.retryAfterSec));
+      return res.status(smsQuota.status).json({ error: smsQuota.error, retryAfterSec: smsQuota.retryAfterSec });
+    }
+
+    await Otp.deleteMany({ identifier: userKey, type: otpType });
+    await Otp.create({ identifier: userKey, otp: hashedOtp, type: otpType, role: user.role || 'Supplier' });
+
+    const smsService = loadMod('services', 'smsService');
+    if (smsService && smsService.sendSmsOtp) {
+      await smsService.sendSmsOtp(phoneCheck.e164, otpCode, 'PHONE_UPDATE', { quotaChecked: true });
+    }
+    return res.json({
+      success: true,
+      method: 'phone',
+      message: `Verification OTP sent via SMS to +91 ••••••${phoneCheck.clean10.slice(-4)}.`
+    });
+  } catch (error) {
+    console.error('Send Bank OTP Error:', error);
+    return res.status(500).json({ error: 'Failed to send bank verification OTP.' });
+  }
+};
+
+/**
+ * @desc    Verify bank OTP and issue single-use server-signed bankUpdateToken
+ * @route   POST /api/v1/profile/verify-bank-otp
+ * @access  Private
+ */
+const verifyBankVerificationOtp = async (req, res) => {
+  try {
+    const method = req.body?.method === 'email' ? 'email' : 'phone';
+    const otp = String(req.body?.otp || '').trim();
+    if (!otp || otp.length < 4) {
+      return res.status(400).json({ error: 'Please enter the 6-digit verification OTP.' });
+    }
+
+    const Otp = loadMod('models', 'Otp');
+    const userKey = req.user._id.toString();
+    const otpType = method === 'email' ? 'bank_update_email' : 'bank_update_phone';
+
+    const validOtp = await Otp.findOne({ identifier: userKey, type: otpType }).sort({ createdAt: -1 });
+    if (!validOtp || (Date.now() - new Date(validOtp.createdAt).getTime() > 5 * 60 * 1000)) {
+      if (validOtp) await Otp.deleteOne({ _id: validOtp._id });
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' });
+    }
+
+    if ((validOtp.attempts || 0) >= 5) {
+      await Otp.deleteOne({ _id: validOtp._id });
+      return res.status(429).json({ error: 'Too many failed attempts. Please request a new OTP.' });
+    }
+
+    const isMatch = await bcrypt.compare(otp, validOtp.otp);
+    if (!isMatch) {
+      await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
+      return res.status(400).json({ error: 'Invalid or expired OTP. Please check the code.' });
+    }
+
+    const consumed = await Otp.findOneAndDelete({ _id: validOtp._id });
+    if (!consumed) {
+      return res.status(400).json({ error: 'OTP already used. Please request a new one.' });
+    }
+
+    const crypto = require('crypto');
+    const rawJti = crypto.randomBytes(32).toString('hex');
+    const hashedJti = crypto.createHash('sha256').update(rawJti).digest('hex');
+
+    await Otp.deleteMany({ identifier: userKey, type: 'bank_update_token' });
+    await Otp.create({
+      identifier: userKey,
+      otp: hashedJti,
+      type: 'bank_update_token',
+      role: req.user?.role || 'Supplier'
+    });
+
+    const bankUpdateToken = jwt.sign(
+      { id: userKey, jti: rawJti, purpose: 'bank_details_update' },
+      JWT_SECRET,
+      { expiresIn: '10m' }
+    );
+
+    return res.json({
+      success: true,
+      bankUpdateToken,
+      message: 'Identity verified! Saving your payout bank details...'
+    });
+  } catch (error) {
+    console.error('Verify Bank OTP Error:', error);
+    return res.status(500).json({ error: 'Failed to verify OTP. Please try again.' });
+  }
+};
+
+/**
  * @desc    Apply referral code after account creation and OTP verification
  * @route   POST /api/v1/profile/apply-referral
  * @access  Private
@@ -2063,6 +2308,8 @@ module.exports = {
   requestPasswordChangeLink,
   verifyPasswordChangeToken,
   confirmPasswordChange,
+  sendBankVerificationOtp,
+  verifyBankVerificationOtp,
   applyReferralCode,
   exportPersonalData,
   deleteAccount,

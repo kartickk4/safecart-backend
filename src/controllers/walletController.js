@@ -595,7 +595,13 @@ const withdrawCashback = async (req, res) => {
       });
     }
 
-    // ── Banking Security 1: Payout Destination Cooling-Off Period ─────────
+    // ── Banking Security 1: Payout Destination Lock & Cooling-Off Period ──
+    const savedUpi = (currentSnapshot.bankDetails?.upiId || '').toLowerCase().trim();
+    if (savedUpi && upiId.trim().toLowerCase() !== savedUpi) {
+      return res.status(403).json({
+        error: 'For security, withdrawals are locked to your verified profile UPI ID. Update your payout details in Profile first.'
+      });
+    }
     const cooling = checkCoolingPeriod(currentSnapshot, upiId);
     if (cooling.locked) {
       return res.status(403).json({
@@ -928,7 +934,13 @@ const withdrawWallet = async (req, res) => {
       });
     }
 
-    // ── Banking Security 1: Payout Destination Cooling-Off Period ─────────
+    // ── Banking Security 1: Payout Destination Lock & Cooling-Off Period ──
+    const savedUpi = (currentSnapshot.bankDetails?.upiId || '').toLowerCase().trim();
+    if (savedUpi && upiId.trim().toLowerCase() !== savedUpi) {
+      return res.status(403).json({
+        error: 'For security, withdrawals are locked to your verified profile UPI ID. Update your payout details in Profile first.'
+      });
+    }
     const cooling = checkCoolingPeriod(currentSnapshot, upiId);
     if (cooling.locked) {
       return res.status(403).json({
