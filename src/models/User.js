@@ -36,6 +36,10 @@ const UserSchema = new mongoose.Schema({
     enum: ['local', 'phone_otp', 'google'],
     default: 'local'
   },
+  passwordSetByUser: {
+    type: Boolean,
+    default: false
+  },
   address: { 
     type: String, 
     default: "" 

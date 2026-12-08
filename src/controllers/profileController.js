@@ -122,7 +122,7 @@ const getProfile = async (req, res) => {
     const isGoogleUser = userJson.authProvider === 'google' || (Boolean(userJson.googleId) && !userJson.phone);
     userJson.requiresPhoneVerification = isGoogleUser && (!userJson.phone || userJson.isPhoneVerified !== true);
     try {
-      const pwdCheck = await User.findById(req.user._id).select('+passwordHash authProvider googleId').lean();
+      const pwdCheck = await User.findById(req.user._id).select('+passwordHash authProvider googleId passwordSetByUser').lean();
       userJson.hasPassword = hasUserSetPassword(pwdCheck);
     } catch {
       userJson.hasPassword = false;
@@ -933,8 +933,8 @@ const verifyPhoneOtp = async (req, res) => {
 
 const hasUserSetPassword = (user) => {
   if (!user || !user.passwordHash) return false;
-  if (user.authProvider === 'google' || user.authProvider === 'phone_otp') return false;
-  if (user.googleId && user.authProvider !== 'local') return false;
+  if (user.passwordSetByUser === true) return true;
+  if (user.authProvider === 'google' || user.authProvider === 'phone_otp' || Boolean(user.googleId)) return false;
   return true;
 };
 
@@ -1204,7 +1204,7 @@ const maskEmailForDisplay = (email) => {
 const requestPasswordChangeLink = async (req, res) => {
   try {
     const { currentPassword } = req.body || {};
-    const user = await User.findById(req.user._id).select('+passwordHash email fullName role tokenVersion authProvider googleId');
+    const user = await User.findById(req.user._id).select('+passwordHash email fullName role tokenVersion authProvider googleId passwordSetByUser');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -1400,6 +1400,7 @@ const confirmPasswordChange = async (req, res) => {
     const salt = await bcrypt.genSalt(12);
     user.passwordHash = await bcrypt.hash(newPassword, salt);
     user.authProvider = 'local';
+    user.passwordSetByUser = true;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
 
     try {
