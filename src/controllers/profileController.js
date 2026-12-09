@@ -1204,12 +1204,18 @@ const maskEmailForDisplay = (email) => {
 const requestPasswordChangeLink = async (req, res) => {
   try {
     const { currentPassword } = req.body || {};
-    const user = await User.findById(req.user._id).select('+passwordHash +passwordChangeTokenHash +passwordChangeTokenExpiresAt +passwordChangeRequestedAt email fullName role tokenVersion authProvider googleId passwordSetByUser');
+    const user = await User.findById(req.user._id).select('+passwordHash +passwordChangeTokenHash +passwordChangeTokenExpiresAt +passwordChangeRequestedAt email isEmailVerified fullName role tokenVersion authProvider googleId passwordSetByUser');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    if (!user.email || isPlaceholderOtpEmail(user.email)) {
+    if (String(user.email || '').toLowerCase().trim() === 'demo@securekaro.in') {
+      return res.status(403).json({
+        error: 'Demo account password cannot be modified.'
+      });
+    }
+
+    if (!user.email || isPlaceholderOtpEmail(user.email) || user.isEmailVerified !== true) {
       return res.status(400).json({
         error: 'Please add and verify a real email address on your profile first before changing your password.'
       });
@@ -1255,7 +1261,7 @@ const requestPasswordChangeLink = async (req, res) => {
         purpose: 'password_change_link'
       },
       JWT_SECRET,
-      { expiresIn: '15m' }
+      { expiresIn: '15m', algorithm: 'HS256' }
     );
 
     const configuredOrigins = (process.env.FRONTEND_URL || '')
@@ -1316,7 +1322,7 @@ const verifyPasswordChangeToken = async (req, res) => {
 
     let decoded;
     try {
-      decoded = jwt.verify(token.trim(), JWT_SECRET);
+      decoded = jwt.verify(token.trim(), JWT_SECRET, { algorithms: ['HS256'] });
     } catch {
       return res.status(400).json({ valid: false, error: 'This confirmation link is invalid or has expired.' });
     }
@@ -1329,10 +1335,13 @@ const verifyPasswordChangeToken = async (req, res) => {
     const hashedJti = crypto.createHash('sha256').update(String(decoded.jti)).digest('hex');
     const user = await User.findById(decoded.id).select('email tokenVersion +passwordChangeTokenHash +passwordChangeTokenExpiresAt');
 
+    const storedBuf = user?.passwordChangeTokenHash ? Buffer.from(user.passwordChangeTokenHash, 'hex') : null;
+    const incomingBuf = Buffer.from(hashedJti, 'hex');
+    const hashMatches = Boolean(storedBuf && storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf));
+
     if (
       !user ||
-      !user.passwordChangeTokenHash ||
-      user.passwordChangeTokenHash !== hashedJti ||
+      !hashMatches ||
       !user.passwordChangeTokenExpiresAt ||
       new Date(user.passwordChangeTokenExpiresAt).getTime() <= Date.now()
     ) {
@@ -1373,7 +1382,7 @@ const confirmPasswordChange = async (req, res) => {
 
     let decoded;
     try {
-      decoded = jwt.verify(token.trim(), JWT_SECRET);
+      decoded = jwt.verify(token.trim(), JWT_SECRET, { algorithms: ['HS256'] });
     } catch {
       return res.status(400).json({ error: 'This confirmation link is invalid or has expired.' });
     }
