@@ -1258,7 +1258,23 @@ const requestPasswordChangeLink = async (req, res) => {
       { expiresIn: '15m' }
     );
 
-    const frontendBase = (process.env.FRONTEND_URL || 'https://securekaro.in').replace(/\/+$/, '');
+    const configuredOrigins = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map(s => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const requestOrigin = typeof req.headers.origin === 'string'
+      ? req.headers.origin.trim().replace(/\/+$/, '')
+      : '';
+    const isAllowedRequestOrigin = requestOrigin && (
+      configuredOrigins.includes(requestOrigin) ||
+      /^https:\/\/([a-z0-9-]+\.)?securekaro\.in$/i.test(requestOrigin)
+    );
+    const frontendBase = isAllowedRequestOrigin
+      ? requestOrigin
+      : (configuredOrigins.find(u => /securekaro\.in/i.test(u)) ||
+         configuredOrigins.find(u => u.startsWith('https://')) ||
+         configuredOrigins[0] ||
+         'https://securekaro.in');
     const confirmUrl = `${frontendBase}/?action=confirm-password-change&token=${encodeURIComponent(signedToken)}`;
 
     const emailService = loadMod('services', 'emailService');
