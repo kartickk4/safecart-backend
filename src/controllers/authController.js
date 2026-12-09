@@ -82,7 +82,7 @@ const checkEmailOtpCooldown = async (key) => {
       }
       return 0;
     }
-  } catch (_) {}
+  } catch (_) { }
 
   const now = Date.now();
   const prev = emailOtpCooldowns.get(key);
@@ -592,7 +592,7 @@ const verifyOtp = async (req, res) => {
   try {
     const rawNormalized = (phone || '').toString().trim().replace(/\s+/g, '');
     const phoneCheck = validateIndianMobile(rawNormalized);
-    const normalizedPhone = rawNormalized;
+    const normalizedPhone = phoneCheck.valid ? phoneCheck.e164 : rawNormalized;
     const phoneIdentifiers = phoneCheck.valid
       ? [...new Set([rawNormalized, phoneCheck.e164, phoneCheck.clean10, `+91${phoneCheck.clean10}`])]
       : [rawNormalized];
@@ -776,9 +776,9 @@ const verifyOtp = async (req, res) => {
       user.isPhoneVerified = true;
       // If user had a placeholder name, upgrade to the real name if provided
       if (req.body.fullName && typeof req.body.fullName === 'string' && req.body.fullName.trim()) {
-        const isPlaceholderName = !user.fullName || 
-          user.fullName.startsWith('Supplier ') || 
-          user.fullName.startsWith('Receiver ') || 
+        const isPlaceholderName = !user.fullName ||
+          user.fullName.startsWith('Supplier ') ||
+          user.fullName.startsWith('Receiver ') ||
           user.fullName.startsWith('User ') ||
           user.fullName === `${role} ${normalizedPhone.slice(-4)}`;
         if (isPlaceholderName) {
@@ -1599,10 +1599,68 @@ const getMe = async (req, res) => {
   });
 };
 
+// @desc    Sign in to dedicated non-admin Demo Supplier account (for reviewer/visitor evaluation)
+// @route   POST /api/v1/auth/demo-login
+// @access  Public (rate-limited)
+const demoLogin = async (req, res) => {
+  try {
+    const demoEmail = 'demo@securekaro.in';
+    let user = await User.findOne({ email: demoEmail, role: 'Supplier' });
+
+    if (!user) {
+      const crypto = require('crypto');
+      const randomPassword = crypto.randomBytes(32).toString('hex');
+      const passwordHash = await bcrypt.hash(randomPassword, 10);
+
+      user = await User.create({
+        email: demoEmail,
+        passwordHash,
+        phone: '9999900001',
+        fullName: 'SecureKaro Demo Seller',
+        role: 'Supplier',
+        isAdmin: false,
+        isEmailVerified: true,
+        isPhoneVerified: true,
+        address: '100 Demo Business Park, Sector 5',
+        city: 'Kolkata',
+        state: 'West Bengal',
+        pincode: '700091',
+        pickupAddress: {
+          line1: '100 Demo Business Park, Sector 5',
+          city: 'Kolkata',
+          state: 'West Bengal',
+          pincode: '700091'
+        },
+        referralCode: 'DEMO' + crypto.randomBytes(3).toString('hex').toUpperCase(),
+        consentRecord: {
+          accepted: true,
+          version: '1.0',
+          acceptedAt: new Date()
+        }
+      });
+    } else if (user.isAdmin) {
+      user.isAdmin = false;
+      await user.save();
+    }
+
+    const accessToken = generateAccessToken(user);
+    setAuthCookie(res, accessToken);
+
+    return res.json({
+      accessToken,
+      user: formatUserResponse(user)
+    });
+  } catch (error) {
+    console.error('Demo Login Error:', error);
+    return res.status(500).json({ error: 'Unable to access demo account right now. Please try again.' });
+  }
+};
+
 module.exports = {
   setIpLockout,
   signup,
   login,
+  demoLogin,
   sendOtp,
   verifyOtp,
   sendEmailOtp,

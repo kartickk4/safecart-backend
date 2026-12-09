@@ -71,6 +71,7 @@ authController.setIpLockout?.(authIpLockout);
 const router = express.Router();
 router.post('/signup', authTokenBucket, spamGuard(), validate(signupSchema), authController.signup);
 router.post('/login', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(loginSchema), authController.login);
+router.post('/demo-login', authTokenBucket, authController.demoLogin);
 router.post('/send-otp', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(sendOtpSchema), authController.sendOtp);
 router.post('/verify-otp', authTokenBucket, authIpLockout.middleware, validate(verifyOtpSchema), authController.verifyOtp);
 router.post('/send-email-otp', authTokenBucket, authIpLockout.middleware, spamGuard(), validate(sendEmailOtpSchema), authController.sendEmailOtp);
