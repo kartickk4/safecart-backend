@@ -40,6 +40,21 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  passwordChangeTokenHash: {
+    type: String,
+    default: null,
+    select: false
+  },
+  passwordChangeTokenExpiresAt: {
+    type: Date,
+    default: null,
+    select: false
+  },
+  passwordChangeRequestedAt: {
+    type: Date,
+    default: null,
+    select: false
+  },
   address: { 
     type: String, 
     default: "" 

@@ -1204,7 +1204,7 @@ const maskEmailForDisplay = (email) => {
 const requestPasswordChangeLink = async (req, res) => {
   try {
     const { currentPassword } = req.body || {};
-    const user = await User.findById(req.user._id).select('+passwordHash email fullName role tokenVersion authProvider googleId passwordSetByUser');
+    const user = await User.findById(req.user._id).select('+passwordHash +passwordChangeTokenHash +passwordChangeTokenExpiresAt +passwordChangeRequestedAt email fullName role tokenVersion authProvider googleId passwordSetByUser');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -1225,11 +1225,8 @@ const requestPasswordChangeLink = async (req, res) => {
       }
     }
 
-    const Otp = loadMod('models', 'Otp');
-    const userKey = user._id.toString();
-    const latestLink = await Otp.findOne({ identifier: userKey, type: 'password_change_link' }).sort({ createdAt: -1 });
-    if (latestLink) {
-      const elapsedSec = Math.floor((Date.now() - new Date(latestLink.createdAt).getTime()) / 1000);
+    if (user.passwordChangeRequestedAt) {
+      const elapsedSec = Math.floor((Date.now() - new Date(user.passwordChangeRequestedAt).getTime()) / 1000);
       if (elapsedSec < 60) {
         const retryAfterSec = 60 - elapsedSec;
         res.setHeader('Retry-After', String(retryAfterSec));
@@ -1241,16 +1238,14 @@ const requestPasswordChangeLink = async (req, res) => {
     }
 
     const crypto = require('crypto');
+    const userKey = user._id.toString();
     const rawJti = crypto.randomBytes(32).toString('hex');
     const hashedJti = crypto.createHash('sha256').update(rawJti).digest('hex');
 
-    await Otp.deleteMany({ identifier: userKey, type: 'password_change_link' });
-    await Otp.create({
-      identifier: userKey,
-      otp: hashedJti,
-      type: 'password_change_link',
-      role: user.role || 'Supplier'
-    });
+    user.passwordChangeTokenHash = hashedJti;
+    user.passwordChangeTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    user.passwordChangeRequestedAt = new Date();
+    await user.save();
 
     const signedToken = jwt.sign(
       {
@@ -1274,7 +1269,9 @@ const requestPasswordChangeLink = async (req, res) => {
         confirmUrl
       );
       if (sendRes && sendRes.success === false) {
-        await Otp.deleteMany({ identifier: userKey, type: 'password_change_link' });
+        user.passwordChangeTokenHash = null;
+        user.passwordChangeTokenExpiresAt = null;
+        await user.save();
         return res.status(502).json({ error: 'Unable to send confirmation email right now. Please try again.' });
       }
     }
@@ -1314,20 +1311,19 @@ const verifyPasswordChangeToken = async (req, res) => {
 
     const crypto = require('crypto');
     const hashedJti = crypto.createHash('sha256').update(String(decoded.jti)).digest('hex');
-    const Otp = loadMod('models', 'Otp');
-    const record = await Otp.findOne({
-      identifier: String(decoded.id),
-      type: 'password_change_link',
-      otp: hashedJti
-    });
+    const user = await User.findById(decoded.id).select('email tokenVersion +passwordChangeTokenHash +passwordChangeTokenExpiresAt');
 
-    if (!record || (Date.now() - new Date(record.createdAt).getTime() > 15 * 60 * 1000)) {
-      if (record) await Otp.deleteOne({ _id: record._id });
+    if (
+      !user ||
+      !user.passwordChangeTokenHash ||
+      user.passwordChangeTokenHash !== hashedJti ||
+      !user.passwordChangeTokenExpiresAt ||
+      new Date(user.passwordChangeTokenExpiresAt).getTime() <= Date.now()
+    ) {
       return res.status(400).json({ valid: false, error: 'This confirmation link has expired or already been used.' });
     }
 
-    const user = await User.findById(decoded.id).select('email tokenVersion');
-    if (!user || Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
+    if (Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
       return res.status(400).json({ valid: false, error: 'This confirmation link is no longer valid. Please request a new one.' });
     }
 
@@ -1372,21 +1368,28 @@ const confirmPasswordChange = async (req, res) => {
 
     const crypto = require('crypto');
     const hashedJti = crypto.createHash('sha256').update(String(decoded.jti)).digest('hex');
-    const Otp = loadMod('models', 'Otp');
 
     // Atomically consume single-use token so it cannot be replayed
-    const consumed = await Otp.findOneAndDelete({
-      identifier: String(decoded.id),
-      type: 'password_change_link',
-      otp: hashedJti
-    });
+    const user = await User.findOneAndUpdate(
+      {
+        _id: decoded.id,
+        passwordChangeTokenHash: hashedJti,
+        passwordChangeTokenExpiresAt: { $gt: new Date() }
+      },
+      {
+        $set: {
+          passwordChangeTokenHash: null,
+          passwordChangeTokenExpiresAt: null
+        }
+      },
+      { new: true }
+    ).select('+passwordHash');
 
-    if (!consumed || (Date.now() - new Date(consumed.createdAt).getTime() > 15 * 60 * 1000)) {
+    if (!user) {
       return res.status(400).json({ error: 'This confirmation link has expired or already been used.' });
     }
 
-    const user = await User.findById(decoded.id).select('+passwordHash');
-    if (!user || Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
+    if (Number(user.tokenVersion || 0) !== Number(decoded.tv || 0)) {
       return res.status(400).json({ error: 'This confirmation link is no longer valid. Please request a new one.' });
     }
 

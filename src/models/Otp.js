@@ -14,7 +14,7 @@ const OtpSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['phone', 'email', 'password_reset'],
+    enum: ['phone', 'email', 'password_reset', 'password_change_link'],
     required: true
   },
   role: {

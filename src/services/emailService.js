@@ -172,6 +172,11 @@ const sendEscrowAlertEmail = async (to, { title, message, shipmentId, amount }) 
       html: getBrandedHtml(subject, body),
     });
 
+    if (response?.error) {
+      console.error('[EMAIL SERVICE] Resend error sending password change link:', response.error);
+      return { success: false, error: response.error.message || 'Failed to send email.' };
+    }
+
     return { success: true, data: response.data };
   } catch (error) {
     console.error('[EMAIL SERVICE] Escrow alert email error:', error.message);
@@ -206,6 +211,11 @@ const sendPasswordChangedAlert = async (to, role = 'User') => {
       subject,
       html: getBrandedHtml(subject, body),
     });
+
+    if (response?.error) {
+      console.error('[EMAIL SERVICE] Resend error sending password change link:', response.error);
+      return { success: false, error: response.error.message || 'Failed to send email.' };
+    }
 
     return { success: true, data: response.data };
   } catch (error) {
@@ -256,6 +266,11 @@ const sendPasswordChangeConfirmationLink = async (to, fullName = 'User', confirm
       html: getBrandedHtml(subject, body),
     });
 
+    if (response?.error) {
+      console.error('[EMAIL SERVICE] Resend error sending password change link:', response.error);
+      return { success: false, error: response.error.message || 'Failed to send email.' };
+    }
+
     return { success: true, data: response.data };
   } catch (error) {
     console.error('[EMAIL SERVICE] Failed to send password change confirmation link:', error.message);
@@ -295,6 +310,11 @@ const sendBankDetailsChangedAlert = async (to, fullName = 'User') => {
       subject,
       html: getBrandedHtml(subject, body),
     });
+
+    if (response?.error) {
+      console.error('[EMAIL SERVICE] Resend error sending password change link:', response.error);
+      return { success: false, error: response.error.message || 'Failed to send email.' };
+    }
 
     return { success: true, data: response.data };
   } catch (error) {
