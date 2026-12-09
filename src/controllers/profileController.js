@@ -1417,9 +1417,12 @@ const confirmPasswordChange = async (req, res) => {
     }
 
     const salt = await bcrypt.genSalt(12);
-    user.passwordHash = await bcrypt.hash(newPassword, salt);
+    const newPasswordHash = await bcrypt.hash(newPassword, salt);
+    user.passwordHash = newPasswordHash;
     user.authProvider = 'local';
     user.passwordSetByUser = true;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
 
     try {
@@ -1433,6 +1436,27 @@ const confirmPasswordChange = async (req, res) => {
     } catch (_) {}
 
     await user.save();
+
+    // Keep verified sibling role accounts (Supplier / Receiver) under the same verified email in sync
+    if (user.email && !isPlaceholderOtpEmail(user.email) && user.isEmailVerified === true) {
+      await User.updateMany(
+        {
+          _id: { $ne: user._id },
+          email: user.email.toLowerCase().trim(),
+          isEmailVerified: true
+        },
+        {
+          $set: {
+            passwordHash: newPasswordHash,
+            authProvider: 'local',
+            passwordSetByUser: true,
+            failedLoginAttempts: 0,
+            lockUntil: null
+          },
+          $inc: { tokenVersion: 1 }
+        }
+      );
+    }
 
     if (user.email && !isPlaceholderOtpEmail(user.email)) {
       try {

@@ -183,6 +183,14 @@ const generateReferralCode = async () => {
   return code;
 };
 
+const hasUserSetPassword = (user) => {
+  if (!user) return false;
+  if (user.passwordSetByUser === true) return true;
+  if (user.authProvider === 'google' || user.authProvider === 'phone_otp' || Boolean(user.googleId)) return false;
+  if (user.passwordHash) return true;
+  return user.authProvider === 'local';
+};
+
 // Helper: Format standardized user response with all profile & Pro subscription fields
 const formatUserResponse = (user, activeRole = null) => {
   return {
@@ -209,6 +217,7 @@ const formatUserResponse = (user, activeRole = null) => {
     platformType: user.platformType || 'independent',
     isEmailVerified: Boolean(user.isEmailVerified),
     isPhoneVerified: Boolean(user.isPhoneVerified),
+    hasPassword: hasUserSetPassword(user),
     requiresPhoneVerification: isGooglePhoneVerificationPending(user),
     referralCode: user.referralCode || '',
     referralCredits: user.referralCredits || 0,
@@ -367,21 +376,19 @@ const login = async (req, res) => {
 
     const inputLabel = isPhone ? 'mobile number' : 'email';
 
-    // Check for user matching specific role, defaulting to Supplier (Seller Hub)
+    // Check for user matching specific role, falling back across roles if needed
     let user;
     if (requestedRole) {
       user = await User.findOne({ ...userQuery, role: requestedRole }).select('+passwordHash');
-      if (!user) {
-        return res.status(401).json({ error: `Invalid ${inputLabel} or password` });
-      }
-    } else {
+    }
+    if (!user) {
       user = await User.findOne({ ...userQuery, role: 'Supplier' }).select('+passwordHash');
-      if (!user) {
-        user = await User.findOne(userQuery).select('+passwordHash');
-      }
-      if (!user) {
-        return res.status(401).json({ error: `Invalid ${inputLabel} or password` });
-      }
+    }
+    if (!user) {
+      user = await User.findOne(userQuery).select('+passwordHash');
+    }
+    if (!user) {
+      return res.status(401).json({ error: `Invalid ${inputLabel} or password` });
     }
 
     // SECURITY: Account Lockout check against distributed brute force (#05)
@@ -392,7 +399,31 @@ const login = async (req, res) => {
       });
     }
 
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
+    let isMatch = await bcrypt.compare(password, user.passwordHash);
+
+    // Self-heal verified sibling role accounts (e.g. Supplier vs Receiver) if password was set on the other verified role
+    if (!isMatch && user.isEmailVerified === true && user.email) {
+      const verifiedSiblings = await User.find({
+        _id: { $ne: user._id },
+        email: user.email,
+        isEmailVerified: true,
+        passwordSetByUser: true
+      }).select('+passwordHash');
+
+      for (const sibling of verifiedSiblings) {
+        if (sibling.lockUntil && sibling.lockUntil > Date.now()) continue;
+        if (sibling.passwordHash && await bcrypt.compare(password, sibling.passwordHash)) {
+          user.passwordHash = sibling.passwordHash;
+          user.authProvider = 'local';
+          user.passwordSetByUser = true;
+          user.failedLoginAttempts = 0;
+          user.lockUntil = null;
+          await user.save();
+          isMatch = true;
+          break;
+        }
+      }
+    }
 
     if (user && isMatch) {
       // Reset failed attempts upon successful authentication
@@ -1420,6 +1451,22 @@ const googleAuth = async (req, res) => {
       }
     }
 
+    // Sync user-set password from verified sibling account under same email if missing on this role
+    if (!user.passwordSetByUser && user.isEmailVerified === true) {
+      const pwdSibling = await User.findOne({
+        _id: { $ne: user._id },
+        email: normalizedEmail,
+        isEmailVerified: true,
+        passwordSetByUser: true
+      }).select('+passwordHash');
+      if (pwdSibling?.passwordHash) {
+        user.passwordHash = pwdSibling.passwordHash;
+        user.authProvider = 'local';
+        user.passwordSetByUser = true;
+        await user.save();
+      }
+    }
+
     const requiresPhoneVerification = isGooglePhoneVerificationPending(user);
     const accessToken = requiresPhoneVerification
       ? generatePhoneVerificationToken(user)
@@ -1494,6 +1541,14 @@ const switchRole = async (req, res) => {
         alternateUser.proPlan = currentUser.proPlan || 'Pro';
         alternateUser.proUpgradedAt = currentUser.proUpgradedAt || new Date();
       }
+      if (currentUser.passwordSetByUser && !alternateUser.passwordSetByUser) {
+        const fullCurrent = await User.findById(currentUser._id).select('+passwordHash');
+        if (fullCurrent?.passwordHash) {
+          alternateUser.passwordHash = fullCurrent.passwordHash;
+          alternateUser.authProvider = 'local';
+          alternateUser.passwordSetByUser = true;
+        }
+      }
       await alternateUser.save();
       const accessToken = generateAccessToken(alternateUser);
       setAuthCookie(res, accessToken);
@@ -1520,6 +1575,8 @@ const switchRole = async (req, res) => {
       newAccount = await User.create({
         email: currentUser.email,
         passwordHash: targetPasswordHash,
+        authProvider: currentUser.authProvider || 'local',
+        passwordSetByUser: Boolean(currentUser.passwordSetByUser),
         phone: currentUser.phone || undefined,
         fullName: currentUser.fullName,
         avatarUrl: currentUser.avatarUrl || '',
