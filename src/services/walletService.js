@@ -47,7 +47,7 @@ const recordTransaction = async ({
       description,
       paymentGateway,
       gatewayOrderId: gatewayOrderId || `ORD_${Date.now()}`,
-      gatewayPaymentId: gatewayPaymentId || `PAY_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      gatewayPaymentId: gatewayPaymentId || `PAY_${Date.now()}_${require('crypto').randomBytes(4).toString('hex')}`,
       ...(derivedIdempotencyKey ? { idempotencyKey: derivedIdempotencyKey } : {}),
       codRemittanceStatus: derivedRemittanceStatus,
       gatewaySignature,

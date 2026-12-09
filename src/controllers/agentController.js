@@ -1653,8 +1653,9 @@ const handleChat = async (req, res) => {
         agentReply = `⏳ *Booking your shipment...* Please wait a moment.`;
 
         try {
+          const crypto = require('crypto');
           const sel = session.selectedCarrier || session.carrierQuotes?.[0] || { slug: 'delhivery', name: 'Delhivery', price: 40 };
-          const awbCode = `AGT-${sel.slug.toUpperCase().substring(0, 3)}-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+          const awbCode = `AGT-${sel.slug.toUpperCase().substring(0, 3)}-${crypto.randomInt(1000000000, 10000000000)}`;
           const shipmentId = generateShipmentId();
 
           const isCod = (data.paymentMode || 'prepaid') === 'cod';
@@ -1705,7 +1706,9 @@ const handleChat = async (req, res) => {
                   balanceBefore: after + totalCodFees,
                   balanceAfter: after
                 });
-              } catch (_) {}
+              } catch (txErr) {
+                console.error('[AGENT LEDGER] COD fee transaction log failed:', txErr.message);
+              }
 
               codFeePaid = true;
               codFeePaymentMethod = 'wallet_adjustment';
@@ -1745,7 +1748,9 @@ const handleChat = async (req, res) => {
                   balanceBefore: after + deliveryCharge,
                   balanceAfter: after
                 });
-              } catch (_) {}
+              } catch (txErr) {
+                console.error('[AGENT LEDGER] Freight transaction log failed:', txErr.message);
+              }
             } else {
               agentReply =
                 `⚠️ *Insufficient Wallet Balance for Prepaid Shipment*\n\n` +
@@ -2309,8 +2314,9 @@ async function processBulkRows(job, user) {
         if (preferred) sel = preferred;
       }
 
+      const crypto = require('crypto');
       const shipmentId = generateShipmentId();
-      const awbCode = `AGT-${sel.slug.toUpperCase().substring(0, 3)}-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+      const awbCode = `AGT-${sel.slug.toUpperCase().substring(0, 3)}-${crypto.randomInt(1000000000, 10000000000)}`;
 
       // Payment link (skip for COD and Prepaid shipments)
       let cfLink = { linkUrl: '', linkId: '' };
@@ -2348,7 +2354,9 @@ async function processBulkRows(job, user) {
             balanceBefore: after + rowFeeToDebit,
             balanceAfter: after
           });
-        } catch (_) {}
+        } catch (txErr) {
+          console.error('[BULK LEDGER] Fee transaction log failed:', txErr.message);
+        }
       }
 
       const bulkShipment = new Shipment({

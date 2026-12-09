@@ -2011,7 +2011,8 @@ const manageInboxQr = async (req, res) => {
     }
 
     if (action === 'regenerate') {
-      const newToken = `QR-${Math.random().toString(36).substring(2, 9).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+      const crypto = require('crypto');
+      const newToken = crypto.randomBytes(20).toString('hex');
       shipment.inboxQrToken = newToken;
       shipment.inboxQrGeneratedAt = new Date();
       shipment.inboxQrUsed = false;
