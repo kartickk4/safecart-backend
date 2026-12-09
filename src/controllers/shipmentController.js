@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { cacheManager } = require('../services/cacheManager');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
 const { recordTransaction } = require('../services/walletService');
+const { isOwnerAdmin } = require('../middleware/auth');
 
 // Helper to invalidate admin dashboard aggregates whenever shipment state changes
 const invalidateDashboardCache = () => {
@@ -63,7 +64,7 @@ const getLinkedUserIds = async (user) => {
  */
 const isAuthorizedSenderOrSupplier = async (user, shipment) => {
   if (!user || !shipment) return false;
-  if (user.role === 'Admin') return true;
+  if (isOwnerAdmin(user)) return true;
   if (shipment.senderId && shipment.senderId.toString() === user._id.toString()) return true;
 
   if (shipment.senderId) {
@@ -81,7 +82,7 @@ const isAuthorizedSenderOrSupplier = async (user, shipment) => {
  */
 const isAuthorizedReceiver = (user, shipment) => {
   if (!user || !shipment) return false;
-  if (user.role === 'Admin') return true;
+  if (isOwnerAdmin(user)) return true;
   if (shipment.receiverId && (String(shipment.receiverId) === String(user._id) || (shipment.receiverId._id && String(shipment.receiverId._id) === String(user._id)))) return true;
   if (!user.isPhoneVerified || !user.phone || !shipment.receiverPhone) return false;
   const userDigits = String(user.phone).replace(/\D/g, '').slice(-10);
@@ -448,16 +449,20 @@ const createShipment = async (req, res) => {
       });
     }
 
-    // Optional: If caller included bankDetails in payload, save it
+    // Optional: Only allow initial bankDetails population if none is saved yet, and enforce payout cooling-off
     if (req.body.bankDetails && (req.body.bankDetails.accountNumber || req.body.bankDetails.upiId)) {
-      sender.bankDetails = {
-        accountHolderName: req.body.bankDetails.accountHolderName || sender.bankDetails?.accountHolderName || sender.fullName || '',
-        accountNumber: req.body.bankDetails.accountNumber || sender.bankDetails?.accountNumber || '',
-        ifscCode: req.body.bankDetails.ifscCode || sender.bankDetails?.ifscCode || '',
-        bankName: req.body.bankDetails.bankName || sender.bankDetails?.bankName || '',
-        upiId: req.body.bankDetails.upiId || sender.bankDetails?.upiId || ''
-      };
-      await sender.save();
+      const hasExistingBank = Boolean(sender.bankDetails?.accountNumber || sender.bankDetails?.upiId);
+      if (!hasExistingBank) {
+        sender.bankDetails = {
+          accountHolderName: req.body.bankDetails.accountHolderName || sender.fullName || '',
+          accountNumber: req.body.bankDetails.accountNumber || '',
+          ifscCode: req.body.bankDetails.ifscCode || '',
+          bankName: req.body.bankDetails.bankName || '',
+          upiId: req.body.bankDetails.upiId || ''
+        };
+        sender.payoutDetailsUpdatedAt = new Date();
+        await sender.save();
+      }
     }
 
     const shipmentId = generateShipmentId();
@@ -881,7 +886,40 @@ const createShipment = async (req, res) => {
       if (isPrepaidOrder) shipment.receiverPaidAt = new Date();
     }
 
-    await shipment.save();
+    const debitedForBooking =
+      (codFeePaid && codFeePaymentMethod === 'wallet_adjustment')
+        ? totalCodFees
+        : (courierChargeDeductedFrom === 'seller_wallet' ? courierChargeDeducted : 0);
+
+    try {
+      await shipment.save();
+    } catch (saveErr) {
+      if (debitedForBooking > 0) {
+        try {
+          const refundedSender = await User.findByIdAndUpdate(
+            sender._id,
+            { $inc: { walletBalance: debitedForBooking } },
+            { new: true }
+          );
+          const balAfter = parseFloat(Number(refundedSender?.walletBalance || 0).toFixed(2));
+          await recordTransaction({
+            userId: sender._id,
+            type: 'credit',
+            amount: debitedForBooking,
+            source: 'booking_rollback_refund',
+            description: `Automatic wallet refund: failed shipment creation for ${shipmentId}`,
+            paymentGateway: 'system',
+            idempotencyKey: `ROLLBACK_SHIP_${shipmentId}`,
+            balanceBefore: Math.max(0, parseFloat((balAfter - debitedForBooking).toFixed(2))),
+            balanceAfter: balAfter,
+            metadata: { shipmentId }
+          });
+        } catch (rbErr) {
+          console.error('[SHIPMENT] Wallet rollback failed after save error:', rbErr.message);
+        }
+      }
+      throw saveErr;
+    }
 
     // Increment sender's lifetime total shipments count
     try {
@@ -1223,7 +1261,7 @@ const fundShipment = async (req, res) => {
 
     // IDOR & Role-Confusion Protection: Only the intended receiver or an Admin may fund/confirm buyer payment
     const isReceiver = isAuthorizedReceiver(req.user, shipment);
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin === true;
+    const isAdmin = isOwnerAdmin(req.user);
     if (!isReceiver && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to fund this shipment' });
     }
@@ -1714,8 +1752,22 @@ const dispatchShipment = async (req, res) => {
       'shipping'
     );
 
-    // Compute public zero-login tracking URL for receiver
-    const frontendBase = req.headers.origin || (process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').find(u => u.includes('3001')) || process.env.FRONTEND_URL.split(',')[0] : 'http://localhost:3001');
+    // Compute public zero-login tracking URL for receiver using validated origin only
+    const configuredOrigins = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map(s => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
+    const isAllowedOrigin = reqOrigin && (
+      configuredOrigins.includes(reqOrigin) ||
+      /^https:\/\/([a-z0-9-]+\.)?securekaro\.in$/i.test(reqOrigin)
+    );
+    const frontendBase = isAllowedOrigin
+      ? reqOrigin
+      : (configuredOrigins.find(u => /securekaro\.in/i.test(u)) ||
+         configuredOrigins.find(u => u.startsWith('https://')) ||
+         configuredOrigins[0] ||
+         'https://securekaro.in');
     const rawPhone = (shipment.receiverPhone || '').replace(/\D/g, '');
     const trackUrl = `${frontendBase}/track/${shipment.shipmentId}${rawPhone ? `?phone=${rawPhone.slice(-10)}` : ''}`;
 
@@ -1865,7 +1917,7 @@ const markUndelivered = async (req, res) => {
       ...shipment,
       senderId: shipment.senderId?._id || shipment.senderId
     });
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin === true;
+    const isAdmin = isOwnerAdmin(req.user);
 
     // Only sender/supplier or Admin may mark undelivered (prevents receiver from forcing seller RTO wallet debits)
     if (!isSender && !isAdmin) {
@@ -2310,7 +2362,7 @@ const simulateDelivered = async (req, res) => {
       return res.status(403).json({ error: 'Delivery simulation is disabled in production.' });
     }
     // H-04: simulateDelivered must ALWAYS be strictly restricted to platform administrators
-    if (!req.user?.isAdmin && req.user?.role !== 'Admin' && req.user?.role !== 'super_admin') {
+    if (!isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Administrative privileges required to simulate delivery.' });
     }
 
@@ -3740,7 +3792,7 @@ const exportUserShipments = async (req, res) => {
 
     const shipments = rawShipments.map(s => {
       const sSenderId = s.senderId && s.senderId._id ? String(s.senderId._id) : String(s.senderId || '');
-      if (req.user.role === 'Admin' || userIdSet.has(sSenderId)) {
+      if (isOwnerAdmin(req.user) || userIdSet.has(sSenderId)) {
         return s;
       }
       return redactShipmentForReceiver(s);
@@ -3818,7 +3870,7 @@ const uploadWeightShieldProof = async (req, res) => {
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
 
     const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    if (!isOwner && req.user.role !== 'Admin' && !req.user.isAdmin) {
+    if (!isOwner && !isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Not authorized to update Weight Shield proof for this shipment' });
     }
 
@@ -3885,7 +3937,7 @@ const fileWeightDispute = async (req, res) => {
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
 
     const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    if (!isOwner && req.user.role !== 'Admin' && !req.user.isAdmin) {
+    if (!isOwner && !isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Not authorized to file a weight dispute for this shipment' });
     }
 
@@ -3941,7 +3993,7 @@ const getWeightDisputeEvidence = async (req, res) => {
 
     const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
     const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
-    if (!isOwner && !isReceiver && req.user.role !== 'Admin' && !req.user.isAdmin) {
+    if (!isOwner && !isReceiver && !isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Not authorized to view weight dispute evidence for this shipment' });
     }
 
@@ -3979,7 +4031,7 @@ const triggerNdrAlert = async (req, res) => {
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
 
     const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    if (!isOwner && req.user.role !== 'Admin' && !req.user.isAdmin) {
+    if (!isOwner && !isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Not authorized to trigger NDR alerts for this shipment' });
     }
 
@@ -4208,7 +4260,7 @@ const getPrintableShippingLabel = async (req, res) => {
       senderId: shipment.senderId?._id || shipment.senderId
     });
     const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isAdmin) {
       return res.status(403).send('<h3>Access denied: Unauthorized to view shipping label</h3>');
     }
@@ -4613,7 +4665,7 @@ const getShipmentTaxInvoice = async (req, res) => {
       senderId: shipment.senderId?._id || shipment.senderId
     });
     const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to access this tax invoice' });
     }
@@ -4650,7 +4702,7 @@ const getShipmentManifest = async (req, res) => {
       ...shipment,
       senderId: shipment.senderId?._id || shipment.senderId
     });
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to access this courier manifest' });
     }
@@ -4681,7 +4733,7 @@ const getBulkManifestPdf = async (req, res) => {
       return res.status(400).json({ error: 'Provide at least one shipmentId in shipmentIds array' });
     }
 
-    const isAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isAdmin = isOwnerAdmin(req.user);
     const query = isAdmin
       ? { shipmentId: { $in: shipmentIds } }
       : { shipmentId: { $in: shipmentIds }, senderId: req.user._id };

@@ -1793,7 +1793,36 @@ const handleChat = async (req, res) => {
             status: 'Pending Pickup',
             escrowStage: 3
           });
-          await shipment.save();
+          const debitedChatAmount = isCod ? totalCodFees : (isPrepaidOrder ? deliveryCharge : 0);
+          try {
+            await shipment.save();
+          } catch (saveErr) {
+            if (debitedChatAmount > 0) {
+              try {
+                const refunded = await User.findByIdAndUpdate(
+                  user._id,
+                  { $inc: { walletBalance: debitedChatAmount } },
+                  { new: true }
+                );
+                user.walletBalance = refunded?.walletBalance ?? user.walletBalance;
+                const { recordTransaction } = require('../services/walletService');
+                const balAfter = Number(refunded?.walletBalance || 0);
+                await recordTransaction({
+                  userId: user._id,
+                  type: 'credit',
+                  amount: debitedChatAmount,
+                  source: 'booking_rollback_refund',
+                  description: `Automatic wallet refund: failed AI Agent booking save for ${shipmentId}`,
+                  idempotencyKey: `ROLLBACK_AGENT_${shipmentId}`,
+                  balanceBefore: Math.max(0, balAfter - debitedChatAmount),
+                  balanceAfter: balAfter
+                });
+              } catch (rbErr) {
+                console.error('[AGENT BOOKING] Wallet rollback failed:', rbErr.message);
+              }
+            }
+            throw saveErr;
+          }
 
           // Auto-schedule courier pickup immediately for BOTH COD and Prepaid (seller wallet freight)
           const pickupResult = await autoScheduleCourierPickup(shipment, user);
@@ -2185,10 +2214,15 @@ const confirmBulkBooking = async (req, res) => {
     const userId = req.user._id;
     const user = req.user;
 
-    const job = await BulkJob.findOne({ jobId, userId });
-    if (!job) return res.status(404).json({ error: 'Bulk job not found.' });
-    if (job.status === 'processing' || job.status === 'completed') {
-      return res.status(400).json({ error: 'This bulk job is already being processed.' });
+    const job = await BulkJob.findOneAndUpdate(
+      { jobId, userId, status: { $nin: ['processing', 'completed'] } },
+      { $set: { status: 'processing', processingStartedAt: new Date() } },
+      { new: true }
+    );
+    if (!job) {
+      const existing = await BulkJob.findOne({ jobId, userId }).select('status').lean();
+      if (!existing) return res.status(404).json({ error: 'Bulk job not found.' });
+      return res.status(400).json({ error: 'This bulk job is already being processed or completed.' });
     }
 
     if (!user.phone || !user.isPhoneVerified) {
@@ -2220,10 +2254,7 @@ const confirmBulkBooking = async (req, res) => {
       });
     }
 
-    job.status = 'processing';
-    await job.save();
-
-    // Process in background (non-blocking)
+    // Processing state already atomically claimed above; launch in background (non-blocking)
     processBulkRows(job, user).catch(err => console.error('[BULK JOB] Processing error:', err));
 
     const toProcess = bookOnlyValid ? job.validRows : job.totalRows;
@@ -2289,14 +2320,19 @@ async function processBulkRows(job, user) {
       const rowCodCharge = isCod ? Math.max(0, Number(sel.codCharge) || 0) : 0;
       const rowFeeToDebit = isCod ? (rowFreight + rowCodCharge) : (isPrepaid ? rowFreight : 0);
 
+      const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
+      const activeCount = await getActiveShipmentsCount(user._id);
+      const requiredReserve = calculateSecurityReserve(activeCount + 1);
+      const totalRequiredForBulk = rowFeeToDebit + requiredReserve;
+
       if (rowFeeToDebit > 0) {
         const debitedUser = await User.findOneAndUpdate(
-          { _id: user._id, walletBalance: { $gte: rowFeeToDebit } },
+          { _id: user._id, walletBalance: { $gte: totalRequiredForBulk } },
           { $inc: { walletBalance: -rowFeeToDebit } },
           { new: true }
         );
         if (!debitedUser) {
-          throw new Error(`Insufficient wallet balance (required ₹${rowFeeToDebit}) for ${row.paymentMode.toUpperCase()} bulk booking.`);
+          throw new Error(`Insufficient wallet balance (required ₹${totalRequiredForBulk}) for ${row.paymentMode.toUpperCase()} bulk booking.`);
         }
         user.walletBalance = debitedUser.walletBalance;
         try {
@@ -2330,6 +2366,16 @@ async function processBulkRows(job, user) {
         paymentMode: row.paymentMode,
         isPrepaid: isPrepaid,
         codAmount: isCod ? (row.codAmount || row.amount) : 0,
+        deliveryCharge: rowFreight,
+        codCharge: rowCodCharge,
+        courierDeliveryCharge: rowFreight,
+        codHandlingCharge: rowCodCharge,
+        codFeePaid: rowFeeToDebit > 0,
+        codFeePaymentMethod: rowFeeToDebit > 0 ? 'wallet_adjustment' : 'deduct_from_cod',
+        codFeePaidAt: rowFeeToDebit > 0 ? new Date() : undefined,
+        courierChargeDeducted: rowFeeToDebit > 0 ? rowFeeToDebit : 0,
+        courierChargeStatus: rowFeeToDebit > 0 ? 'Deducted' : 'Pending',
+        courierChargeDeductedFrom: rowFeeToDebit > 0 ? 'seller_wallet' : 'none',
         bookedViaAgent: true,
         agentSessionId: `bulk-${job.jobId}`,
         receiverAddress: row.receiverAddress,
@@ -2345,7 +2391,35 @@ async function processBulkRows(job, user) {
         receiverPaymentDone: isPrepaid,
         receiverPaidAt: isPrepaid ? new Date() : undefined
       });
-      await bulkShipment.save();
+      try {
+        await bulkShipment.save();
+      } catch (bulkSaveErr) {
+        if (rowFeeToDebit > 0) {
+          try {
+            const refundedUser = await User.findByIdAndUpdate(
+              user._id,
+              { $inc: { walletBalance: rowFeeToDebit } },
+              { new: true }
+            );
+            user.walletBalance = refundedUser?.walletBalance ?? user.walletBalance;
+            const { recordTransaction } = require('../services/walletService');
+            const after = Number(refundedUser?.walletBalance || 0);
+            await recordTransaction({
+              userId: user._id,
+              type: 'credit',
+              amount: rowFeeToDebit,
+              source: 'booking_rollback_refund',
+              description: `Automatic wallet refund: failed bulk booking save for ${shipmentId}`,
+              idempotencyKey: `ROLLBACK_BULK_${shipmentId}`,
+              balanceBefore: Math.max(0, after - rowFeeToDebit),
+              balanceAfter: after
+            });
+          } catch (rbErr) {
+            console.error('[BULK JOB] Wallet rollback failed:', rbErr.message);
+          }
+        }
+        throw bulkSaveErr;
+      }
       await autoScheduleCourierPickup(bulkShipment, user);
 
       // Notification via WhatsApp per platform messaging policy

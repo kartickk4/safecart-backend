@@ -94,11 +94,11 @@ const verifyMetaSignature = (req) => {
   const signature = req.headers['x-hub-signature-256'];
   const appSecret = process.env.META_APP_SECRET;
   if (!appSecret) {
-    if (process.env.NODE_ENV === 'production') {
-      console.error('[WhatsApp Security] META_APP_SECRET is not configured on production. Rejecting webhook request.');
-      return false;
+    if (process.env.NODE_ENV !== 'production' && process.env.ALLOW_UNSIGNED_WHATSAPP_WEBHOOK === 'true') {
+      return true;
     }
-    return true; // Allow local dev testing only
+    console.error('[WhatsApp Security] META_APP_SECRET is not configured. Rejecting webhook request.');
+    return false;
   }
   if (!signature || !signature.startsWith('sha256=')) return false;
 

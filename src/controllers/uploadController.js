@@ -1,5 +1,6 @@
 const { uploadBufferToR2, uploadBase64ToR2 } = require('../services/r2Service');
 const { validateFileBuffer, validateBase64Payload } = require('../middleware/fileSecurity');
+const { isOwnerAdmin } = require('../middleware/auth');
 
 /**
  * @desc    Upload file or image directly to Cloudflare R2 with strict security checks
@@ -114,7 +115,7 @@ const handleFileServe = async (req, res) => {
           audience: 'securekaro-app'
         });
         if (decoded && decoded.id) {
-          const u = await User.findById(decoded.id).select('_id role isAdmin adminRole isSuspended tokenVersion phone isPhoneVerified');
+          const u = await User.findById(decoded.id).select('_id email isEmailVerified role isAdmin adminRole isSuspended tokenVersion phone isPhoneVerified');
           const tokenVer = decoded.tokenVersion !== undefined ? decoded.tokenVersion : decoded.v;
           if (u && !u.isSuspended && (tokenVer ?? 0) === (u.tokenVersion || 0)) {
             caller = u;
@@ -127,7 +128,7 @@ const handleFileServe = async (req, res) => {
       return res.status(401).json({ error: 'Authentication required to access uploaded files.' });
     }
 
-    const isAdmin = caller.role === 'Admin' || caller.role === 'super_admin' || caller.isAdmin === true || Boolean(caller.adminRole);
+    const isAdmin = isOwnerAdmin(caller);
     if (!isAdmin) {
       const escapedKey = safeKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const keyRegex = new RegExp(`(?:^|/)${escapedKey}$`);

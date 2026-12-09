@@ -170,22 +170,34 @@ const releaseEscrow = async (shipmentId, receiverId) => {
     for (const rtoShip of pendingRtos) {
       const pendingCharge = Number(rtoShip.undeliveredSupplierCharge) || Number(rtoShip.deliveryCharge) || 40;
       if (pendingCharge <= 0) {
-        rtoShip.rtoSettlementPending = false;
-        await rtoShip.save();
+        await Shipment.findOneAndUpdate(
+          { _id: rtoShip._id, senderId: shipment.senderId, status: 'Undelivered', rtoSettlementPending: true },
+          { $set: { rtoSettlementPending: false } }
+        );
         continue;
       }
       if (remainingPayout >= pendingCharge) {
+        // Atomically claim this pending RTO record so concurrent releases cannot double-deduct it
+        const claimedRto = await Shipment.findOneAndUpdate(
+          { _id: rtoShip._id, senderId: shipment.senderId, status: 'Undelivered', rtoSettlementPending: true },
+          {
+            $set: {
+              rtoSettlementPending: false,
+              courierChargeDeductedFrom: 'cod_remittance',
+              courierChargeStatus: 'Deducted',
+              rtoSettlementDeductedAt: new Date(),
+              rtoSettlementRecoveredInShipmentId: shipment.shipmentId
+            }
+          },
+          { new: true }
+        );
+        if (!claimedRto) continue;
+
         remainingPayout = parseFloat((remainingPayout - pendingCharge).toFixed(2));
         rtoDeductionAmount = parseFloat((rtoDeductionAmount + pendingCharge).toFixed(2));
-        rtoShip.rtoSettlementPending = false;
-        rtoShip.courierChargeDeductedFrom = 'cod_remittance';
-        rtoShip.courierChargeStatus = 'Deducted';
-        rtoShip.rtoSettlementDeductedAt = new Date();
-        rtoShip.rtoSettlementRecoveredInShipmentId = shipment.shipmentId;
-        await rtoShip.save();
         recoveredRtoShipments.push({
-          shipmentId: rtoShip.shipmentId,
-          awbCode: rtoShip.awbCode || 'N/A',
+          shipmentId: claimedRto.shipmentId,
+          awbCode: claimedRto.awbCode || 'N/A',
           amount: pendingCharge
         });
       } else {

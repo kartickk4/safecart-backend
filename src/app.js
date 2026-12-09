@@ -86,10 +86,18 @@ app.use((req, res, next) => {
   const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   if (forwardedProto === 'http') {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      const host = String(req.headers.host || '').replace(/[\r\n]/g, '');
-      if (host) {
-        return res.redirect(301, `https://${host}${req.originalUrl}`);
-      }
+      const rawHost = String(req.headers.host || '').replace(/[\r\n]/g, '').toLowerCase();
+      const hostname = rawHost.split(':')[0];
+      const allowedHosts = new Set([
+        'securekaro.in',
+        'www.securekaro.in',
+        'api.securekaro.in',
+        ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [process.env.RENDER_EXTERNAL_HOSTNAME.toLowerCase()] : [])
+      ]);
+      const safeHost = allowedHosts.has(hostname) || hostname.endsWith('.securekaro.in')
+        ? rawHost
+        : (process.env.RENDER_EXTERNAL_HOSTNAME || 'api.securekaro.in');
+      return res.redirect(301, `https://${safeHost}${req.originalUrl}`);
     }
     return res.status(403).json({ error: 'HTTPS is required in production.' });
   }
@@ -349,6 +357,7 @@ const preserveRawBody = (req, res, buf) => {
   req.rawBody = buf;
 };
 const MEDIA_UPLOAD_PREFIXES = [
+  '/api/v1/upload',
   '/api/v1/uploads',
   '/api/v1/claims',
   '/api/v1/shipments',

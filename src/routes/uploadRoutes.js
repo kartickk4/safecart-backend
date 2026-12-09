@@ -54,6 +54,6 @@ router.post('/', uploadLimiter, protect, (req, res, next) => {
 }, handleFileUpload);
 
 // GET /api/v1/upload/file/* (authenticated streaming of R2 assets)
-router.get('/file/*', fileServeLimiter, handleFileServe);
+router.get('/file/*', fileServeLimiter, protect, handleFileServe);
 
 module.exports = router;

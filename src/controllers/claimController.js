@@ -2,6 +2,7 @@ const Claim = require('../models/Claim');
 const Shipment = require('../models/Shipment');
 const escrow = require('../services/escrow');
 const { createNotification } = require('../services/notification');
+const { isOwnerAdmin } = require('../middleware/auth');
 
 /**
  * Helper: Generate Claim ID in form CLM-XXXX-X
@@ -52,7 +53,7 @@ const fileClaim = async (req, res) => {
       (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
     );
 
-    const isClaimAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isClaimAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isClaimAdmin) {
       return res.status(403).json({ error: 'Not authorized to file a claim on this shipment' });
     }
@@ -177,7 +178,7 @@ const getClaimByShipmentId = async (req, res) => {
       (req.user.isPhoneVerified && isReceiverMatch(req.user.phone, shipment.receiverPhone))
     );
 
-    const isClaimAdmin = req.user.role === 'Admin' || req.user.role === 'super_admin' || req.user.isAdmin;
+    const isClaimAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isClaimAdmin) {
       return res.status(403).json({ error: 'Not authorized to view this claim' });
     }

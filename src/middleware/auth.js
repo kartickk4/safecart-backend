@@ -168,16 +168,15 @@ const optionalAuth = async (req, res, next) => {
 
 const PRIMARY_OWNER_ADMIN_EMAIL = 'kartickdas6289@gmail.com';
 
+const isOwnerAdmin = (user) => {
+  if (!user) return false;
+  const normalizedEmail = (user.email || '').toLowerCase().trim();
+  return normalizedEmail === PRIMARY_OWNER_ADMIN_EMAIL && user.isEmailVerified === true;
+};
+
 const admin = (req, res, next) => {
   // SECURITY: Strictly lock ALL administrative access to the primary owner's verified email only.
-  const normalizedEmail = (req.user?.email || '').toLowerCase().trim();
-  const isOwnerAdmin = Boolean(
-    req.user &&
-    normalizedEmail === PRIMARY_OWNER_ADMIN_EMAIL &&
-    req.user.isEmailVerified === true
-  );
-
-  if (isOwnerAdmin) {
+  if (isOwnerAdmin(req.user)) {
     req.user.isAdmin = true;
     req.user.adminRole = 'super_admin';
     return next();
@@ -257,4 +256,4 @@ const requireAdmin2FA = async (req, res, next) => {
   }
 };
 
-module.exports = { protect, optionalAuth, admin, requireAdmin2FA };
+module.exports = { protect, optionalAuth, admin, requireAdmin2FA, isOwnerAdmin };
