@@ -785,7 +785,9 @@ const forceReleaseEscrow = async (req, res) => {
           status: 'success',
           metadata: { shipmentId: shipment.shipmentId, reason }
         });
-      } catch (_) {}
+      } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
     }
 
     // If there were any active claims for this shipment, mark them resolved
@@ -928,7 +930,9 @@ const forceRefundEscrow = async (req, res) => {
           status: 'success',
           metadata: { shipmentId: shipment.shipmentId, reason }
         });
-      } catch (_) {}
+      } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
     }
 
     // Mark active claims as Approved for buyer
@@ -1155,7 +1159,9 @@ const resolveDispute = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1221,7 +1227,9 @@ const resolveDispute = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1287,7 +1295,9 @@ const resolveDispute = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
       }
 
       const receiverDoc = await findReceiver();
@@ -1310,7 +1320,9 @@ const resolveDispute = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1492,7 +1504,9 @@ const adjustWalletBalance = async (req, res) => {
         balanceAfter: newBalance,
         status: 'success'
       });
-    } catch (_) {}
+    } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
 
     await logAudit(req, 'WALLET_ADJUST', 'Wallet', updatedUser._id, {
       userEmail: updatedUser.email,
@@ -1784,7 +1798,9 @@ const cancelShipmentAdmin = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, reason }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
 
         if (Reward) {
           await Reward.create({
@@ -2194,7 +2210,9 @@ const overrideReturnStatus = async (req, res) => {
             status: 'success',
             metadata: { shipmentId: shipment.shipmentId, notes }
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
       }
     }
 
@@ -2666,7 +2684,9 @@ const adjustUserBalances = async (req, res) => {
           balanceAfter: newBalance,
           status: 'success'
         });
-      } catch (_) {}
+      } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
     }
 
     // Create Reward ledger entry if wallet or cashback adjusted
@@ -2886,7 +2906,9 @@ const processWithdrawal = async (req, res) => {
             balanceBefore: after - reward.amount,
             balanceAfter: after
           });
-        } catch (_) {}
+        } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
 
         await createNotification(
           reward.userId._id,
@@ -3650,7 +3672,9 @@ const reviewFullKyc = async (req, res) => {
           : `Your Normal (Full) KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
         decision === 'approve' ? 'confirmed' : 'alert'
       );
-    } catch (_) {}
+    } catch (nonFatalErr) {
+  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+}
 
     return res.json({
       success: true,

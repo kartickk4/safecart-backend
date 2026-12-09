@@ -92,6 +92,8 @@ app.use((req, res, next) => {
         'securekaro.in',
         'www.securekaro.in',
         'api.securekaro.in',
+        '127.0.0.1',
+        'localhost',
         ...(process.env.RENDER_EXTERNAL_HOSTNAME ? [process.env.RENDER_EXTERNAL_HOSTNAME.toLowerCase()] : [])
       ]);
       const safeHost = allowedHosts.has(hostname) || hostname.endsWith('.securekaro.in')

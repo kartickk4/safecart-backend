@@ -2219,14 +2219,9 @@ const confirmBulkBooking = async (req, res) => {
     const userId = req.user._id;
     const user = req.user;
 
-    const job = await BulkJob.findOneAndUpdate(
-      { jobId, userId, status: { $nin: ['processing', 'completed'] } },
-      { $set: { status: 'processing', processingStartedAt: new Date() } },
-      { new: true }
-    );
-    if (!job) {
-      const existing = await BulkJob.findOne({ jobId, userId }).select('status').lean();
-      if (!existing) return res.status(404).json({ error: 'Bulk job not found.' });
+    const job = await BulkJob.findOne({ jobId, userId });
+    if (!job) return res.status(404).json({ error: 'Bulk job not found.' });
+    if (job.status === 'processing' || job.status === 'completed') {
       return res.status(400).json({ error: 'This bulk job is already being processed or completed.' });
     }
 
@@ -2259,8 +2254,16 @@ const confirmBulkBooking = async (req, res) => {
       });
     }
 
-    // Processing state already atomically claimed above; launch in background (non-blocking)
-    processBulkRows(job, user).catch(err => console.error('[BULK JOB] Processing error:', err));
+    // Atomically claim the job only after all KYC/phone validations pass
+    const claimedJob = await BulkJob.findOneAndUpdate(
+      { jobId, userId, status: { $nin: ['processing', 'completed'] } },
+      { $set: { status: 'processing', processingStartedAt: new Date() } },
+      { new: true }
+    );
+    if (!claimedJob) {
+      return res.status(400).json({ error: 'This bulk job is already being processed or completed.' });
+    }
+    processBulkRows(claimedJob, user).catch(err => console.error('[BULK JOB] Processing error:', err));
 
     const toProcess = bookOnlyValid ? job.validRows : job.totalRows;
     res.json({
