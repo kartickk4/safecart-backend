@@ -370,6 +370,20 @@ const login = async (req, res) => {
       });
     }
 
+    // Demo account shortcut: ensure dedicated non-admin demo user exists with its fixed evaluator password
+    const DEMO_ACCOUNT_EMAIL = 'demo@securekaro.in';
+    const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || 'Demo@SecureKaro2026';
+    if (!isPhone && normalizedEmail === DEMO_ACCOUNT_EMAIL && password === DEMO_ACCOUNT_PASSWORD) {
+      const demoUser = await ensureDemoAccount();
+      _ipLockout?.recordSuccess(req);
+      const accessToken = generateAccessToken(demoUser);
+      setAuthCookie(res, accessToken);
+      return res.json({
+        accessToken,
+        user: formatUserResponse(demoUser)
+      });
+    }
+
     const userQuery = isPhone
       ? { phone: { $in: [rawInput, cleanPhone, `+91${cleanPhone}`] } }
       : { email: normalizedEmail };
@@ -1656,49 +1670,70 @@ const getMe = async (req, res) => {
   });
 };
 
+const DEMO_ACCOUNT_EMAIL = 'demo@securekaro.in';
+const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || 'Demo@SecureKaro2026';
+
+const ensureDemoAccount = async () => {
+  let user = await User.findOne({ email: DEMO_ACCOUNT_EMAIL, role: 'Supplier' }).select('+passwordHash');
+  const expectedHash = await bcrypt.hash(DEMO_ACCOUNT_PASSWORD, 10);
+
+  if (!user) {
+    user = await User.create({
+      email: DEMO_ACCOUNT_EMAIL,
+      passwordHash: expectedHash,
+      authProvider: 'local',
+      passwordSetByUser: true,
+      phone: '9999900001',
+      fullName: 'SecureKaro Demo Seller',
+      role: 'Supplier',
+      isAdmin: false,
+      isEmailVerified: true,
+      isPhoneVerified: true,
+      address: '100 Demo Business Park, Sector 5',
+      city: 'Kolkata',
+      state: 'West Bengal',
+      pincode: '700091',
+      pickupAddress: {
+        line1: '100 Demo Business Park, Sector 5',
+        city: 'Kolkata',
+        state: 'West Bengal',
+        pincode: '700091'
+      },
+      referralCode: 'DEMO' + crypto.randomBytes(3).toString('hex').toUpperCase(),
+      consentRecord: {
+        accepted: true,
+        version: '1.0',
+        acceptedAt: new Date()
+      }
+    });
+  } else {
+    let changed = false;
+    const passwordMatches = user.passwordHash ? await bcrypt.compare(DEMO_ACCOUNT_PASSWORD, user.passwordHash) : false;
+    if (!passwordMatches) {
+      user.passwordHash = expectedHash;
+      changed = true;
+    }
+    if (user.isAdmin) { user.isAdmin = false; changed = true; }
+    if (!user.passwordSetByUser) { user.passwordSetByUser = true; changed = true; }
+    if (user.authProvider !== 'local') { user.authProvider = 'local'; changed = true; }
+    if (!user.isEmailVerified) { user.isEmailVerified = true; changed = true; }
+    if (!user.isPhoneVerified) { user.isPhoneVerified = true; changed = true; }
+    if (user.failedLoginAttempts > 0 || user.lockUntil) {
+      user.failedLoginAttempts = 0;
+      user.lockUntil = null;
+      changed = true;
+    }
+    if (changed) await user.save();
+  }
+  return user;
+};
+
 // @desc    Sign in to dedicated non-admin Demo Supplier account (for reviewer/visitor evaluation)
 // @route   POST /api/v1/auth/demo-login
 // @access  Public (rate-limited)
 const demoLogin = async (req, res) => {
   try {
-    const demoEmail = 'demo@securekaro.in';
-    let user = await User.findOne({ email: demoEmail, role: 'Supplier' });
-
-    if (!user) {
-      const crypto = require('crypto');
-      const randomPassword = crypto.randomBytes(32).toString('hex');
-      const passwordHash = await bcrypt.hash(randomPassword, 10);
-
-      user = await User.create({
-        email: demoEmail,
-        passwordHash,
-        phone: '9999900001',
-        fullName: 'SecureKaro Demo Seller',
-        role: 'Supplier',
-        isAdmin: false,
-        isEmailVerified: true,
-        isPhoneVerified: true,
-        address: '100 Demo Business Park, Sector 5',
-        city: 'Kolkata',
-        state: 'West Bengal',
-        pincode: '700091',
-        pickupAddress: {
-          line1: '100 Demo Business Park, Sector 5',
-          city: 'Kolkata',
-          state: 'West Bengal',
-          pincode: '700091'
-        },
-        referralCode: 'DEMO' + crypto.randomBytes(3).toString('hex').toUpperCase(),
-        consentRecord: {
-          accepted: true,
-          version: '1.0',
-          acceptedAt: new Date()
-        }
-      });
-    } else if (user.isAdmin) {
-      user.isAdmin = false;
-      await user.save();
-    }
+    const user = await ensureDemoAccount();
 
     const accessToken = generateAccessToken(user);
     setAuthCookie(res, accessToken);
