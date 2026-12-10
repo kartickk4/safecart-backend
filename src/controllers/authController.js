@@ -595,14 +595,15 @@ const sendOtp = async (req, res) => {
       attempts: 0
     });
 
-    try {
-      const smsPurpose = purpose === 'bank_verification' || purpose === 'bank_update'
-        ? 'BANK_DETAILS_UPDATE'
-        : (isVerificationOnly || purpose === 'phone_update' || purpose === 'update_phone' ? 'PHONE_UPDATE' : 'SIGNUP_AUTH');
-      await smsService.sendSmsOtp(normalizedPhone, otpCode, smsPurpose, { quotaChecked: true });
-    } catch (smsErr) {
-      console.warn('[SMS SERVICE Dispatch Warning]:', smsErr.message);
-    }
+    const smsPurpose = purpose === 'bank_verification' || purpose === 'bank_update'
+      ? 'BANK_DETAILS_UPDATE'
+      : (isVerificationOnly || purpose === 'phone_update' || purpose === 'update_phone' ? 'PHONE_UPDATE' : 'SIGNUP_AUTH');
+
+    // Dispatch SMS asynchronously after OTP is saved so the client advances immediately without waiting 10s+ for carrier APIs
+    setImmediate(() => {
+      smsService.sendSmsOtp(normalizedPhone, otpCode, smsPurpose, { quotaChecked: true })
+        .catch((smsErr) => console.warn('[SMS SERVICE Dispatch Warning]:', smsErr.message));
+    });
 
     res.json({
       message: `Verification code sent to ${normalizedPhone} (${role} Portal). Valid for 3 minutes.`
