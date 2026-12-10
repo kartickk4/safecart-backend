@@ -3446,7 +3446,10 @@ const getPendingFullKyc = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
     const users = await User.find({
-      kycFullStatus: 'pending_review',
+      $or: [
+        { kycFullStatus: 'pending_review' },
+        { kycStatus: 'pending_review' }
+      ],
       isDeleted: { $ne: true }
     })
       .select(
@@ -3596,8 +3599,10 @@ const reviewFullKyc = async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.kycFullStatus !== 'pending_review') {
-      return res.status(400).json({ error: 'User does not have a pending Normal KYC review.' });
+    const hasPendingFull = user.kycFullStatus === 'pending_review';
+    const hasPendingInstant = user.kycStatus === 'pending_review';
+    if (!hasPendingFull && !hasPendingInstant) {
+      return res.status(400).json({ error: 'User does not have a pending KYC review.' });
     }
 
     const docsToDelete = [
@@ -3611,19 +3616,32 @@ const reviewFullKyc = async (req, res) => {
     user.kycFullReviewedBy = req.user?._id || null;
 
     if (decision === 'approve') {
-      user.kycTier = 'full';
-      user.kycFullStatus = 'approved';
-      user.kycFullReviewReason = '';
-      if (user.kycStatus !== 'verified') {
+      if (hasPendingFull) {
+        user.kycTier = 'full';
+        user.kycFullStatus = 'approved';
+        user.kycFullReviewReason = '';
+        if (user.kycStatus !== 'verified') {
+          user.kycStatus = 'verified';
+        }
+      } else {
         user.kycStatus = 'verified';
+        if (user.kycTier !== 'full') user.kycTier = 'instant';
+        user.kycVerifiedAt = user.kycVerifiedAt || new Date();
+        user.kycFullReviewReason = '';
       }
     } else {
-      user.kycFullStatus = 'rejected';
-      user.kycFullReviewReason = cleanReason;
-      if (user.kycStatus === 'verified' && user.kycTier !== 'instant') {
-        user.kycTier = 'instant';
-      } else if (user.kycStatus !== 'verified') {
+      if (hasPendingFull) {
+        user.kycFullStatus = 'rejected';
+        user.kycFullReviewReason = cleanReason;
+        if (user.kycStatus === 'verified' && user.kycTier !== 'instant') {
+          user.kycTier = 'instant';
+        } else if (user.kycStatus !== 'verified') {
+          user.kycTier = 'none';
+        }
+      } else {
+        user.kycStatus = 'rejected';
         user.kycTier = 'none';
+        user.kycFullReviewReason = cleanReason;
       }
     }
 
