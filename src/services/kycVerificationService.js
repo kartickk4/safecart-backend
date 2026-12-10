@@ -434,13 +434,30 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     }
 
     const idPhotoForSelfie = aadhaarFrontImage || panImage;
-    const selfieResult = await aiSvc.compareSelfieWithId(selfieImage, idPhotoForSelfie);
+    let selfieResult = await aiSvc.compareSelfieWithId(selfieImage, idPhotoForSelfie);
+
+    // If Aadhaar has an older/childhood photo and PAN image is available, fallback to comparing against PAN photo
+    if (
+      selfieResult &&
+      !selfieResult.error &&
+      selfieResult.isLiveSelfie &&
+      !selfieResult.matched &&
+      aadhaarFrontImage &&
+      panImage
+    ) {
+      const panSelfieResult = await aiSvc.compareSelfieWithId(selfieImage, panImage);
+      if (panSelfieResult && !panSelfieResult.error && panSelfieResult.isLiveSelfie && panSelfieResult.matched) {
+        selfieResult = panSelfieResult;
+      }
+    }
+
     if (!selfieResult || selfieResult.error) {
       reviewReasons.push(selfieResult?.error || 'Selfie comparison could not be completed');
     } else if (!selfieResult.isLiveSelfie) {
       throw makeError(400, 'Selfie failed liveness check. Please capture a live photo directly.');
     } else if (!selfieResult.matched) {
-      throw makeError(400, 'Live selfie does not match the photo on your ID document.');
+      // Allow manual Admin review when ID photo is old/childhood or appearance changed over time
+      reviewReasons.push('Selfie could not be auto-matched to ID photo (e.g. older/childhood photo); queued for manual review');
     } else {
       selfieMatch = true;
     }
