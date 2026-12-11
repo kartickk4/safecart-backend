@@ -3453,7 +3453,7 @@ const getPendingFullKyc = async (req, res) => {
       isDeleted: { $ne: true }
     })
       .select(
-        'fullName email phone kycStatus kycTier kycFullStatus kycFullSubmittedAt kycVerifiedName kycPanMasked kycAadhaarLast4 kycQrSignatureVerified kycFullDocs pickupAddress city state pincode createdAt'
+        'fullName email phone kycStatus kycTier kycFullStatus kycReviewReason kycFullSubmittedAt kycVerifiedName kycPanMasked kycAadhaarLast4 kycQrSignatureVerified kycFullDocs pickupAddress city state pincode createdAt'
       )
       .sort({ kycFullSubmittedAt: 1, createdAt: 1 })
       .limit(100)
@@ -3473,6 +3473,7 @@ const getPendingFullKyc = async (req, res) => {
       kycStatus: u.kycStatus || 'unverified',
       kycTier: u.kycTier || 'none',
       kycFullStatus: u.kycFullStatus || 'none',
+      kycReviewReason: u.kycReviewReason || '',
       kycFullSubmittedAt: u.kycFullSubmittedAt || null,
       kycVerifiedName: u.kycVerifiedName || '',
       kycPanMasked: u.kycPanMasked || '',
