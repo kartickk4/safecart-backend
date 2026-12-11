@@ -153,6 +153,11 @@ const UserSchema = new mongoose.Schema({
     default: 0
     // Total referral credits redeemed against Pro plan purchases
   },
+  referralRewardGranted: {
+    type: Boolean,
+    default: false
+    // Atomic one-time lock so a referred user can trigger the referrer reward at most once
+  },
   role: { 
     type: String, 
     enum: ['User', 'Supplier', 'Receiver', 'Admin', 'super_admin'], 

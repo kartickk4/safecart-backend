@@ -416,28 +416,65 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   }
 
   // \u2500\u2500 Refer & Earn: Credit referrer \u20b940 on referred seller's FIRST delivery \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-  if (sender && sender.referredBy) {
-    try {
-      // Count shipments this seller has previously had released (excluding this one)
-      const prevReleasedCount = await Shipment.countDocuments({
-        senderId: sender._id,
-        status: 'Released',
-        _id: { $ne: shipment._id }
-      });
+  const senderPhone10 = String(sender?.phone || '').replace(/\D/g, '').slice(-10);
+  const receiverPhone10 = String(shipment?.receiverPhone || '').replace(/\D/g, '').slice(-10);
+  const isSelfDeliveryOrder = Boolean(senderPhone10.length === 10 && senderPhone10 === receiverPhone10) ||
+    Boolean(receiver && sender && receiver._id.toString() === sender._id.toString());
 
-      if (prevReleasedCount === 0) {
-        // This is the referred seller's FIRST ever delivered & released shipment
+  if (
+    sender &&
+    sender.referredBy &&
+    !sender.referralRewardGranted &&
+    !isPaidOffline &&
+    !isSelfDeliveryOrder &&
+    Number(shipment.amount || 0) >= 100 &&
+    sender.kycStatus === 'verified'
+  ) {
+    try {
+      // Atomically lock this referred user (and siblings) so concurrent releases can never double-pay
+      const claimedSender = await User.findOneAndUpdate(
+        { _id: sender._id, referralRewardGranted: { $ne: true } },
+        { $set: { referralRewardGranted: true } },
+        { new: true }
+      );
+
+      if (claimedSender) {
+        if (sender.email) {
+          await User.updateMany(
+            { email: sender.email.toLowerCase().trim(), _id: { $ne: sender._id } },
+            { $set: { referralRewardGranted: true } }
+          );
+        }
+
         const referrer = await User.findById(sender.referredBy);
-        if (referrer) {
+        const sameIdentity = Boolean(
+          referrer && (
+            (sender.email && referrer.email && sender.email.toLowerCase().trim() === referrer.email.toLowerCase().trim()) ||
+            (sender.kycPanHash && referrer.kycPanHash && sender.kycPanHash === referrer.kycPanHash) ||
+            (sender.kycAadhaarHash && referrer.kycAadhaarHash && sender.kycAadhaarHash === referrer.kycAadhaarHash)
+          )
+        );
+
+        const priorReferralCount = referrer
+          ? await WalletTransaction.countDocuments({ userId: referrer._id, source: 'referral_reward' })
+          : 0;
+
+        if (
+          referrer &&
+          !referrer.isSuspended &&
+          String(referrer.email || '').toLowerCase().trim() !== 'demo@securekaro.in' &&
+          !sameIdentity &&
+          priorReferralCount < 50
+        ) {
           const REFERRAL_REWARD = 30;
+          // Credit walletBalance ONLY (never also increment referralCredits, which would double-pay in getReferralStats)
           const userBefore = await User.findOneAndUpdate(
             { _id: referrer._id },
-            { 
-              $inc: { 
+            {
+              $inc: {
                 walletBalance: REFERRAL_REWARD,
-                referralCredits: REFERRAL_REWARD,
                 totalReferralEarned: REFERRAL_REWARD
-              } 
+              }
             },
             { new: false }
           );
@@ -453,11 +490,14 @@ const releaseEscrow = async (shipmentId, receiverId) => {
               amount: REFERRAL_REWARD,
               balanceBefore: balBefore,
               balanceAfter: balAfter,
+              idempotencyKey: `REFERRAL_REWARD_${sender._id.toString()}`,
               description: `Referral Cash Reward: ${sender.fullName || 'Friend'} completed first shipment delivery`,
               referenceId: shipment.shipmentId
             });
           } catch (txErr) {
-            console.warn('[REFERRAL] WalletTransaction log error:', txErr.message);
+            if (txErr?.code !== 11000) {
+              console.warn('[REFERRAL] WalletTransaction log error:', txErr.message);
+            }
           }
 
           await createNotification(

@@ -5,6 +5,33 @@ const WalletTransaction = require('../models/WalletTransaction');
 const { createNotification } = require('./notification');
 const { getSellerDailyCashbackForOrder } = require('./cashbackTierService');
 
+const isEligibleForCashback = async (shipment, beneficiaryUser, sellerDoc = null) => {
+  if (!shipment || !beneficiaryUser) return false;
+  if (String(beneficiaryUser.email || '').toLowerCase().trim() === 'demo@securekaro.in') return false;
+  if (shipment.paymentMode === 'paid_offline' || Number(shipment.amount || 0) < 50) return false;
+
+  const rPhone = String(shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+  const bPhone = String(beneficiaryUser.phone || '').replace(/\D/g, '').slice(-10);
+  const sPhone = String(sellerDoc?.phone || '').replace(/\D/g, '').slice(-10);
+
+  if (shipment.senderId && shipment.receiverId && shipment.senderId.toString() === shipment.receiverId.toString()) {
+    return false;
+  }
+  if (sPhone.length === 10 && rPhone.length === 10 && sPhone === rPhone) {
+    return false;
+  }
+  if (sellerDoc && beneficiaryUser._id.toString() !== sellerDoc._id.toString() && bPhone.length === 10 && sPhone === bPhone) {
+    return false;
+  }
+
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const dailyCount = await Reward.countDocuments({
+    userId: beneficiaryUser._id,
+    createdAt: { $gte: since }
+  });
+  return dailyCount < 10;
+};
+
 const recordCashbackLedger = async ({
   userId,
   amount,
@@ -124,6 +151,10 @@ const grantSellerCashback = async (shipmentId) => {
     const seller = await User.findById(shipment.senderId);
     if (!seller) {
       console.warn(`[Reward Service] Seller ${shipment.senderId} not found`);
+      return null;
+    }
+
+    if (!(await isEligibleForCashback(shipment, seller, seller))) {
       return null;
     }
 
@@ -281,6 +312,11 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
     if (!receiver) {
       console.warn(`[Reward Service] Receiver ${receiverIdentifier} could not be resolved for prepayment cashback.`);
       return null;
+    }
+
+    const sellerForPrepay = shipment.senderId ? await User.findById(shipment.senderId).select('_id phone').lean() : null;
+    if (!(await isEligibleForCashback(shipment, receiver, sellerForPrepay))) {
+      return { eligible: false, reason: 'NOT_ELIGIBLE', amount: 0 };
     }
 
     // Check if buyer qualifies for Welcome / First-Order Cashback (₹50 for new buyers)
@@ -515,6 +551,11 @@ const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _opt
     if (!receiver) {
       console.log(`[Reward Service] Receiver ${receiverIdentifier} could not be resolved.`);
       return null;
+    }
+
+    const sellerForDelivery = shipment.senderId ? await User.findById(shipment.senderId).select('_id phone').lean() : null;
+    if (!(await isEligibleForCashback(shipment, receiver, sellerForDelivery))) {
+      return { eligible: false, reason: 'NOT_ELIGIBLE', amount: 0 };
     }
 
     const { amount: cashbackAmount, tier } = await generateDeliveryCashback();

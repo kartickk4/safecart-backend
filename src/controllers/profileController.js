@@ -1658,7 +1658,11 @@ const applyReferralCode = async (req, res) => {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    if (user.referredBy) {
+    if (String(user.email || '').toLowerCase().trim() === 'demo@securekaro.in') {
+      return res.status(403).json({ error: 'Demo account cannot apply referral codes.' });
+    }
+
+    if (user.referredBy || user.referralRewardGranted) {
       return res.status(400).json({ error: 'You have already applied a referral code to this account.' });
     }
 
@@ -1671,8 +1675,27 @@ const applyReferralCode = async (req, res) => {
       return res.status(404).json({ error: `Referral code "${cleanCode}" is invalid or does not exist.` });
     }
 
-    user.referredBy = referrer._id;
-    await user.save();
+    // Anti-self-referral & circular-referral protections
+    const normEmail = (v) => String(v || '').toLowerCase().trim();
+    const normPhone10 = (v) => String(v || '').replace(/\D/g, '').slice(-10);
+    const sameEmail = normEmail(user.email) && normEmail(user.email) === normEmail(referrer.email);
+    const samePhone = normPhone10(user.phone).length === 10 && normPhone10(user.phone) === normPhone10(referrer.phone);
+    const samePan = Boolean(user.kycPanHash && referrer.kycPanHash && user.kycPanHash === referrer.kycPanHash);
+    const sameAadhaar = Boolean(user.kycAadhaarHash && referrer.kycAadhaarHash && user.kycAadhaarHash === referrer.kycAadhaarHash);
+    const isCircular = Boolean(referrer.referredBy && referrer.referredBy.toString() === user._id.toString());
+
+    if (referrer._id.toString() === user._id.toString() || sameEmail || samePhone || samePan || sameAadhaar || isCircular) {
+      return res.status(400).json({ error: 'Self-referral or linked-account referral is not permitted.' });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: user._id, referredBy: null },
+      { $set: { referredBy: referrer._id } },
+      { new: true }
+    );
+    if (!updatedUser) {
+      return res.status(400).json({ error: 'You have already applied a referral code to this account.' });
+    }
 
     // Sync to sibling account if exists
     if (user.email) {
