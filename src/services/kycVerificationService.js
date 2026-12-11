@@ -235,6 +235,12 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   if (user.isPhoneVerified !== true || user.isEmailVerified !== true) {
     throw makeError(403, 'Both phone number and email address must be verified before KYC.');
   }
+  if (user.kycStatus === 'verified') {
+    throw makeError(409, 'Instant KYC is already verified for this account.');
+  }
+  if (user.kycStatus === 'pending_review') {
+    throw makeError(409, 'Your KYC submission is already pending admin review.');
+  }
 
   const {
     panNumber,
@@ -536,14 +542,27 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   if (!user.pincode) user.pincode = cleanPincode;
 
   // Store temporary private R2 review photos:
-  // - If pending_review: store all submitted docs for manual queue
-  // - If verified (Instant KYC auto-approved): store PAN + Live Selfie silently for Admin audit (auto-deleted on Approve/Reject)
+  // - If pending_review: store PAN + Live Selfie (+ Masked Aadhaar if masking succeeded)
+  // - If verified (Instant KYC auto-approved): store PAN + Live Selfie (+ Masked Aadhaar if masking succeeded) silently for Admin audit
+  const previousR2Keys = [
+    user.kycFullDocs?.panDocKey,
+    user.kycFullDocs?.businessDocKey,
+    user.kycFullDocs?.bankDocKey,
+    user.kycFullDocs?.selfieDocKey,
+    user.kycFullDocs?.maskedAadhaarDocKey,
+    user.kycInstantAuditDocs?.panDocKey,
+    user.kycInstantAuditDocs?.selfieDocKey,
+    user.kycInstantAuditDocs?.maskedAadhaarDocKey
+  ].filter(Boolean);
+  const newR2Keys = [];
+
   const r2Svc = deps.r2Service || require('./r2Service');
   if (r2Svc && typeof r2Svc.uploadBase64ToR2 === 'function') {
     const safeUpload = async (img) => {
       if (!img || typeof img !== 'string') return '';
       try {
         const up = await r2Svc.uploadBase64ToR2(img, 'kyc-review-docs');
+        if (up?.key) newR2Keys.push(up.key);
         return up?.key || '';
       } catch (upErr) {
         console.warn('[KYC] Optional R2 review upload skipped:', upErr.message);
@@ -551,9 +570,13 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       }
     };
 
+    const rawMasked = typeof maskedAadhaarImage === 'string' ? maskedAadhaarImage.trim() : '';
+    const rawFrontTrimmed = typeof aadhaarFrontImage === 'string' ? aadhaarFrontImage.trim() : '';
     const validMaskedAadhaar =
-      typeof maskedAadhaarImage === 'string' && /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(maskedAadhaarImage.trim())
-        ? maskedAadhaarImage.trim()
+      rawMasked &&
+      rawMasked !== rawFrontTrimmed &&
+      /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawMasked)
+        ? rawMasked
         : '';
 
     if (kycStatus === 'pending_review') {
@@ -565,12 +588,12 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       ]);
       if (panKey || selfieKey || maskedAadhaarKey) {
         user.kycFullDocs = {
-          panDocKey: panKey || user.kycFullDocs?.panDocKey || '',
+          panDocKey: panKey || '',
           businessDocKey: '',
           businessDocType: user.kycFullDocs?.businessDocType || '',
           bankDocKey: '',
-          selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || '',
-          maskedAadhaarDocKey: maskedAadhaarKey || user.kycFullDocs?.maskedAadhaarDocKey || ''
+          selfieDocKey: selfieKey || '',
+          maskedAadhaarDocKey: maskedAadhaarKey || ''
         };
       }
     } else if (kycStatus === 'verified') {
@@ -593,6 +616,14 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   }
 
   await user.save();
+
+  if (previousR2Keys.length > 0 && r2Svc && typeof r2Svc.deleteFromR2 === 'function') {
+    await Promise.allSettled(
+      previousR2Keys
+        .filter((k) => !newR2Keys.includes(k))
+        .map((k) => r2Svc.deleteFromR2(k))
+    );
+  }
 
   return {
     success: true,
