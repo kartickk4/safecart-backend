@@ -516,6 +516,38 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   };
   if (!user.pincode) user.pincode = cleanPincode;
 
+  // Store temporary private R2 review photos ONLY when queued for manual review (auto-deleted on Admin Approve/Reject)
+  if (kycStatus === 'pending_review') {
+    const r2Svc = deps.r2Service || require('./r2Service');
+    if (r2Svc && typeof r2Svc.uploadBase64ToR2 === 'function') {
+      const safeUpload = async (img) => {
+        if (!img || typeof img !== 'string') return '';
+        try {
+          const up = await r2Svc.uploadBase64ToR2(img, 'kyc-review-docs');
+          return up?.key || '';
+        } catch (upErr) {
+          console.warn('[KYC] Optional R2 review upload skipped:', upErr.message);
+          return '';
+        }
+      };
+      const [panKey, aadhaarFrontKey, aadhaarBackKey, selfieKey] = await Promise.all([
+        safeUpload(panImage),
+        safeUpload(aadhaarFrontImage),
+        safeUpload(aadhaarBackImage),
+        safeUpload(selfieImage)
+      ]);
+      if (panKey || aadhaarFrontKey || aadhaarBackKey || selfieKey) {
+        user.kycFullDocs = {
+          panDocKey: panKey || user.kycFullDocs?.panDocKey || '',
+          businessDocKey: aadhaarFrontKey || user.kycFullDocs?.businessDocKey || '',
+          businessDocType: user.kycFullDocs?.businessDocType || '',
+          bankDocKey: aadhaarBackKey || user.kycFullDocs?.bankDocKey || '',
+          selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || ''
+        };
+      }
+    }
+  }
+
   await user.save();
 
   return {
