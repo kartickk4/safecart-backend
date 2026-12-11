@@ -260,7 +260,8 @@ const UserSchema = new mongoose.Schema({
     businessDocKey: { type: String, default: '' },
     businessDocType: { type: String, enum: ['udyam', 'trade_licence', ''], default: '' },
     bankDocKey: { type: String, default: '' },
-    selfieDocKey: { type: String, default: '' }
+    selfieDocKey: { type: String, default: '' },
+    maskedAadhaarDocKey: { type: String, default: '' }
   },
   kycInstantAuditStatus: {
     type: String,
@@ -273,7 +274,8 @@ const UserSchema = new mongoose.Schema({
   },
   kycInstantAuditDocs: {
     panDocKey: { type: String, default: '' },
-    selfieDocKey: { type: String, default: '' }
+    selfieDocKey: { type: String, default: '' },
+    maskedAadhaarDocKey: { type: String, default: '' }
   },
   kycDpdpConsent: {
     consented: { type: Boolean, default: false },

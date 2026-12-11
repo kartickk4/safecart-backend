@@ -3488,7 +3488,8 @@ const getPendingFullKyc = async (req, res) => {
         businessDocKey: u.kycFullDocs?.businessDocKey || '',
         businessDocType: u.kycFullDocs?.businessDocType || '',
         bankDocKey: u.kycFullDocs?.bankDocKey || '',
-        selfieDocKey: u.kycFullDocs?.selfieDocKey || u.kycInstantAuditDocs?.selfieDocKey || ''
+        selfieDocKey: u.kycFullDocs?.selfieDocKey || u.kycInstantAuditDocs?.selfieDocKey || '',
+        maskedAadhaarDocKey: u.kycFullDocs?.maskedAadhaarDocKey || u.kycInstantAuditDocs?.maskedAadhaarDocKey || ''
       },
       pickupAddress: u.pickupAddress || null,
       city: u.city || '',
@@ -3521,9 +3522,9 @@ const getFullKycDocument = async (req, res) => {
       return res.status(400).json({ error: 'Invalid user ID' });
     }
 
-    const ALLOWED_DOC_FIELDS = ['panDocKey', 'businessDocKey', 'bankDocKey', 'selfieDocKey'];
+    const ALLOWED_DOC_FIELDS = ['panDocKey', 'businessDocKey', 'bankDocKey', 'selfieDocKey', 'maskedAadhaarDocKey'];
     if (!ALLOWED_DOC_FIELDS.includes(docField)) {
-      return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, bankDocKey, or selfieDocKey.' });
+      return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, bankDocKey, selfieDocKey, or maskedAadhaarDocKey.' });
     }
 
     const user = await User.findById(userId).select('kycFullDocs kycFullStatus kycInstantAuditDocs kycInstantAuditStatus').lean();
@@ -3615,8 +3616,10 @@ const reviewFullKyc = async (req, res) => {
       user.kycFullDocs?.businessDocKey,
       user.kycFullDocs?.bankDocKey,
       user.kycFullDocs?.selfieDocKey,
+      user.kycFullDocs?.maskedAadhaarDocKey,
       user.kycInstantAuditDocs?.panDocKey,
-      user.kycInstantAuditDocs?.selfieDocKey
+      user.kycInstantAuditDocs?.selfieDocKey,
+      user.kycInstantAuditDocs?.maskedAadhaarDocKey
     ].filter((k) => typeof k === 'string' && k.trim().length > 0);
 
     user.kycFullReviewedAt = new Date();
@@ -3669,11 +3672,13 @@ const reviewFullKyc = async (req, res) => {
       businessDocKey: '',
       businessDocType: user.kycFullDocs?.businessDocType || '',
       bankDocKey: '',
-      selfieDocKey: ''
+      selfieDocKey: '',
+      maskedAadhaarDocKey: ''
     };
     user.kycInstantAuditDocs = {
       panDocKey: '',
-      selfieDocKey: ''
+      selfieDocKey: '',
+      maskedAadhaarDocKey: ''
     };
 
     await user.save();
@@ -3795,8 +3800,10 @@ const revokeUserKyc = async (req, res) => {
       user.kycFullDocs?.businessDocKey,
       user.kycFullDocs?.bankDocKey,
       user.kycFullDocs?.selfieDocKey,
+      user.kycFullDocs?.maskedAadhaarDocKey,
       user.kycInstantAuditDocs?.panDocKey,
-      user.kycInstantAuditDocs?.selfieDocKey
+      user.kycInstantAuditDocs?.selfieDocKey,
+      user.kycInstantAuditDocs?.maskedAadhaarDocKey
     ].filter(Boolean);
 
     user.kycStatus = 'rejected';
@@ -3817,12 +3824,14 @@ const revokeUserKyc = async (req, res) => {
       businessDocKey: '',
       businessDocType: user.kycFullDocs?.businessDocType || '',
       bankDocKey: '',
-      selfieDocKey: ''
+      selfieDocKey: '',
+      maskedAadhaarDocKey: ''
     };
     user.kycInstantAuditStatus = 'none';
     user.kycInstantAuditDocs = {
       panDocKey: '',
-      selfieDocKey: ''
+      selfieDocKey: '',
+      maskedAadhaarDocKey: ''
     };
 
     await user.save();

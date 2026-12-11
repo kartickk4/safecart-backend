@@ -2217,7 +2217,9 @@ const precheckAadhaar = async (req, res, deps) => {
     extractedName: '',
     extractedDob: '',
     extractedGender: '',
+    extractedFatherName: '',
     extractedAddress: '',
+    maskBoxes: [],
     instruction: '',
     ...overrides
   });
@@ -2258,6 +2260,7 @@ const precheckAadhaar = async (req, res, deps) => {
       const extractedName = String(qrData.name || '').trim();
       const extractedDob = String(qrData.dob || '').trim();
       const extractedGender = String(qrData.gender || '').trim();
+      const extractedFatherName = String(qrData.careOf || '').trim();
       const extractedAddress = String(qrData.address || '').trim();
       const qrSignatureVerified = Boolean(qrData.signatureVerified);
 
@@ -2291,7 +2294,9 @@ const precheckAadhaar = async (req, res, deps) => {
         extractedName,
         extractedDob,
         extractedGender,
+        extractedFatherName,
         extractedAddress,
+        maskBoxes: [],
         instruction: qrSignatureVerified
           ? 'Aadhaar Secure QR decoded and UIDAI signature verified.'
           : 'Aadhaar Secure QR decoded. Please verify your details before continuing.'
@@ -2376,7 +2381,9 @@ const precheckAadhaar = async (req, res, deps) => {
     const extractedName = String(frontOcr.fullName || '').trim();
     const extractedDob = String(frontOcr.dob || '').trim();
     const extractedGender = String(frontOcr.gender || '').trim();
+    const extractedFatherName = String(backOcr.fatherName || frontOcr.fatherName || '').trim();
     const extractedAddress = String(backOcr.address || frontOcr.address || '').trim();
+    const maskBoxes = Array.isArray(frontOcr.maskBoxes) ? frontOcr.maskBoxes : [];
 
     if (ocrDigits.length >= 4 && ocrDigits.slice(-4) !== last4) {
       return res.json(emptyAadhaarResponse({
@@ -2398,7 +2405,9 @@ const precheckAadhaar = async (req, res, deps) => {
       extractedName,
       extractedDob,
       extractedGender,
+      extractedFatherName,
       extractedAddress,
+      maskBoxes,
       instruction: 'Aadhaar card photos are clear and match your entered Aadhaar number.'
     });
   } catch (error) {

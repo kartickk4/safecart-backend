@@ -106,7 +106,7 @@ async function extractOrderFromText(rawText) {
   if (!rawText || rawText.trim().length < 8) return null;
   if (!getApiKey()) return null;
 
-  const systemInstruction = 
+  const systemInstruction =
     "You are an expert Indian e-commerce logistics parser for SecureKaro.\n" +
     "Extract shipping and parcel details from unstructured messages, customer WhatsApp chats, or address blocks.\n" +
     "Return strict JSON matching this schema:\n" +
@@ -244,7 +244,7 @@ async function extractOrderFromImage(imageBase64, imageMimeType = 'image/jpeg') 
   // Basic sanity check on base64 content
   if (cleanBase64.length < 50) return null;
 
-  const systemInstruction = 
+  const systemInstruction =
     "You are an expert Indian logistics OCR parser for SecureKaro.\n" +
     "You are given an image that may contain an Indian customer address, handwritten paper slip/chit, WhatsApp chat screenshot, parcel label, or invoice.\n" +
     "Indian handwritten chits often have:\n" +
@@ -363,7 +363,8 @@ async function extractKycDocumentFromImage(imageBase64, docType = 'pan', imageMi
     '  "pincode": string or null (6-digit Indian PIN code),\n' +
     '  "isLikelyTampered": boolean (true if edited text, mismatched fonts, screen moire, or photoshopped overlay),\n' +
     '  "tamperSignals": string[],\n' +
-    '  "confidence": number (0.0 to 1.0)\n' +
+    '  "confidence": number (0.0 to 1.0),\n' +
+    '  "maskBoxes": [[ymin, xmin, ymax, xmax], ...] (ONLY for aadhaar_front: 0-1000 normalized bounding boxes covering ONLY the first 8 digits of every occurrence of the 12-digit Aadhaar number on the card, plus any visible QR code; leave the last 4 digits visible. Return [] if not aadhaar_front or if uncertain.)\n' +
     '}\n' +
     'If the image is blurry, unreadable, or not a valid Indian ID document, set isValidDocument: false.';
 
@@ -399,6 +400,19 @@ async function extractKycDocumentFromImage(imageBase64, docType = 'pan', imageMi
       if (parsed.pincode) {
         const pinMatch = String(parsed.pincode).match(/\b\d{6}\b/);
         parsed.pincode = pinMatch ? pinMatch[0] : null;
+      }
+      if (docType === 'aadhaar_front' && Array.isArray(parsed.maskBoxes)) {
+        parsed.maskBoxes = parsed.maskBoxes
+          .filter((b) => Array.isArray(b) && b.length === 4 && b.every((n) => typeof n === 'number' && Number.isFinite(n)))
+          .map(([ymin, xmin, ymax, xmax]) => [
+            Math.max(0, Math.min(1000, Math.round(ymin))),
+            Math.max(0, Math.min(1000, Math.round(xmin))),
+            Math.max(0, Math.min(1000, Math.round(ymax))),
+            Math.max(0, Math.min(1000, Math.round(xmax)))
+          ])
+          .filter(([ymin, xmin, ymax, xmax]) => ymax > ymin + 4 && xmax > xmin + 8 && (ymax - ymin) * (xmax - xmin) < 700000);
+      } else {
+        parsed.maskBoxes = [];
       }
       return { extracted: true, ...parsed };
     }

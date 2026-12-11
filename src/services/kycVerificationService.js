@@ -243,6 +243,7 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     aadhaarNumber,
     aadhaarFrontImage,
     aadhaarBackImage,
+    maskedAadhaarImage,
     selfieImage,
     pickupAddress,
     agreedToKycDpdpConsent,
@@ -550,31 +551,40 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       }
     };
 
+    const validMaskedAadhaar =
+      typeof maskedAadhaarImage === 'string' && /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(maskedAadhaarImage.trim())
+        ? maskedAadhaarImage.trim()
+        : '';
+
     if (kycStatus === 'pending_review') {
-      // Never upload Aadhaar photos to R2; send only PAN + Live Selfie for Admin review
-      const [panKey, selfieKey] = await Promise.all([
+      // Never upload raw Aadhaar photos to R2; send PAN + Live Selfie (+ Masked Aadhaar only if masking succeeded)
+      const [panKey, selfieKey, maskedAadhaarKey] = await Promise.all([
         safeUpload(panImage),
-        safeUpload(selfieImage)
+        safeUpload(selfieImage),
+        safeUpload(validMaskedAadhaar)
       ]);
-      if (panKey || selfieKey) {
+      if (panKey || selfieKey || maskedAadhaarKey) {
         user.kycFullDocs = {
           panDocKey: panKey || user.kycFullDocs?.panDocKey || '',
           businessDocKey: '',
           businessDocType: user.kycFullDocs?.businessDocType || '',
           bankDocKey: '',
-          selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || ''
+          selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || '',
+          maskedAadhaarDocKey: maskedAadhaarKey || user.kycFullDocs?.maskedAadhaarDocKey || ''
         };
       }
     } else if (kycStatus === 'verified') {
-      const [panKey, selfieKey] = await Promise.all([
+      const [panKey, selfieKey, maskedAadhaarKey] = await Promise.all([
         safeUpload(panImage),
-        safeUpload(selfieImage)
+        safeUpload(selfieImage),
+        safeUpload(validMaskedAadhaar)
       ]);
       user.kycInstantAuditStatus = 'pending_review';
       user.kycInstantAuditSubmittedAt = new Date();
       user.kycInstantAuditDocs = {
         panDocKey: panKey || '',
-        selfieDocKey: selfieKey || ''
+        selfieDocKey: selfieKey || '',
+        maskedAadhaarDocKey: maskedAadhaarKey || ''
       };
     }
   } else if (kycStatus === 'verified') {
@@ -695,12 +705,18 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
   const businessDocUri = normalizeKycDocumentDataUri(payload.businessDocImage, 'Udyam / Trade Licence photo');
   const bankDocUri = normalizeKycDocumentDataUri(payload.bankDocImage, 'Bank Passbook / Cancelled Cheque photo');
   const selfieDocUri = normalizeKycDocumentDataUri(payload.selfieDocImage || payload.selfieImage, 'Live face selfie');
+  const validMaskedAadhaar =
+    typeof payload.maskedAadhaarImage === 'string' &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(payload.maskedAadhaarImage.trim())
+      ? payload.maskedAadhaarImage.trim()
+      : '';
 
   const previousKeys = [
     user.kycFullDocs?.panDocKey,
     user.kycFullDocs?.businessDocKey,
     user.kycFullDocs?.bankDocKey,
-    user.kycFullDocs?.selfieDocKey
+    user.kycFullDocs?.selfieDocKey,
+    user.kycFullDocs?.maskedAadhaarDocKey
   ].filter(Boolean);
 
   const uploadedKeys = [];
@@ -721,6 +737,19 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
     if (!selfieUpload?.key) throw new Error('Failed to upload live face selfie to private storage.');
     uploadedKeys.push(selfieUpload.key);
 
+    let maskedAadhaarKey = '';
+    if (validMaskedAadhaar) {
+      try {
+        const maskedUpload = await r2Svc.uploadBase64ToR2(validMaskedAadhaar, 'kyc-review-docs');
+        if (maskedUpload?.key) {
+          maskedAadhaarKey = maskedUpload.key;
+          uploadedKeys.push(maskedAadhaarKey);
+        }
+      } catch (_maskedErr) {
+        // Optional masked Aadhaar upload failure must not block Full KYC submission
+      }
+    }
+
     user.kycFullStatus = 'pending_review';
     user.kycFullSubmittedAt = new Date();
     user.kycFullReviewedAt = null;
@@ -731,7 +760,8 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
       businessDocKey: businessUpload.key,
       businessDocType,
       bankDocKey: bankUpload.key,
-      selfieDocKey: selfieUpload.key
+      selfieDocKey: selfieUpload.key,
+      maskedAadhaarDocKey: maskedAadhaarKey
     };
     user.kycDpdpConsent = {
       consented: true,
