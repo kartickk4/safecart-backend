@@ -423,12 +423,13 @@ async function compareSelfieWithId(selfieBase64, idPhotoBase64, mimeTypes = {}) 
   }
 
   const systemInstruction =
-    'You are a strict biometric KYC face-matching and anti-spoofing verifier.\n' +
+    'You are a biometric KYC face-matching and anti-spoofing verifier for Indian government IDs.\n' +
     'Image 1 is a live selfie. Image 2 is an official government ID card (PAN or Aadhaar).\n' +
     'Compare the face in Image 1 with the portrait on Image 2, and check Image 1 for liveness (not a photo of a screen, printout, or mask).\n' +
+    'Important: Account for normal real-world differences on Indian ID cards—small or low-resolution printed ID portraits, wearing or removing eyeglasses, facial hair/hairstyle changes, camera angle, and indoor lighting differences. Set matched=true when facial bone structure, eyes, nose, and mouth proportions are consistent with the same person.\n' +
     'Return strict JSON:\n' +
     '{\n' +
-    '  "matched": boolean (true ONLY if clearly the same person),\n' +
+    '  "matched": boolean (true if facial identity is consistent with the same person),\n' +
     '  "confidence": number (0.0 to 1.0),\n' +
     '  "isLiveSelfie": boolean (false if photo of screen/paper/spoof),\n' +
     '  "spoofSignals": string[],\n' +
