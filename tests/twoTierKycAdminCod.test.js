@@ -47,7 +47,7 @@ function createMockRes() {
   return res;
 }
 
-describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
+describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Full KYC Review', () => {
   it('blocks COD on single shipment creation when kycTier is instant and returns requiresFullKyc: true', async () => {
     const req = {
       user: {
@@ -75,7 +75,7 @@ describe('Two-Tier KYC: COD vs Prepaid Gate & Admin Normal KYC Review', () => {
     assert.equal(res.body.code, 'FULL_KYC_REQUIRED_FOR_COD');
     assert.equal(
       res.body.error,
-      'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.'
+      'COD orders require Full KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Full KYC to unlock COD.'
     );
   });
 

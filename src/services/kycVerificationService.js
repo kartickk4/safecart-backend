@@ -551,18 +551,17 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     };
 
     if (kycStatus === 'pending_review') {
-      const [panKey, aadhaarFrontKey, aadhaarBackKey, selfieKey] = await Promise.all([
+      // Never upload Aadhaar photos to R2; send only PAN + Live Selfie for Admin review
+      const [panKey, selfieKey] = await Promise.all([
         safeUpload(panImage),
-        safeUpload(aadhaarFrontImage),
-        safeUpload(aadhaarBackImage),
         safeUpload(selfieImage)
       ]);
-      if (panKey || aadhaarFrontKey || aadhaarBackKey || selfieKey) {
+      if (panKey || selfieKey) {
         user.kycFullDocs = {
           panDocKey: panKey || user.kycFullDocs?.panDocKey || '',
-          businessDocKey: aadhaarFrontKey || user.kycFullDocs?.businessDocKey || '',
+          businessDocKey: '',
           businessDocType: user.kycFullDocs?.businessDocType || '',
-          bankDocKey: aadhaarBackKey || user.kycFullDocs?.bankDocKey || '',
+          bankDocKey: '',
           selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || ''
         };
       }
@@ -642,20 +641,20 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
   const r2Svc = deps.r2Service || r2Service;
 
   if (!user || !user._id) {
-    throw makeError(401, 'Authenticated user is required for Normal KYC submission.');
+    throw makeError(401, 'Authenticated user is required for Full KYC submission.');
   }
   if (user.isPhoneVerified !== true || user.isEmailVerified !== true) {
-    throw makeError(403, 'Both phone number and email address must be verified before Normal KYC.');
+    throw makeError(403, 'Both phone number and email address must be verified before Full KYC.');
   }
   if (payload.agreedToKycDpdpConsent !== true) {
-    throw makeError(400, 'Explicit DPDP Act 2023 consent (agreedToKycDpdpConsent: true) is required before submitting Normal KYC.');
+    throw makeError(400, 'Explicit DPDP Act 2023 consent (agreedToKycDpdpConsent: true) is required before submitting Full KYC.');
   }
 
   if (user.kycTier === 'full' && user.kycFullStatus === 'approved') {
-    throw makeError(409, 'Normal (Full) KYC is already approved for this account.');
+    throw makeError(409, 'Full KYC is already approved for this account.');
   }
   if (user.kycFullStatus === 'pending_review') {
-    throw makeError(409, 'Your Normal (Full) KYC submission is already pending admin review (Max 10-12 hrs).');
+    throw makeError(409, 'Your Full KYC submission is already pending admin review (Max 10-12 hrs).');
   }
 
   // Require Instant KYC verified first, or verify PAN/Aadhaar/Selfie in-memory if supplied
@@ -666,7 +665,7 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
       payload.selfieImage
     );
     if (!hasInstantPayload) {
-      throw makeError(403, 'Instant KYC (PAN, Aadhaar & Selfie) must be verified before submitting Normal (Full) KYC.', {
+      throw makeError(403, 'Instant KYC (PAN, Aadhaar & Selfie) must be verified before submitting Full KYC.', {
         requiresInstantKyc: true
       });
     }
@@ -765,7 +764,7 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
         business: true,
         bank: true
       },
-      message: 'Normal (Full) KYC documents submitted for admin review (Max 10-12 hrs).'
+      message: 'Full KYC documents submitted for admin review (Max 10-12 hrs).'
     };
   } catch (err) {
     if (uploadedKeys.length > 0 && typeof r2Svc.deleteFromR2 === 'function') {

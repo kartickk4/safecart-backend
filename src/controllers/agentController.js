@@ -1644,7 +1644,7 @@ const handleChat = async (req, res) => {
         }
 
         if ((data.paymentMode || 'prepaid').toLowerCase() === 'cod' && user.kycTier !== 'full') {
-          agentReply = `⚠️ *Normal (Full) KYC Required for COD*\n\nCOD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD, or switch this order to *Prepaid* by replying *"edit mode"*.`;
+          agentReply = `⚠️ *Full KYC Required for COD*\n\nCOD orders require Full KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Full KYC to unlock COD, or switch this order to *Prepaid* by replying *"edit mode"*.`;
           session.step = STEPS.CONFIRMATION;
           break;
         }
@@ -2246,7 +2246,7 @@ const confirmBulkBooking = async (req, res) => {
     const hasCodRows = rowsToProcess.some(r => String(r.paymentMode || '').trim().toLowerCase() === 'cod');
     if (hasCodRows && user.kycTier !== 'full') {
       return res.status(403).json({
-        error: 'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.',
+        error: 'COD orders require Full KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Full KYC to unlock COD.',
         code: 'FULL_KYC_REQUIRED_FOR_COD',
         requiresFullKyc: true,
         kycTier: user.kycTier || 'none',
@@ -2290,10 +2290,10 @@ async function processBulkRows(job, user) {
     const row = job.parsedRows[i];
     if (!row.isValid) { failCount++; continue; }
 
-    // Block COD rows in bulk if seller has not completed Normal (Full) KYC
+    // Block COD rows in bulk if seller has not completed Full KYC
     if (String(row.paymentMode || '').trim().toLowerCase() === 'cod' && user.kycTier !== 'full') {
       row.isValid = false;
-      row.errorReason = 'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.';
+      row.errorReason = 'COD orders require Full KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Full KYC to unlock COD.';
       failCount++;
       continue;
     }

@@ -1977,7 +1977,7 @@ const submitFullKyc = async (req, res, deps = {}) => {
     }
     if (req.user.isPhoneVerified !== true || req.user.isEmailVerified !== true) {
       return res.status(403).json({
-        error: 'Both phone number and email address must be verified before starting Normal KYC.'
+        error: 'Both phone number and email address must be verified before starting Full KYC.'
       });
     }
 
@@ -2002,7 +2002,7 @@ const submitFullKyc = async (req, res, deps = {}) => {
       });
     }
     console.error('Submit Full KYC Error:', error);
-    return res.status(500).json({ error: 'Failed to submit Normal KYC documents.' });
+    return res.status(500).json({ error: 'Failed to submit Full KYC documents.' });
   }
 };
 

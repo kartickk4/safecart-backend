@@ -441,7 +441,7 @@ const createShipment = async (req, res) => {
     const requestedPaymentMode = String(paymentMode || 'prepaid').trim().toLowerCase();
     if (requestedPaymentMode === 'cod' && sender.kycTier !== 'full') {
       return res.status(403).json({
-        error: 'COD orders require Normal (Full) KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Normal KYC to unlock COD.',
+        error: 'COD orders require Full KYC verification (Udyam/Trade Licence & Bank Passbook). Complete Full KYC to unlock COD.',
         code: 'FULL_KYC_REQUIRED_FOR_COD',
         requiresFullKyc: true,
         kycTier: sender.kycTier || 'none',

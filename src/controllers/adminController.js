@@ -3438,7 +3438,7 @@ const revokeUserSessions = async (req, res) => {
 };
 
 /**
- * @desc    List users with pending Normal (Full) KYC review (safe masked info + R2 doc keys)
+ * @desc    List users with pending Full KYC review (safe masked info + R2 doc keys)
  * @route   GET /api/v1/admin/kyc/pending
  * @access  Private (Admin)
  */
@@ -3504,7 +3504,7 @@ const getPendingFullKyc = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin getPendingFullKyc error:', error);
-    return res.status(500).json({ error: 'Failed to retrieve pending Normal KYC reviews' });
+    return res.status(500).json({ error: 'Failed to retrieve pending Full KYC reviews' });
   }
 };
 
@@ -3576,7 +3576,7 @@ const getFullKycDocument = async (req, res) => {
 };
 
 /**
- * @desc    Approve or Reject Normal (Full) KYC submission and delete temporary R2 review files
+ * @desc    Approve or Reject Full KYC submission and delete temporary R2 review files
  * @route   POST /api/v1/admin/kyc/:userId/review
  * @access  Private (Admin)
  */
@@ -3595,7 +3595,7 @@ const reviewFullKyc = async (req, res) => {
 
     const cleanReason = String(req.body?.reason || '').trim().slice(0, 500);
     if (decision === 'reject' && !cleanReason) {
-      return res.status(400).json({ error: 'A rejection reason is required when rejecting Normal KYC.' });
+      return res.status(400).json({ error: 'A rejection reason is required when rejecting Full KYC.' });
     }
 
     const user = await User.findById(userId);
@@ -3715,10 +3715,10 @@ const reviewFullKyc = async (req, res) => {
         await createNotification(
           user._id,
           decision === 'approve' ? '✅' : '⚠️',
-          decision === 'approve' ? 'Normal (Full) KYC Approved — COD Unlocked' : 'Normal (Full) KYC Rejected',
+          decision === 'approve' ? 'Full KYC Approved — COD Unlocked' : 'Full KYC Rejected',
           decision === 'approve'
             ? 'Your business & bank documents have been verified. Cash on Delivery (COD) shipments are now unlocked on your account.'
-            : `Your Normal (Full) KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
+            : `Your Full KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
           decision === 'approve' ? 'confirmed' : 'alert'
         );
       } catch (nonFatalErr) {
@@ -3730,8 +3730,8 @@ const reviewFullKyc = async (req, res) => {
       success: true,
       message:
         decision === 'approve'
-          ? 'Normal (Full) KYC approved. COD is now unlocked and temporary review documents have been deleted.'
-          : 'Normal (Full) KYC rejected and temporary review documents have been deleted.',
+          ? 'Full KYC approved. COD is now unlocked and temporary review documents have been deleted.'
+          : 'Full KYC rejected and temporary review documents have been deleted.',
       user: {
         _id: user._id,
         kycTier: user.kycTier,
@@ -3744,7 +3744,7 @@ const reviewFullKyc = async (req, res) => {
     });
   } catch (error) {
     console.error('Admin reviewFullKyc error:', error);
-    return res.status(500).json({ error: 'Failed to process Normal KYC review' });
+    return res.status(500).json({ error: 'Failed to process Full KYC review' });
   }
 };
 
