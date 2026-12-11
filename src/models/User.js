@@ -262,6 +262,19 @@ const UserSchema = new mongoose.Schema({
     bankDocKey: { type: String, default: '' },
     selfieDocKey: { type: String, default: '' }
   },
+  kycInstantAuditStatus: {
+    type: String,
+    enum: ['none', 'pending_review', 'approved', 'rejected'],
+    default: 'none'
+  },
+  kycInstantAuditSubmittedAt: {
+    type: Date,
+    default: null
+  },
+  kycInstantAuditDocs: {
+    panDocKey: { type: String, default: '' },
+    selfieDocKey: { type: String, default: '' }
+  },
   kycDpdpConsent: {
     consented: { type: Boolean, default: false },
     consentedAt: { type: Date, default: null },

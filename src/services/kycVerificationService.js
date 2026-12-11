@@ -128,6 +128,13 @@ function levenshtein(a, b) {
  * Fuzzy name matching across PAN, Aadhaar, and user profile.
  * Handles word-order differences and minor OCR typos.
  */
+function cleanFatherName(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/^(?:S\/O|D\/O|W\/O|C\/O|S\.O\.|D\.O\.|W\.O\.|C\.O\.|SON\s+OF|DAUGHTER\s+OF|WIFE\s+OF|CARE\s+OF)\s*[:.-]?\s*/i, '')
+    .trim();
+}
+
 function matchNames(nameA, nameB) {
   const tokensA = normalizeNameTokens(nameA);
   const tokensB = normalizeNameTokens(nameB);
@@ -380,9 +387,12 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   // 6. Gemini Vision OCR + Tamper + Selfie Match (fail-closed if vision unavailable or fails)
   let panOcr = null;
   let aadhaarOcr = null;
+  let aadhaarBackOcr = null;
   let nameMatch = matchNames(user.fullName, qrData ? qrData.name : user.fullName);
+  let fatherMatch = true;
   let dobMatch = true;
-  let selfieMatch = false;
+  let selfieLivenessOk = true;
+  let ocrCriticalOk = false;
 
   const visionAvailable = typeof aiSvc.hasVisionSupport === 'function' ? aiSvc.hasVisionSupport() : Boolean(process.env.GEMINI_API_KEY);
   if (!visionAvailable) {
@@ -416,6 +426,13 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       }
     }
 
+    if (!qrData && aadhaarBackImage && !aadhaarOcr?.fatherName) {
+      aadhaarBackOcr = await aiSvc.extractKycDocumentFromImage(aadhaarBackImage, 'aadhaar_back');
+      if (aadhaarBackOcr?.isLikelyTampered) {
+        throw makeError(400, 'Aadhaar back image flagged for potential tampering.');
+      }
+    }
+
     const aadhaarName = qrData?.name || aadhaarOcr?.fullName;
     if (aadhaarName) {
       const aadhaarNameCheck = matchNames(user.fullName, aadhaarName);
@@ -425,6 +442,17 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       nameMatch = aadhaarNameCheck;
     }
 
+    // Father's name cross-check between PAN and Aadhaar (QR careOf / front / back)
+    const panFather = cleanFatherName(panOcr?.fatherName);
+    const aadhaarFather = cleanFatherName(qrData?.careOf || aadhaarOcr?.fatherName || aadhaarBackOcr?.fatherName);
+    if (panFather && aadhaarFather) {
+      const fatherNameCheck = matchNames(panFather, aadhaarFather);
+      if (!fatherNameCheck.matched) {
+        throw makeError(400, "Father's name on PAN card does not match Aadhaar.");
+      }
+      fatherMatch = true;
+    }
+
     const aadhaarDob = qrData?.dob || aadhaarOcr?.dob;
     if (panOcr?.dob && aadhaarDob) {
       dobMatch = matchDob(panOcr.dob, aadhaarDob);
@@ -432,6 +460,8 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
         throw makeError(400, 'Date of birth on PAN card does not match Aadhaar.');
       }
     }
+
+    ocrCriticalOk = Boolean(panOcr?.extracted && panOcr?.isValidDocument) && Boolean(qrData || (aadhaarOcr?.extracted && aadhaarOcr?.isValidDocument));
 
     const idPhotoForSelfie = aadhaarFrontImage || panImage;
     let selfieResult = await aiSvc.compareSelfieWithId(selfieImage, idPhotoForSelfie);
@@ -451,38 +481,26 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       }
     }
 
-    if (!selfieResult || selfieResult.error) {
-      reviewReasons.push(selfieResult?.error || 'Selfie comparison could not be completed');
-    } else if (!selfieResult.isLiveSelfie) {
+    if (selfieResult && !selfieResult.error && !selfieResult.isLiveSelfie) {
+      selfieLivenessOk = false;
       throw makeError(400, 'Selfie failed liveness check. Please capture a live photo directly.');
-    } else if (!selfieResult.matched) {
-      // Allow manual Admin review when ID photo is old/childhood or appearance changed over time
-      reviewReasons.push('Selfie could not be auto-matched to ID photo (e.g. older/childhood photo); queued for manual review');
-    } else {
-      selfieMatch = true;
     }
   }
 
-  // 7. Determine fail-closed final KYC status & tier
+  // 7. Determine KYC status & tier:
+  // If profile name, PAN name, Aadhaar name, and father's name match (plus DOB & live selfie),
+  // approve Instant KYC immediately and send PAN + Selfie silently to Admin for post-approval review.
   let kycStatus;
   let kycTier;
 
-  if (qrData) {
-    if (qrSignatureVerified && reviewReasons.length === 0 && selfieMatch && dobMatch && nameMatch.matched) {
-      kycStatus = 'verified';
-      kycTier = user.kycTier === 'full' ? 'full' : 'instant';
-    } else {
-      kycStatus = 'pending_review';
-      kycTier = user.kycTier === 'full' ? 'full' : 'none';
-    }
+  const canAutoApproveInstant = ocrCriticalOk && nameMatch.matched && fatherMatch && dobMatch && selfieLivenessOk && (qrData ? qrSignatureVerified : true);
+
+  if (canAutoApproveInstant) {
+    kycStatus = 'verified';
+    kycTier = user.kycTier === 'full' ? 'full' : 'instant';
   } else {
-    if (reviewReasons.length === 0 && selfieMatch && dobMatch && nameMatch.matched) {
-      kycStatus = 'verified';
-      kycTier = user.kycTier === 'full' ? 'full' : 'instant';
-    } else {
-      kycStatus = 'pending_review';
-      kycTier = user.kycTier === 'full' ? 'full' : 'none';
-    }
+    kycStatus = 'pending_review';
+    kycTier = user.kycTier === 'full' ? 'full' : 'none';
   }
 
   const verifiedName = (qrData?.name || panOcr?.fullName || user.fullName || '').trim();
@@ -516,20 +534,23 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
   };
   if (!user.pincode) user.pincode = cleanPincode;
 
-  // Store temporary private R2 review photos ONLY when queued for manual review (auto-deleted on Admin Approve/Reject)
-  if (kycStatus === 'pending_review') {
-    const r2Svc = deps.r2Service || require('./r2Service');
-    if (r2Svc && typeof r2Svc.uploadBase64ToR2 === 'function') {
-      const safeUpload = async (img) => {
-        if (!img || typeof img !== 'string') return '';
-        try {
-          const up = await r2Svc.uploadBase64ToR2(img, 'kyc-review-docs');
-          return up?.key || '';
-        } catch (upErr) {
-          console.warn('[KYC] Optional R2 review upload skipped:', upErr.message);
-          return '';
-        }
-      };
+  // Store temporary private R2 review photos:
+  // - If pending_review: store all submitted docs for manual queue
+  // - If verified (Instant KYC auto-approved): store PAN + Live Selfie silently for Admin audit (auto-deleted on Approve/Reject)
+  const r2Svc = deps.r2Service || require('./r2Service');
+  if (r2Svc && typeof r2Svc.uploadBase64ToR2 === 'function') {
+    const safeUpload = async (img) => {
+      if (!img || typeof img !== 'string') return '';
+      try {
+        const up = await r2Svc.uploadBase64ToR2(img, 'kyc-review-docs');
+        return up?.key || '';
+      } catch (upErr) {
+        console.warn('[KYC] Optional R2 review upload skipped:', upErr.message);
+        return '';
+      }
+    };
+
+    if (kycStatus === 'pending_review') {
       const [panKey, aadhaarFrontKey, aadhaarBackKey, selfieKey] = await Promise.all([
         safeUpload(panImage),
         safeUpload(aadhaarFrontImage),
@@ -545,7 +566,21 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
           selfieDocKey: selfieKey || user.kycFullDocs?.selfieDocKey || ''
         };
       }
+    } else if (kycStatus === 'verified') {
+      const [panKey, selfieKey] = await Promise.all([
+        safeUpload(panImage),
+        safeUpload(selfieImage)
+      ]);
+      user.kycInstantAuditStatus = 'pending_review';
+      user.kycInstantAuditSubmittedAt = new Date();
+      user.kycInstantAuditDocs = {
+        panDocKey: panKey || '',
+        selfieDocKey: selfieKey || ''
+      };
     }
+  } else if (kycStatus === 'verified') {
+    user.kycInstantAuditStatus = 'pending_review';
+    user.kycInstantAuditSubmittedAt = new Date();
   }
 
   await user.save();
@@ -620,7 +655,7 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
     throw makeError(409, 'Normal (Full) KYC is already approved for this account.');
   }
   if (user.kycFullStatus === 'pending_review') {
-    throw makeError(409, 'Your Normal (Full) KYC submission is already pending admin review (up to 24 hours).');
+    throw makeError(409, 'Your Normal (Full) KYC submission is already pending admin review (Max 10-12 hrs).');
   }
 
   // Require Instant KYC verified first, or verify PAN/Aadhaar/Selfie in-memory if supplied
@@ -730,7 +765,7 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
         business: true,
         bank: true
       },
-      message: 'Normal (Full) KYC documents submitted for 24-hour admin review.'
+      message: 'Normal (Full) KYC documents submitted for admin review (Max 10-12 hrs).'
     };
   } catch (err) {
     if (uploadedKeys.length > 0 && typeof r2Svc.deleteFromR2 === 'function') {

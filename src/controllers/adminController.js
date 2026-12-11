@@ -3448,14 +3448,15 @@ const getPendingFullKyc = async (req, res) => {
     const users = await User.find({
       $or: [
         { kycFullStatus: 'pending_review' },
-        { kycStatus: 'pending_review' }
+        { kycStatus: 'pending_review' },
+        { kycInstantAuditStatus: 'pending_review' }
       ],
       isDeleted: { $ne: true }
     })
       .select(
-        'fullName email phone kycStatus kycTier kycFullStatus kycReviewReason kycFullSubmittedAt kycVerifiedName kycPanMasked kycAadhaarLast4 kycQrSignatureVerified kycFullDocs pickupAddress city state pincode createdAt'
+        'fullName email phone kycStatus kycTier kycFullStatus kycInstantAuditStatus kycInstantAuditSubmittedAt kycInstantAuditDocs kycReviewReason kycFullSubmittedAt kycVerifiedName kycPanMasked kycAadhaarLast4 kycQrSignatureVerified kycFullDocs pickupAddress city state pincode createdAt'
       )
-      .sort({ kycFullSubmittedAt: 1, createdAt: 1 })
+      .sort({ kycFullSubmittedAt: 1, kycInstantAuditSubmittedAt: 1, createdAt: 1 })
       .limit(100)
       .lean();
 
@@ -3473,19 +3474,21 @@ const getPendingFullKyc = async (req, res) => {
       kycStatus: u.kycStatus || 'unverified',
       kycTier: u.kycTier || 'none',
       kycFullStatus: u.kycFullStatus || 'none',
+      kycInstantAuditStatus: u.kycInstantAuditStatus || 'none',
+      kycInstantAuditSubmittedAt: u.kycInstantAuditSubmittedAt || null,
       kycReviewReason: u.kycReviewReason || '',
-      kycFullSubmittedAt: u.kycFullSubmittedAt || null,
+      kycFullSubmittedAt: u.kycFullSubmittedAt || u.kycInstantAuditSubmittedAt || null,
       kycVerifiedName: u.kycVerifiedName || '',
       kycPanMasked: u.kycPanMasked || '',
       kycAadhaarLast4: u.kycAadhaarLast4 || '',
       kycQrSignatureVerified: Boolean(u.kycQrSignatureVerified),
       businessDocType: u.kycFullDocs?.businessDocType || '',
       kycFullDocs: {
-        panDocKey: u.kycFullDocs?.panDocKey || '',
+        panDocKey: u.kycFullDocs?.panDocKey || u.kycInstantAuditDocs?.panDocKey || '',
         businessDocKey: u.kycFullDocs?.businessDocKey || '',
         businessDocType: u.kycFullDocs?.businessDocType || '',
         bankDocKey: u.kycFullDocs?.bankDocKey || '',
-        selfieDocKey: u.kycFullDocs?.selfieDocKey || ''
+        selfieDocKey: u.kycFullDocs?.selfieDocKey || u.kycInstantAuditDocs?.selfieDocKey || ''
       },
       pickupAddress: u.pickupAddress || null,
       city: u.city || '',
@@ -3523,12 +3526,12 @@ const getFullKycDocument = async (req, res) => {
       return res.status(400).json({ error: 'Invalid document field. Must be panDocKey, businessDocKey, bankDocKey, or selfieDocKey.' });
     }
 
-    const user = await User.findById(userId).select('kycFullDocs kycFullStatus').lean();
+    const user = await User.findById(userId).select('kycFullDocs kycFullStatus kycInstantAuditDocs kycInstantAuditStatus').lean();
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const key = user.kycFullDocs?.[docField];
+    const key = user.kycFullDocs?.[docField] || user.kycInstantAuditDocs?.[docField];
     if (!key || typeof key !== 'string' || !key.trim()) {
       return res.status(404).json({ error: 'Document not found or already deleted after review.' });
     }
@@ -3602,7 +3605,8 @@ const reviewFullKyc = async (req, res) => {
 
     const hasPendingFull = user.kycFullStatus === 'pending_review';
     const hasPendingInstant = user.kycStatus === 'pending_review';
-    if (!hasPendingFull && !hasPendingInstant) {
+    const hasPendingInstantAudit = user.kycInstantAuditStatus === 'pending_review';
+    if (!hasPendingFull && !hasPendingInstant && !hasPendingInstantAudit) {
       return res.status(400).json({ error: 'User does not have a pending KYC review.' });
     }
 
@@ -3610,11 +3614,15 @@ const reviewFullKyc = async (req, res) => {
       user.kycFullDocs?.panDocKey,
       user.kycFullDocs?.businessDocKey,
       user.kycFullDocs?.bankDocKey,
-      user.kycFullDocs?.selfieDocKey
+      user.kycFullDocs?.selfieDocKey,
+      user.kycInstantAuditDocs?.panDocKey,
+      user.kycInstantAuditDocs?.selfieDocKey
     ].filter((k) => typeof k === 'string' && k.trim().length > 0);
 
     user.kycFullReviewedAt = new Date();
     user.kycFullReviewedBy = req.user?._id || null;
+
+    const isSilentInstantAuditOnly = !hasPendingFull && !hasPendingInstant && hasPendingInstantAudit;
 
     if (decision === 'approve') {
       if (hasPendingFull) {
@@ -3624,11 +3632,14 @@ const reviewFullKyc = async (req, res) => {
         if (user.kycStatus !== 'verified') {
           user.kycStatus = 'verified';
         }
-      } else {
+      } else if (hasPendingInstant) {
         user.kycStatus = 'verified';
         if (user.kycTier !== 'full') user.kycTier = 'instant';
         user.kycVerifiedAt = user.kycVerifiedAt || new Date();
         user.kycFullReviewReason = '';
+      }
+      if (hasPendingInstantAudit) {
+        user.kycInstantAuditStatus = 'approved';
       }
     } else {
       if (hasPendingFull) {
@@ -3642,7 +3653,14 @@ const reviewFullKyc = async (req, res) => {
       } else {
         user.kycStatus = 'rejected';
         user.kycTier = 'none';
+        user.kycVerifiedAt = undefined;
+        user.kycPanHash = undefined;
+        user.kycAadhaarHash = undefined;
+        user.kycReviewReason = cleanReason;
         user.kycFullReviewReason = cleanReason;
+      }
+      if (hasPendingInstantAudit) {
+        user.kycInstantAuditStatus = 'rejected';
       }
     }
 
@@ -3651,6 +3669,10 @@ const reviewFullKyc = async (req, res) => {
       businessDocKey: '',
       businessDocType: user.kycFullDocs?.businessDocType || '',
       bankDocKey: '',
+      selfieDocKey: ''
+    };
+    user.kycInstantAuditDocs = {
+      panDocKey: '',
       selfieDocKey: ''
     };
 
@@ -3670,7 +3692,13 @@ const reviewFullKyc = async (req, res) => {
 
     await logAudit(
       req,
-      decision === 'approve' ? 'APPROVE_FULL_KYC' : 'REJECT_FULL_KYC',
+      isSilentInstantAuditOnly
+        ? decision === 'approve'
+          ? 'APPROVE_INSTANT_KYC_AUDIT'
+          : 'REJECT_INSTANT_KYC_AUDIT'
+        : decision === 'approve'
+        ? 'APPROVE_FULL_KYC'
+        : 'REJECT_FULL_KYC',
       'User',
       user._id,
       {
@@ -3681,19 +3709,22 @@ const reviewFullKyc = async (req, res) => {
       }
     );
 
-    try {
-      await createNotification(
-        user._id,
-        decision === 'approve' ? '✅' : '⚠️',
-        decision === 'approve' ? 'Normal (Full) KYC Approved — COD Unlocked' : 'Normal (Full) KYC Rejected',
-        decision === 'approve'
-          ? 'Your business & bank documents have been verified. Cash on Delivery (COD) shipments are now unlocked on your account.'
-          : `Your Normal (Full) KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
-        decision === 'approve' ? 'confirmed' : 'alert'
-      );
-    } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
+    // Silent Instant KYC audit does not notify the user; Normal/Pending KYC sends status notification
+    if (!isSilentInstantAuditOnly) {
+      try {
+        await createNotification(
+          user._id,
+          decision === 'approve' ? '✅' : '⚠️',
+          decision === 'approve' ? 'Normal (Full) KYC Approved — COD Unlocked' : 'Normal (Full) KYC Rejected',
+          decision === 'approve'
+            ? 'Your business & bank documents have been verified. Cash on Delivery (COD) shipments are now unlocked on your account.'
+            : `Your Normal (Full) KYC submission was rejected: ${cleanReason}. You may still book Prepaid shipments and resubmit clear documents.`,
+          decision === 'approve' ? 'confirmed' : 'alert'
+        );
+      } catch (nonFatalErr) {
+        console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+      }
+    }
 
     return res.json({
       success: true,
@@ -3763,7 +3794,9 @@ const revokeUserKyc = async (req, res) => {
       user.kycFullDocs?.panDocKey,
       user.kycFullDocs?.businessDocKey,
       user.kycFullDocs?.bankDocKey,
-      user.kycFullDocs?.selfieDocKey
+      user.kycFullDocs?.selfieDocKey,
+      user.kycInstantAuditDocs?.panDocKey,
+      user.kycInstantAuditDocs?.selfieDocKey
     ].filter(Boolean);
 
     user.kycStatus = 'rejected';
@@ -3784,6 +3817,11 @@ const revokeUserKyc = async (req, res) => {
       businessDocKey: '',
       businessDocType: user.kycFullDocs?.businessDocType || '',
       bankDocKey: '',
+      selfieDocKey: ''
+    };
+    user.kycInstantAuditStatus = 'none';
+    user.kycInstantAuditDocs = {
+      panDocKey: '',
       selfieDocKey: ''
     };
 
