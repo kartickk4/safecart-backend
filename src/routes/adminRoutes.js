@@ -51,6 +51,7 @@ router.get('/users/:id/transactions', adminController.getUserTransactions);
 router.get('/kyc/pending', adminController.getPendingFullKyc);
 router.get('/kyc/doc/:userId/:docField', adminController.getFullKycDocument);
 router.post('/kyc/:userId/review', adminController.reviewFullKyc);
+router.post('/kyc/:userId/revoke', adminController.revokeUserKyc);
 
 // Returns & Reverse Logistics
 router.get('/returns', adminController.getAllReturns);

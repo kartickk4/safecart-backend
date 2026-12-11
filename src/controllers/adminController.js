@@ -3718,6 +3718,128 @@ const reviewFullKyc = async (req, res) => {
 };
 
 /**
+ * @desc    Revoke a user's completed/active KYC and trigger Re-KYC
+ * @route   POST /api/v1/<admin-prefix>/kyc/:userId/revoke
+ * @access  Admin (super_admin, operations_admin)
+ */
+const revokeUserKyc = async (req, res) => {
+  try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin'])) return;
+
+    const { userId } = req.params;
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ error: 'Invalid user ID' });
+    }
+
+    const cleanReason = String(req.body?.reason || '').trim().slice(0, 500);
+    if (cleanReason.length < 3) {
+      return res.status(400).json({ error: 'A clear Re-KYC reason is required (at least 3 characters).' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const hasActiveKyc =
+      user.kycStatus === 'verified' ||
+      user.kycStatus === 'pending_review' ||
+      user.kycTier === 'instant' ||
+      user.kycTier === 'full' ||
+      user.kycFullStatus === 'approved' ||
+      user.kycFullStatus === 'pending_review';
+
+    if (!hasActiveKyc) {
+      return res.status(400).json({ error: 'User does not have an active or verified KYC to revoke.' });
+    }
+
+    const previousState = {
+      kycStatus: user.kycStatus,
+      kycTier: user.kycTier,
+      kycFullStatus: user.kycFullStatus
+    };
+
+    const docsToDelete = [
+      user.kycFullDocs?.panDocKey,
+      user.kycFullDocs?.businessDocKey,
+      user.kycFullDocs?.bankDocKey,
+      user.kycFullDocs?.selfieDocKey
+    ].filter(Boolean);
+
+    user.kycStatus = 'rejected';
+    user.kycTier = 'none';
+    user.kycVerifiedAt = undefined;
+    user.kycReviewReason = cleanReason;
+    user.kycPanHash = undefined;
+    user.kycAadhaarHash = undefined;
+
+    if (user.kycFullStatus && user.kycFullStatus !== 'none') {
+      user.kycFullStatus = 'rejected';
+    }
+    user.kycFullReviewReason = cleanReason;
+    user.kycFullReviewedAt = new Date();
+    user.kycFullReviewedBy = req.user.email || req.user._id?.toString() || 'admin';
+    user.kycFullDocs = {
+      panDocKey: '',
+      businessDocKey: '',
+      businessDocType: user.kycFullDocs?.businessDocType || '',
+      bankDocKey: '',
+      selfieDocKey: ''
+    };
+
+    await user.save();
+
+    const { deleteFromR2 } = require('../services/r2Service');
+    const r2Cleanup = { attempted: docsToDelete.length, deleted: 0, failedKeys: [] };
+    for (const key of docsToDelete) {
+      try {
+        await deleteFromR2(key);
+        r2Cleanup.deleted += 1;
+      } catch (r2Err) {
+        console.error(`[ADMIN KYC REVOKE] Failed to delete R2 key ${key}:`, r2Err.message);
+        r2Cleanup.failedKeys.push(key);
+      }
+    }
+
+    await logAudit(req, 'REVOKE_USER_KYC', 'User', user._id, {
+      reason: cleanReason,
+      previousState,
+      r2KeysDeleted: r2Cleanup.deleted,
+      r2FailedKeys: r2Cleanup.failedKeys
+    });
+
+    try {
+      await createNotification(
+        user._id,
+        '⚠️',
+        'KYC Revoked — Re-KYC Required',
+        `Your KYC verification was revoked by the compliance team: ${cleanReason}. Please complete Re-KYC from your dashboard to continue booking shipments.`,
+        'alert'
+      );
+    } catch (nonFatalErr) {
+      console.error('[ADMIN] Non-fatal notification failed:', nonFatalErr.message);
+    }
+
+    return res.json({
+      success: true,
+      message: 'User KYC revoked. Re-KYC has been triggered for this account.',
+      user: {
+        _id: user._id,
+        kycStatus: user.kycStatus,
+        kycTier: user.kycTier,
+        kycFullStatus: user.kycFullStatus,
+        kycReviewReason: user.kycReviewReason,
+        kycFullReviewReason: user.kycFullReviewReason
+      },
+      r2Cleanup
+    });
+  } catch (error) {
+    console.error('Admin revokeUserKyc error:', error);
+    return res.status(500).json({ error: 'Failed to revoke user KYC' });
+  }
+};
+
+/**
  * @desc    Get Support Tickets for Admin Operations / Support
  * @route   GET /api/v1/<admin-prefix>/support-tickets
  * @access  Admin (super_admin, operations_admin, support_admin)
@@ -3870,6 +3992,7 @@ module.exports = {
   getPendingFullKyc,
   getFullKycDocument,
   reviewFullKyc,
+  revokeUserKyc,
   getSupportTickets,
   updateSupportTicket
 };
