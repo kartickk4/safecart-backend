@@ -84,13 +84,15 @@ const freezeUserPayoutsOnDrift = async (user, ledgerCheck, req) => {
  * @route   POST /api/v1/wallet/create-order
  * @access  Private
  */
+const MIN_RECHARGE_AMOUNT = 200;
+
 const createRechargeOrder = async (req, res) => {
   try {
     const { amount, paymentMethod = 'upi' } = req.body;
     const numAmount = Number(amount);
 
-    if (!Number.isFinite(numAmount) || numAmount < 1) {
-      return res.status(400).json({ error: 'Minimum recharge amount is ₹1.' });
+    if (!Number.isFinite(numAmount) || numAmount < MIN_RECHARGE_AMOUNT) {
+      return res.status(400).json({ error: `Minimum recharge amount is ₹${MIN_RECHARGE_AMOUNT}.` });
     }
     if (numAmount > 100000) {
       return res.status(400).json({ error: 'Maximum single recharge limit is ₹1,00,000.' });
@@ -179,6 +181,9 @@ const verifyPayment = async (req, res) => {
     const numAmount = Number(amount);
     if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 100000) {
       return res.status(400).json({ error: 'Invalid payment amount.' });
+    }
+    if (numAmount < MIN_RECHARGE_AMOUNT) {
+      return res.status(400).json({ error: `Minimum recharge amount is ₹${MIN_RECHARGE_AMOUNT}.` });
     }
 
     if (!paymentId || typeof paymentId !== 'string' || !paymentId.trim()) {
