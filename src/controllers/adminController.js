@@ -3818,7 +3818,7 @@ const revokeUserKyc = async (req, res) => {
     }
     user.kycFullReviewReason = cleanReason;
     user.kycFullReviewedAt = new Date();
-    user.kycFullReviewedBy = req.user.email || req.user._id?.toString() || 'admin';
+    user.kycFullReviewedBy = req.user?._id || null;
     user.kycFullDocs = {
       panDocKey: '',
       businessDocKey: '',
