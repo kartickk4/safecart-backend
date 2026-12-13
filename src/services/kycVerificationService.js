@@ -489,7 +489,6 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
     }
 
     if (selfieResult && !selfieResult.error && !selfieResult.isLiveSelfie) {
-      selfieLivenessOk = false;
       throw makeError(400, 'Selfie failed liveness check. Please capture a live photo directly.');
     }
   }
@@ -643,7 +642,7 @@ async function verifyUserKyc({ user, payload = {}, deps = {} }) {
       qrSignatureVerified,
       nameMatchScore: nameMatch.score,
       dobMatch,
-      selfieMatch,
+      selfieMatch: selfieLivenessOk,
       addressValid: rtoReport.isValidPincode,
       rtoRiskLevel: rtoReport.riskLevel
     }
