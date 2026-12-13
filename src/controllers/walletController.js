@@ -89,10 +89,14 @@ const MIN_RECHARGE_AMOUNT = 200;
 const createRechargeOrder = async (req, res) => {
   try {
     const { amount, paymentMethod = 'upi' } = req.body;
-    const numAmount = Number(amount);
+    const rawAmount = Number(amount);
+    const numAmount = Math.round(rawAmount * 100) / 100;
 
-    if (!Number.isFinite(numAmount) || numAmount < MIN_RECHARGE_AMOUNT) {
+    if (!Number.isFinite(rawAmount) || numAmount < MIN_RECHARGE_AMOUNT) {
       return res.status(400).json({ error: `Minimum recharge amount is ₹${MIN_RECHARGE_AMOUNT}.` });
+    }
+    if (Math.abs(rawAmount - numAmount) > 0.0001) {
+      return res.status(400).json({ error: 'Recharge amount can have at most 2 decimal places.' });
     }
     if (numAmount > 100000) {
       return res.status(400).json({ error: 'Maximum single recharge limit is ₹1,00,000.' });
@@ -178,12 +182,16 @@ const verifyPayment = async (req, res) => {
       paymentMode = 'UPI'
     } = req.body;
 
-    const numAmount = Number(amount);
-    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 100000) {
+    const rawAmount = Number(amount);
+    const numAmount = Math.round(rawAmount * 100) / 100;
+    if (!Number.isFinite(rawAmount) || numAmount <= 0 || numAmount > 100000) {
       return res.status(400).json({ error: 'Invalid payment amount.' });
     }
     if (numAmount < MIN_RECHARGE_AMOUNT) {
       return res.status(400).json({ error: `Minimum recharge amount is ₹${MIN_RECHARGE_AMOUNT}.` });
+    }
+    if (Math.abs(rawAmount - numAmount) > 0.0001) {
+      return res.status(400).json({ error: 'Payment amount can have at most 2 decimal places.' });
     }
 
     if (!paymentId || typeof paymentId !== 'string' || !paymentId.trim()) {
@@ -317,7 +325,7 @@ const verifyPayment = async (req, res) => {
           gatewaySignature: signature || '',
           balanceBefore: 0,
           balanceAfter: 0,
-          status: 'pending',
+          status: 'processing',
           metadata: {
             paymentMode: effectivePaymentMode,
             rechargeAmount: numAmount,
@@ -358,7 +366,16 @@ const verifyPayment = async (req, res) => {
     transaction.balanceBefore = balanceBefore;
     transaction.balanceAfter = balanceAfter;
     transaction.status = 'success';
-    await transaction.save();
+    try {
+      await transaction.save();
+    } catch (saveErr) {
+      await User.updateOne({ _id: req.user._id }, { $inc: { walletBalance: -numAmount } });
+      await WalletTransaction.updateOne(
+        { _id: transaction._id, status: 'processing' },
+        { $set: { status: 'failed' } }
+      );
+      throw saveErr;
+    }
 
     console.log(`[Wallet] Seller ${user._id} recharged ₹${numAmount} (Total paid: ₹${calculatedTotal}). Balance: ₹${balanceBefore} -> ₹${balanceAfter}`);
 

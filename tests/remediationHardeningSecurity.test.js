@@ -890,3 +890,18 @@ test('20. adminController.forceRefundEscrow and cancelShipmentAdmin skip wallet 
     Notification.prototype.save = origNotifSave;
   }
 });
+
+test('21. walletController enforces minimum ₹200 recharge and 2-decimal precision on createRechargeOrder and verifyPayment', async () => {
+  const { createRechargeOrder, verifyPayment } = require('../src/controllers/walletController');
+  const user = { _id: '507f1f77bcf86cd799439011' };
+
+  for (const badAmount of [1, 100, 199.99, 200.123]) {
+    const resOrder = mockRes();
+    await createRechargeOrder({ user, body: { amount: badAmount, paymentMethod: 'upi' } }, resOrder);
+    assert.equal(resOrder.statusCode, 400, `createRechargeOrder must reject ${badAmount}`);
+
+    const resVerify = mockRes();
+    await verifyPayment({ user, body: { amount: badAmount, paymentId: 'PAY_TEST_MIN' } }, resVerify);
+    assert.equal(resVerify.statusCode, 400, `verifyPayment must reject ${badAmount}`);
+  }
+});
