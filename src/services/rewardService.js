@@ -319,8 +319,9 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
       return { eligible: false, reason: 'NOT_ELIGIBLE', amount: 0 };
     }
 
-    // Check if buyer qualifies for Welcome / First-Order Cashback (₹50 for new buyers)
+    // Check if buyer qualifies for Welcome / First-Order Cashback (₹50 for first 100 users only)
     let isFirstOrder = false;
+    let claimedWelcomeSlot = false;
     let cashbackAmount = 5;
     let rewardCategory = 'PREPAYMENT_REWARD';
     let rewardDescription = `🎉 ₹${cashbackAmount} Instant Cashback for paying via Payment Link on #${shipment.shipmentId}`;
@@ -331,8 +332,10 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
       const config = await SystemConfig.findOne({ configKey: 'GLOBAL_CONFIG' });
       const welcomeActive = config?.welcomeFirstOrderCashbackEnabled !== false;
       const welcomeAmt = config?.welcomeFirstOrderCashbackAmount !== undefined ? Number(config.welcomeFirstOrderCashbackAmount) : 50;
+      const welcomeMaxUsers = config?.welcomeFirstOrderMaxUsers !== undefined ? Number(config.welcomeFirstOrderMaxUsers) : 100;
+      const welcomeClaimedCount = Number(config?.welcomeFirstOrderClaimedCount || 0);
 
-      if (welcomeActive && welcomeAmt > 0) {
+      if (welcomeActive && welcomeAmt > 0 && welcomeClaimedCount < welcomeMaxUsers) {
         const existingWelcomeReward = await Reward.findOne({
           userId: receiver._id,
           category: 'WELCOME_FIRST_ORDER_CASHBACK'
@@ -349,12 +352,31 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
           });
 
           if (previousPaidCount === 0) {
-            isFirstOrder = true;
-            cashbackAmount = welcomeAmt;
-            rewardCategory = 'WELCOME_FIRST_ORDER_CASHBACK';
-            rewardDescription = `🎉 Welcome Offer: ₹${welcomeAmt} First-Order Cashback for your first purchase on #${shipment.shipmentId}`;
-            notifTitle = `🎉 Welcome Offer: ₹${welcomeAmt} First-Order Cashback Credited!`;
-            notifBody = `Welcome to SecureKaro! As a new buyer, you earned a special ₹${welcomeAmt} Welcome Cashback on your very first order #${shipment.shipmentId}. Your SecureKaro wallet balance is now ₹${(receiver.cashbackBalance || 0) + welcomeAmt}.`;
+            // Atomically claim 1 slot from the First 100 Users cap
+            const slotClaim = await SystemConfig.findOneAndUpdate(
+              {
+                configKey: 'GLOBAL_CONFIG',
+                welcomeFirstOrderCashbackEnabled: { $ne: false },
+                $expr: {
+                  $lt: [
+                    { $ifNull: ['$welcomeFirstOrderClaimedCount', 0] },
+                    { $ifNull: ['$welcomeFirstOrderMaxUsers', 100] }
+                  ]
+                }
+              },
+              { $inc: { welcomeFirstOrderClaimedCount: 1 } },
+              { new: true }
+            );
+
+            if (slotClaim) {
+              claimedWelcomeSlot = true;
+              isFirstOrder = true;
+              cashbackAmount = welcomeAmt;
+              rewardCategory = 'WELCOME_FIRST_ORDER_CASHBACK';
+              rewardDescription = `🎉 Welcome Offer (First ${welcomeMaxUsers} Users): ₹${welcomeAmt} First-Order Cashback on #${shipment.shipmentId}`;
+              notifTitle = `🎉 Welcome Offer: ₹${welcomeAmt} First-Order Cashback Credited!`;
+              notifBody = `Welcome to SecureKaro! You claimed one of the first ${welcomeMaxUsers} user slots and earned ₹${welcomeAmt} Welcome Cashback on order #${shipment.shipmentId}. Your SecureKaro wallet balance is now ₹${(receiver.cashbackBalance || 0) + welcomeAmt}.`;
+            }
           }
         }
       }
@@ -386,6 +408,12 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
         metadata: { category: rewardCategory, shipmentId: shipment.shipmentId }
       });
     } catch (dupErr) {
+      if (claimedWelcomeSlot) {
+        await SystemConfig.updateOne(
+          { configKey: 'GLOBAL_CONFIG', welcomeFirstOrderClaimedCount: { $gt: 0 } },
+          { $inc: { welcomeFirstOrderClaimedCount: -1 } }
+        ).catch(() => {});
+      }
       if (dupErr?.code === 11000) {
         const dupReward = await Reward.findOne({ shipmentId: shipment.shipmentId, category: { $in: ['PREPAYMENT_REWARD', 'WELCOME_FIRST_ORDER_CASHBACK'] } });
         return {

@@ -70,13 +70,24 @@ const SystemConfigSchema = new mongoose.Schema({
   },
   welcomeFirstOrderCashbackAmount: {
     type: Number,
-    default: 50, // Flat ₹50 Welcome Cashback for new buyers on 1st order
+    default: 50, // Flat ₹50 Welcome Cashback for first 100 users on 1st order
     min: 0,
     max: 1000
   },
   welcomeFirstOrderCashbackEnabled: {
     type: Boolean,
     default: true
+  },
+  welcomeFirstOrderMaxUsers: {
+    type: Number,
+    default: 100,
+    min: 0,
+    max: 100000
+  },
+  welcomeFirstOrderClaimedCount: {
+    type: Number,
+    default: 0,
+    min: 0
   },
   paymentLinkCashbackAmount: {
     type: Number,

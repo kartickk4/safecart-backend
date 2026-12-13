@@ -53,6 +53,7 @@ function loadMod(type, name) {
 const User = loadMod('models', 'User');
 const Shipment = loadMod('models', 'Shipment');
 const WalletTransaction = loadMod('models', 'WalletTransaction');
+const SystemConfig = loadMod('models', 'SystemConfig');
 const { maskBankDetails } = loadMod('utils', 'maskBankDetails');
 const kycVerificationService = loadMod('services', 'kycVerificationService');
 const aiRouterService = loadMod('services', 'aiRouterService');
@@ -126,6 +127,24 @@ const getProfile = async (req, res) => {
       userJson.hasPassword = hasUserSetPassword(pwdCheck);
     } catch {
       userJson.hasPassword = false;
+    }
+    try {
+      const sysConfig = await SystemConfig.findOne({ configKey: 'GLOBAL_CONFIG' })
+        .select('welcomeFirstOrderCashbackEnabled welcomeFirstOrderCashbackAmount welcomeFirstOrderMaxUsers welcomeFirstOrderClaimedCount')
+        .lean();
+      const maxUsers = sysConfig?.welcomeFirstOrderMaxUsers !== undefined ? Number(sysConfig.welcomeFirstOrderMaxUsers) : 100;
+      const claimedCount = Number(sysConfig?.welcomeFirstOrderClaimedCount || 0);
+      const amount = sysConfig?.welcomeFirstOrderCashbackAmount !== undefined ? Number(sysConfig.welcomeFirstOrderCashbackAmount) : 50;
+      const enabled = sysConfig?.welcomeFirstOrderCashbackEnabled !== false;
+      userJson.welcomeOffer = {
+        enabled,
+        amount,
+        maxUsers,
+        claimedCount,
+        remainingSlots: enabled ? Math.max(0, maxUsers - claimedCount) : 0
+      };
+    } catch {
+      userJson.welcomeOffer = { enabled: true, amount: 50, maxUsers: 100, claimedCount: 0, remainingSlots: 100 };
     }
     res.json(userJson);
   } catch (error) {
