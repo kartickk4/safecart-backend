@@ -736,7 +736,7 @@ const createShipment = async (req, res) => {
         codFeePaymentMethod = 'deduct_from_cod';
         codFeePaidAt = null;
         codFeeTransactionRef = '';
-      } else if (totalCodFees === 0) {
+      } else if (totalCodFees === 0 && availableWallet >= totalRequiredForWalletAdjust && availableWallet > 0) {
         codFeePaid = true;
         codFeePaymentMethod = 'welcome_offer';
         codFeePaidAt = new Date();
@@ -824,7 +824,7 @@ const createShipment = async (req, res) => {
       const totalRequiredForPrepaid = deliveryCharge + requiredReserve;
 
       if (!isPaidUpfront) {
-        if (deliveryCharge === 0) {
+        if (deliveryCharge === 0 && availableWallet >= totalRequiredForPrepaid && availableWallet > 0) {
           courierChargeDeducted = 0;
           courierChargeStatus = 'Deducted';
           courierChargeDeductedFrom = 'welcome_offer';
@@ -1151,8 +1151,15 @@ const createShipment = async (req, res) => {
 
     // 🎁 Stepped Daily Volume Seller Cashback (authoritative IST daily count, fixed floor ₹5)
     // Orders 1-10/day = ₹8 | Orders 11-25/day = ₹7 | Orders 26-50/day = ₹6 | Orders 51+/day = ₹5 (floor)
-    // Only credited immediately when shipping/COD charges are paid now; deferred to settlement if Deduct from Settlement.
-    const shippingChargesPaidNow = shipment.courierChargeStatus === 'Deducted' || shipment.codFeePaid === true;
+    // Only credited immediately when shipping/COD charges are actually paid (> ₹0) out of pocket now;
+    // never grant free cashback on ₹0 welcome-offer-covered shipments or deferred settlement deductions.
+    const shippingChargesPaidNow =
+      (shipment.courierChargeStatus === 'Deducted' &&
+        shipment.courierChargeDeductedFrom !== 'welcome_offer' &&
+        Number(shipment.courierChargeDeducted || 0) > 0) ||
+      (shipment.codFeePaid === true &&
+        shipment.codFeePaymentMethod !== 'welcome_offer' &&
+        Number(shipment.codUpfrontFee || 0) > 0);
     let cashbackDetails;
     try {
       cashbackDetails = await getSellerDailyCashbackForOrder({
