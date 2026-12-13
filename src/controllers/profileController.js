@@ -136,15 +136,38 @@ const getProfile = async (req, res) => {
       const claimedCount = Number(sysConfig?.welcomeFirstOrderClaimedCount || 0);
       const amount = sysConfig?.welcomeFirstOrderCashbackAmount !== undefined ? Number(sysConfig.welcomeFirstOrderCashbackAmount) : 50;
       const enabled = sysConfig?.welcomeFirstOrderCashbackEnabled !== false;
+      const remainingSlots = enabled ? Math.max(0, maxUsers - claimedCount) : 0;
+
+      let eligible = enabled && remainingSlots > 0 && !req.user.welcomeShippingDiscountClaimed && totalShipments === 0;
+      if (eligible) {
+        const sensitiveIds = await User.findById(req.user._id).select('phone kycPanHash kycAadhaarHash').lean();
+        const identityOr = [];
+        const tenPhone = String(sensitiveIds?.phone || '').replace(/\D/g, '').slice(-10);
+        if (tenPhone.length === 10) {
+          identityOr.push({ phone: { $in: [tenPhone, `+91${tenPhone}`, `91${tenPhone}`] } });
+        }
+        if (sensitiveIds?.kycPanHash) identityOr.push({ kycPanHash: sensitiveIds.kycPanHash });
+        if (sensitiveIds?.kycAadhaarHash) identityOr.push({ kycAadhaarHash: sensitiveIds.kycAadhaarHash });
+        if (identityOr.length > 0) {
+          const siblingClaimed = await User.findOne({
+            _id: { $ne: req.user._id },
+            welcomeShippingDiscountClaimed: true,
+            $or: identityOr
+          }).select('_id').lean();
+          if (siblingClaimed) eligible = false;
+        }
+      }
+
       userJson.welcomeOffer = {
         enabled,
         amount,
         maxUsers,
         claimedCount,
-        remainingSlots: enabled ? Math.max(0, maxUsers - claimedCount) : 0
+        remainingSlots,
+        eligible
       };
     } catch {
-      userJson.welcomeOffer = { enabled: true, amount: 50, maxUsers: 100, claimedCount: 0, remainingSlots: 100 };
+      userJson.welcomeOffer = { enabled: true, amount: 50, maxUsers: 100, claimedCount: 0, remainingSlots: 100, eligible: false };
     }
     res.json(userJson);
   } catch (error) {

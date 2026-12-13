@@ -1,6 +1,7 @@
 const Shipment = require('../models/Shipment');
 const CarrierJourney = require('../models/CarrierJourney');
 const User = require('../models/User');
+const SystemConfig = require('../models/SystemConfig');
 const carrierTracking = require('../services/carrierTracking');
 const escrow = require('../services/escrow');
 const phonepeService = require('../services/phonepeService');
@@ -402,6 +403,8 @@ const createShipment = async (req, res) => {
     isReverse: bodyIsReverse
   } = req.body;
 
+  let rollbackWelcomeShippingDiscount = null;
+
   // ── Security: clamp all client-supplied physical values to sane minimums ──
   // Prevents negative / zero weight attacks that could break carrier-rate maths.
   const bodyWeight = Math.max(0.1, parseFloat(_bodyWeight) || 0.5);
@@ -587,6 +590,91 @@ const createShipment = async (req, res) => {
     let courierChargeDeducted = 0;
     let courierChargeStatus = 'Pending';
     let courierChargeDeductedFrom = 'none';
+    let welcomeDiscountApplied = 0;
+    let claimedWelcomeDiscountSlot = false;
+
+    const tryClaimWelcomeShippingDiscount = async (rawFee) => {
+      if (isReverseShipment || rawFee <= 0 || sender.welcomeShippingDiscountClaimed === true) return 0;
+      const priorShipments = await Shipment.countDocuments({ senderId: sender._id });
+      if (priorShipments > 0) return 0;
+
+      // Multi-account Sybil check on phone, PAN hash, and Aadhaar hash
+      const sensitiveIds = await User.findById(sender._id).select('phone kycPanHash kycAadhaarHash').lean();
+      const identityOr = [];
+      const tenPhone = String(sensitiveIds?.phone || '').replace(/\D/g, '').slice(-10);
+      if (tenPhone.length === 10) {
+        identityOr.push({ phone: { $in: [tenPhone, `+91${tenPhone}`, `91${tenPhone}`] } });
+      }
+      if (sensitiveIds?.kycPanHash) identityOr.push({ kycPanHash: sensitiveIds.kycPanHash });
+      if (sensitiveIds?.kycAadhaarHash) identityOr.push({ kycAadhaarHash: sensitiveIds.kycAadhaarHash });
+      if (identityOr.length > 0) {
+        const siblingClaimed = await User.findOne({
+          _id: { $ne: sender._id },
+          welcomeShippingDiscountClaimed: true,
+          $or: identityOr
+        }).select('_id').lean();
+        if (siblingClaimed) return 0;
+      }
+
+      // Step 1: Atomic per-user lock (defeats concurrent double-spend race)
+      const lockedUser = await User.findOneAndUpdate(
+        { _id: sender._id, welcomeShippingDiscountClaimed: { $ne: true } },
+        {
+          $set: {
+            welcomeShippingDiscountClaimed: true,
+            welcomeShippingDiscountClaimedAt: new Date(),
+            welcomeShippingDiscountShipmentId: shipmentId
+          }
+        },
+        { new: true }
+      );
+      if (!lockedUser) return 0;
+
+      // Step 2: Atomic global First-100-Users slot increment
+      const slotClaim = await SystemConfig.findOneAndUpdate(
+        {
+          configKey: 'GLOBAL_CONFIG',
+          welcomeFirstOrderCashbackEnabled: { $ne: false },
+          $expr: {
+            $lt: [
+              { $ifNull: ['$welcomeFirstOrderClaimedCount', 0] },
+              { $ifNull: ['$welcomeFirstOrderMaxUsers', 100] }
+            ]
+          }
+        },
+        { $inc: { welcomeFirstOrderClaimedCount: 1 } },
+        { new: true }
+      );
+
+      if (!slotClaim) {
+        await User.updateOne(
+          { _id: sender._id, welcomeShippingDiscountShipmentId: shipmentId },
+          { $set: { welcomeShippingDiscountClaimed: false, welcomeShippingDiscountClaimedAt: null, welcomeShippingDiscountShipmentId: '' } }
+        ).catch(() => {});
+        return 0;
+      }
+
+      claimedWelcomeDiscountSlot = true;
+      const offerAmt = slotClaim.welcomeFirstOrderCashbackAmount !== undefined
+        ? Number(slotClaim.welcomeFirstOrderCashbackAmount)
+        : 50;
+      return Math.min(Math.max(0, offerAmt), rawFee);
+    };
+
+    rollbackWelcomeShippingDiscount = async () => {
+      if (!claimedWelcomeDiscountSlot) return;
+      claimedWelcomeDiscountSlot = false;
+      await Promise.allSettled([
+        User.updateOne(
+          { _id: sender._id, welcomeShippingDiscountShipmentId: shipmentId },
+          { $set: { welcomeShippingDiscountClaimed: false, welcomeShippingDiscountClaimedAt: null, welcomeShippingDiscountShipmentId: '' } }
+        ),
+        SystemConfig.updateOne(
+          { configKey: 'GLOBAL_CONFIG', welcomeFirstOrderClaimedCount: { $gt: 0 } },
+          { $inc: { welcomeFirstOrderClaimedCount: -1 } }
+        )
+      ]);
+    };
     const isDeductFromSettlement = req.body.deductFromSettlement === true ||
       req.body.rtoDeductFromSettlement === true ||
       req.body.codFeePaymentMethod === 'deduct_from_cod' ||
@@ -625,6 +713,13 @@ const createShipment = async (req, res) => {
       // Final safety: totalCodFees must be >= 0 (guards against any edge case)
       totalCodFees = Math.max(0, totalCodFees);
 
+      if (!isDeductFromSettlement) {
+        welcomeDiscountApplied = await tryClaimWelcomeShippingDiscount(totalCodFees);
+        if (welcomeDiscountApplied > 0) {
+          totalCodFees = Math.max(0, parseFloat((totalCodFees - welcomeDiscountApplied).toFixed(2)));
+        }
+      }
+
       const totalRequiredForWalletAdjust = totalCodFees + requiredReserve;
 
       if (isDeductFromSettlement) {
@@ -641,6 +736,11 @@ const createShipment = async (req, res) => {
         codFeePaymentMethod = 'deduct_from_cod';
         codFeePaidAt = null;
         codFeeTransactionRef = '';
+      } else if (totalCodFees === 0) {
+        codFeePaid = true;
+        codFeePaymentMethod = 'welcome_offer';
+        codFeePaidAt = new Date();
+        codFeeTransactionRef = 'WELCOME_' + Date.now();
       } else if (availableWallet >= totalRequiredForWalletAdjust) {
         // Atomic debit with $gte precondition to defeat concurrent TOCTOU double-spends
         const updatedSender = await User.findOneAndUpdate(
@@ -649,6 +749,7 @@ const createShipment = async (req, res) => {
           { new: true }
         );
         if (!updatedSender) {
+          await rollbackWelcomeShippingDiscount();
           const shortfall = Math.max(0, totalRequiredForWalletAdjust - availableWallet);
           return res.status(402).json({
             error: 'INSUFFICIENT_WALLET_BALANCE',
@@ -687,6 +788,7 @@ const createShipment = async (req, res) => {
           metadata: { shipmentId, deliveryCharge, codCharge, totalCodFees, requiredReserve }
         });
       } else {
+        await rollbackWelcomeShippingDiscount();
         // Charge + reserve > wallet balance: Supplier must pay or top up to cover fee + reserve
         const shortfall = Math.max(0, totalRequiredForWalletAdjust - availableWallet);
         return res.status(402).json({
@@ -715,10 +817,18 @@ const createShipment = async (req, res) => {
 
       // H-06: Never bypass wallet balance via unverified client request flags
       const isPaidUpfront = false;
+      welcomeDiscountApplied = await tryClaimWelcomeShippingDiscount(deliveryCharge);
+      if (welcomeDiscountApplied > 0) {
+        deliveryCharge = Math.max(0, parseFloat((deliveryCharge - welcomeDiscountApplied).toFixed(2)));
+      }
       const totalRequiredForPrepaid = deliveryCharge + requiredReserve;
 
       if (!isPaidUpfront) {
-        if (availableWallet >= totalRequiredForPrepaid) {
+        if (deliveryCharge === 0) {
+          courierChargeDeducted = 0;
+          courierChargeStatus = 'Deducted';
+          courierChargeDeductedFrom = 'welcome_offer';
+        } else if (availableWallet >= totalRequiredForPrepaid) {
           // Atomic debit with $gte precondition to defeat concurrent TOCTOU double-spends
           const updatedSender = await User.findOneAndUpdate(
             { _id: sender._id, walletBalance: { $gte: totalRequiredForPrepaid } },
@@ -726,6 +836,7 @@ const createShipment = async (req, res) => {
             { new: true }
           );
           if (!updatedSender) {
+            await rollbackWelcomeShippingDiscount();
             const shortfall = Math.max(0, totalRequiredForPrepaid - availableWallet);
             return res.status(402).json({
               error: 'INSUFFICIENT_WALLET_BALANCE',
@@ -763,6 +874,7 @@ const createShipment = async (req, res) => {
             metadata: { shipmentId, deliveryCharge, requiredReserve: 0, isReverse: isReverseShipment }
           });
         } else {
+          await rollbackWelcomeShippingDiscount();
           const shortfall = Math.max(0, totalRequiredForPrepaid - availableWallet);
           return res.status(402).json({
             error: 'INSUFFICIENT_WALLET_BALANCE',
@@ -1125,6 +1237,7 @@ const createShipment = async (req, res) => {
       codFeePaid: shipment.codFeePaid,
       codFeePaymentMethod: shipment.codFeePaymentMethod,
       walletBalanceRemaining: sender.walletBalance,
+      welcomeDiscountApplied,
       autoScheduledPickup: pickupSchedule,
       pickupToken: shipment.pickupToken,
       pickupSlot: shipment.pickupSlot,
@@ -1148,6 +1261,9 @@ const createShipment = async (req, res) => {
       }
     });
   } catch (error) {
+    if (typeof rollbackWelcomeShippingDiscount === 'function') {
+      await rollbackWelcomeShippingDiscount().catch(() => {});
+    }
     console.error('Create Shipment Error:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }

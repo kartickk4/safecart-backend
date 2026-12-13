@@ -341,6 +341,18 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  welcomeShippingDiscountClaimed: {
+    type: Boolean,
+    default: false
+  },
+  welcomeShippingDiscountClaimedAt: {
+    type: Date,
+    default: null
+  },
+  welcomeShippingDiscountShipmentId: {
+    type: String,
+    default: ''
+  },
   // ─── DPDP Act, 2023 Statutory Consent Audit Trail ─────────────────────────
   consentRecord: {
     consentVersion: { type: String, default: 'DPDP-2023-v1.0' },
