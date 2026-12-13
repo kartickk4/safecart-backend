@@ -332,7 +332,7 @@ const ShipmentSchema = new mongoose.Schema({
   },
   codFeePaymentMethod: {
     type: String,
-    enum: ['none', 'wallet_adjustment', 'online_gateway', 'paid_offline', 'deduct_from_cod', 'settlement_deduction'],
+    enum: ['none', 'wallet_adjustment', 'online_gateway', 'paid_offline', 'deduct_from_cod', 'settlement_deduction', 'welcome_offer'],
     default: 'none'
   },
   codFeePaidAt: {
@@ -565,7 +565,7 @@ const ShipmentSchema = new mongoose.Schema({
   },
   courierChargeDeductedFrom: {
     type: String,
-    enum: ['escrow_settlement', 'seller_wallet', 'cod_remittance', 'pending_recovery', 'none'],
+    enum: ['escrow_settlement', 'seller_wallet', 'cod_remittance', 'pending_recovery', 'welcome_offer', 'none'],
     default: 'none'
   },
   courierChargeStatus: {

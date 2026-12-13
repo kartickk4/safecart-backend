@@ -905,3 +905,19 @@ test('21. walletController enforces minimum ₹200 recharge and 2-decimal precis
     assert.equal(resVerify.statusCode, 400, `verifyPayment must reject ${badAmount}`);
   }
 });
+
+test('22. Shipment schema accepts welcome_offer on courierChargeDeductedFrom and codFeePaymentMethod', () => {
+  const Shipment = require('../src/models/Shipment');
+  const doc = new Shipment({
+    shipmentId: 'SPL-TEST-WLCM1',
+    senderId: '507f1f77bcf86cd799439011',
+    receiverName: 'Test Receiver',
+    receiverPhone: '9876543210',
+    description: 'Test Parcel',
+    amount: 500,
+    courierChargeDeductedFrom: 'welcome_offer',
+    codFeePaymentMethod: 'welcome_offer'
+  });
+  const err = doc.validateSync();
+  assert.equal(err, undefined, `Expected no validation error, got: ${err?.message}`);
+});
