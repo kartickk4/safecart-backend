@@ -379,14 +379,10 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
         });
       }
 
-      const comparisonText = comparison.length > 1 
-        ? `SecureKaro Hybrid Logistics Engine compared ${comparison.length} popular courier partners across Shiprocket & NimbusPost (Delhivery, Shadowfax, Ekart, Xpressbees, DTDC, BlueDart, Ecom Express). Lowest rate: ${assignedCarrierName} at ₹${assignedRate}.` 
-        : '';
-
       const milestoneStatus = isPickupConfirmed ? 'Pickup Scheduled' : 'Manifest Ready to Ship (Pickup Pending)';
       const milestoneDetail = isPickupConfirmed
-        ? `Confirmed ${assignedCarrierName} pickup for slot: ${pickupSlot}. ${comparisonText} Courier Reference: ${pickupToken}. Pickup Executive: ${executive.name} (${executive.phone}).`
-        : `Manifest generated on ${assignedCarrierName} network (AWB: ${shipment.awbCode || pickupToken}). Pickup not yet scheduled by courier partner. ${comparisonText}`;
+        ? `Confirmed ${assignedCarrierName} pickup for slot: ${pickupSlot}. Courier Reference: ${pickupToken}. Pickup Executive: ${executive.name} (${executive.phone}).`
+        : `Manifest generated on ${assignedCarrierName} network (AWB: ${shipment.awbCode || pickupToken}). Pickup not yet scheduled by courier partner.`;
 
       journey.milestones.push({
         status: milestoneStatus,
