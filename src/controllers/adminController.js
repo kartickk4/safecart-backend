@@ -3547,6 +3547,24 @@ const reviewFullKyc = async (req, res) => {
         if (user.kycStatus !== 'verified') {
           user.kycStatus = 'verified';
         }
+        // Automatically save verified Full KYC bank details to user.bankDetails for COD settlements
+        const pendingBank = user.kycFullDocs?.pendingBankDetails;
+        if (pendingBank && pendingBank.accountNumber && pendingBank.ifscCode) {
+          user.bankDetails = {
+            ...(user.bankDetails || {}),
+            accountHolderName: pendingBank.accountHolderName || user.kycVerifiedName || user.fullName || '',
+            accountNumber: pendingBank.accountNumber,
+            ifscCode: pendingBank.ifscCode,
+            bankName: pendingBank.bankName || user.bankDetails?.bankName || '',
+            upiId: user.bankDetails?.upiId || ''
+          };
+          user.kycFullDocs.pendingBankDetails = {
+            accountHolderName: '',
+            accountNumber: '',
+            ifscCode: '',
+            bankName: ''
+          };
+        }
       } else if (hasPendingInstant) {
         user.kycStatus = 'verified';
         if (user.kycTier !== 'full') user.kycTier = 'instant';

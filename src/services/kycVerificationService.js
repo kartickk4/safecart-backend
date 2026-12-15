@@ -731,6 +731,38 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
     throw makeError(400, "businessDocType must be either 'udyam' or 'trade_licence'.");
   }
 
+  // Validate bank account details for COD settlement auto-update upon Full KYC approval
+  let pendingBankDetails = { accountHolderName: '', accountNumber: '', ifscCode: '', bankName: '' };
+  if (payload.bankDetails && typeof payload.bankDetails === 'object') {
+    const accHolder = String(payload.bankDetails.accountHolderName || user.kycVerifiedName || user.fullName || '').trim();
+    const accNum = String(payload.bankDetails.accountNumber || '').replace(/\D/g, '').trim();
+    const ifsc = String(payload.bankDetails.ifscCode || '').toUpperCase().trim();
+    const bName = String(payload.bankDetails.bankName || '').trim();
+
+    if (!accNum || accNum.length < 6 || accNum.length > 20) {
+      throw makeError(400, 'Please enter a valid Bank Account Number (6–20 digits) matching your Passbook/Cheque.');
+    }
+    if (!ifsc || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+      throw makeError(400, 'Please enter a valid 11-character IFSC Code (e.g. HDFC0001234).');
+    }
+    if (!accHolder || accHolder.length < 2) {
+      throw makeError(400, 'Account Holder Name is required for Full KYC bank verification.');
+    }
+    const refName = user.kycVerifiedName || user.fullName || '';
+    if (refName) {
+      const nameCheck = matchNames(accHolder, refName);
+      if (!nameCheck.matched) {
+        throw makeError(400, `Account Holder Name ("${accHolder}") must match your KYC verified name ("${refName}").`);
+      }
+    }
+    pendingBankDetails = {
+      accountHolderName: accHolder,
+      accountNumber: accNum,
+      ifscCode: ifsc,
+      bankName: bName
+    };
+  }
+
   const panDocUri = normalizeKycDocumentDataUri(payload.panDocImage || payload.panImage, 'PAN card photo');
   const businessDocUri = normalizeKycDocumentDataUri(payload.businessDocImage, 'Udyam / Trade Licence photo');
   const bankDocUri = normalizeKycDocumentDataUri(payload.bankDocImage, 'Bank Passbook / Cancelled Cheque photo');
@@ -791,7 +823,8 @@ async function submitFullKyc({ user, payload = {}, deps = {} }) {
       businessDocType,
       bankDocKey: bankUpload.key,
       selfieDocKey: selfieUpload.key,
-      maskedAadhaarDocKey: maskedAadhaarKey
+      maskedAadhaarDocKey: maskedAadhaarKey,
+      pendingBankDetails
     };
     user.kycDpdpConsent = {
       consented: true,
