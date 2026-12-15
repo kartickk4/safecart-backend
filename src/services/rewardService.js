@@ -775,7 +775,11 @@ const computeSupplierWallet = async (userId) => {
  * - Buyers/Receivers: Must use Mobile App and minimum withdrawal is ₹50
  * - Suppliers: Can withdraw available parcel settlements via Bank or UPI
  */
-const withdrawCashback = async (userId, amount, method, payoutDetails, isMobileApp = false) => {
+const withdrawCashback = async () => {
+  throw new Error('CLOSED_WALLET_WITHDRAWAL_DISABLED: Wallet withdrawals are disabled. SecureKaro operates an RBI-compliant Closed Wallet.');
+};
+
+const _legacyWithdrawCashbackServiceDisabled = async (userId, amount, method, payoutDetails, isMobileApp = false) => {
   const user = await User.findById(userId);
   if (!user) {
     throw new Error('User not found');

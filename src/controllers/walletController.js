@@ -587,6 +587,14 @@ const getTransactions = async (req, res) => {
  * @access  Private (Buyer / Receiver role)
  */
 const withdrawCashback = async (req, res) => {
+  return res.status(403).json({
+    success: false,
+    code: 'CLOSED_WALLET_WITHDRAWAL_DISABLED',
+    error: 'Wallet withdrawals are disabled. SecureKaro operates an RBI-compliant Closed Wallet: wallet credits can only be used for courier bookings and services on SecureKaro. COD collections are settled directly to your verified bank account.'
+  });
+};
+
+const _legacyWithdrawCashbackDisabled = async (req, res) => {
   let lockToken = null;
   try {
     const { amount, upiId } = req.body;
@@ -912,6 +920,14 @@ const withdrawCashback = async (req, res) => {
  * @access  Private (Seller role)
  */
 const withdrawWallet = async (req, res) => {
+  return res.status(403).json({
+    success: false,
+    code: 'CLOSED_WALLET_WITHDRAWAL_DISABLED',
+    error: 'Wallet withdrawals are disabled. SecureKaro operates an RBI-compliant Closed Wallet: wallet credits can only be used for courier bookings and services on SecureKaro. COD collections are settled directly to your verified bank account.'
+  });
+};
+
+const _legacyWithdrawWalletDisabled = async (req, res) => {
   let lockToken = null;
   try {
     const { amount, upiId } = req.body;

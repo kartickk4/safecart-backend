@@ -63,27 +63,11 @@ const getRewardWallet = async (req, res) => {
  * @access  Private
  */
 const requestWithdrawal = async (req, res) => {
-  try {
-    const { amount, method, payoutDetails, upiId } = req.body;
-    const resolvedUpiId = String(upiId || payoutDetails?.upiId || '').trim();
-
-    if (!amount || (!method && !resolvedUpiId)) {
-      return res.status(400).json({ error: 'Please provide withdrawal amount and UPI ID' });
-    }
-    if (!resolvedUpiId) {
-      return res.status(400).json({
-        error: 'Direct bank withdrawals via legacy rewards endpoint are disabled. Please use Wallet Payouts with a verified UPI ID.'
-      });
-    }
-
-    // Delegate to hardened walletController.withdrawCashback (enforces lock, payoutsFrozen, cooling-off, velocity, and ledger parity)
-    req.body.upiId = resolvedUpiId;
-    const { withdrawCashback } = require('./walletController');
-    return withdrawCashback(req, res);
-  } catch (error) {
-    console.error('Request Withdrawal Error:', error.message);
-    res.status(500).json({ error: 'Failed to process withdrawal' });
-  }
+  return res.status(403).json({
+    success: false,
+    code: 'CLOSED_WALLET_WITHDRAWAL_DISABLED',
+    error: 'Wallet withdrawals are disabled. SecureKaro operates an RBI-compliant Closed Wallet: cashback and wallet credits can only be used on SecureKaro.'
+  });
 };
 
 module.exports = {

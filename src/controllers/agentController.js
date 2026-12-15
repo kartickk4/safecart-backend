@@ -437,12 +437,11 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
 
     intelligentReply =
       `💰 *Your Live Wallet & Earnings Summary:*\n\n` +
-      `💼 *Available Withdrawable Balance:* *${fmt(available)}*\n` +
-      `🔒 *Active In-Transit Pipeline:* *${fmt(lockedEscrow)}* (${activeEscrowShipments.length} in-transit orders)\n` +
-      `📈 *Lifetime Total Withdrawn:* *${fmt(withdrawn)}*\n\n` +
-      `⚡ *How PhonePe Payouts & Settlement Work:*\n` +
-      `• Once a parcel is delivered and the 24-hour buyer inspection window ends, order funds auto-credit to your Available Balance.\n` +
-      `• Navigate to the *Wallet* tab in the left menu and tap *Withdraw Funds* for instant IMPS / UPI bank payout.`;
+      `💼 *Available Shipping Wallet Credits:* *${fmt(available)}*\n` +
+      `🔒 *Active In-Transit Pipeline:* *${fmt(lockedEscrow)}* (${activeEscrowShipments.length} in-transit orders)\n\n` +
+      `⚡ *How Wallet Credits & COD Bank Settlements Work:*\n` +
+      `• *Closed Shipping Wallet:* Prepaid wallet credits are used exclusively to book courier shipments on SecureKaro.\n` +
+      `• *COD Bank Settlement:* Once a COD parcel is delivered and verified, buyer COD collections are settled directly to your registered Bank Account.`;
   }
 
   // 5. Recent Orders / Orders Health Query
