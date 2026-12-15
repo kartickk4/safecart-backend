@@ -6,6 +6,7 @@ const WalletTransaction = require('../models/WalletTransaction');
  */
 const recordTransaction = async ({
   userId,
+  walletType = 'seller',
   type, // 'credit' | 'debit'
   amount,
   source, // 'recharge', 'escrow_settlement', 'freight_deduction', 'cod_fee_deduction', 'refund', 'admin_adjustment', 'withdrawal'
@@ -41,6 +42,7 @@ const recordTransaction = async ({
     const tx = await WalletTransaction.create({
       userId,
       sellerId: userId, // for backward compatibility with existing queries
+      walletType,
       type,
       amount: parseFloat(Number(amount).toFixed(2)),
       source,

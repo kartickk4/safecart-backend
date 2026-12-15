@@ -14,7 +14,7 @@ const WalletTransactionSchema = new mongoose.Schema({
   },
   walletType: {
     type: String,
-    enum: ['seller', 'buyer_cashback'],
+    enum: ['seller', 'buyer_cashback', 'bank_refund_payout'],
     default: 'seller',
     required: true,
     index: true

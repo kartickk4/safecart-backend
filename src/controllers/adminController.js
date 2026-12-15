@@ -2189,30 +2189,32 @@ const overrideReturnStatus = async (req, res) => {
       const receiverDoc = await User.findOne({ phone: shipment.receiverPhone });
       if (receiverDoc) {
         const refundAmt = Number(shipment.amount);
-        const receiver = await User.findOneAndUpdate(
-          { _id: receiverDoc._id },
-          { $inc: { walletBalance: refundAmt } },
-          { new: true }
-        );
-        const balAfter = Number(receiver?.walletBalance || 0);
+        const currentBal = parseFloat((Number(receiverDoc.walletBalance) || 0).toFixed(2));
+        const bank = (shipment.returnBankDetails && (shipment.returnBankDetails.upiId || shipment.returnBankDetails.accountNumber))
+          ? shipment.returnBankDetails
+          : (receiverDoc.bankDetails || {});
+        const destinationLabel = bank?.upiId
+          ? `UPI (${String(bank.upiId).trim()})`
+          : (bank?.accountNumber ? `Bank A/C ••••${String(bank.accountNumber).trim().slice(-4)}` : 'registered Bank/UPI');
         try {
           await WalletTransaction.create({
             userId: receiverDoc._id,
             sellerId: shipment.senderId || receiverDoc._id,
+            walletType: 'bank_refund_payout',
             type: 'credit',
             amount: refundAmt,
             source: 'escrow_refund',
             paymentGateway: 'admin',
             idempotencyKey: `ADMIN_RETURN_REFUND_${shipment.shipmentId}`,
-            description: `Admin return override refund for #${shipment.shipmentId}`,
-            balanceBefore: parseFloat((balAfter - refundAmt).toFixed(2)),
-            balanceAfter: balAfter,
-            status: 'success',
-            metadata: { shipmentId: shipment.shipmentId, notes }
+            description: `Admin return override refund for #${shipment.shipmentId} → Direct payout queued to ${destinationLabel}`,
+            balanceBefore: currentBal,
+            balanceAfter: currentBal,
+            status: 'pending',
+            metadata: { shipmentId: shipment.shipmentId, notes, directBankRefund: true, payoutDestination: destinationLabel }
           });
         } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
+          console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+        }
       }
     }
 

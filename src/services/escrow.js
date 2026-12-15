@@ -6,6 +6,56 @@ const { calculateServiceFee } = require('../utils/feeConfig');
 const { recordTransaction } = require('./walletService');
 
 /**
+ * Helper: Format masked Bank/UPI refund destination & record a direct Bank/UPI
+ * buyer refund payout without crediting the non-withdrawable Closed Wallet.
+ */
+const recordDirectBuyerRefundPayout = async ({
+  shipment,
+  receiver,
+  amount,
+  idempotencyKey,
+  description,
+  metadata = {}
+}) => {
+  const bank = (shipment?.returnBankDetails && (shipment.returnBankDetails.upiId || shipment.returnBankDetails.accountNumber))
+    ? shipment.returnBankDetails
+    : (receiver?.bankDetails || {});
+  const upi = (bank?.upiId || '').trim();
+  const acc = (bank?.accountNumber || '').trim();
+  const ifsc = (bank?.ifscCode || '').trim();
+  const destinationLabel = upi
+    ? `UPI (${upi})`
+    : (acc ? `Bank A/C ••••${acc.slice(-4)}${ifsc ? ` (${ifsc})` : ''}` : 'registered Bank/UPI');
+
+  if (receiver && amount > 0) {
+    const currentWallet = parseFloat((Number(receiver.walletBalance) || 0).toFixed(2));
+    await recordTransaction({
+      userId: receiver._id,
+      walletType: 'bank_refund_payout',
+      type: 'credit',
+      amount,
+      source: 'escrow_refund',
+      idempotencyKey,
+      description: `${description} → Direct payout queued to ${destinationLabel}`,
+      balanceBefore: currentWallet,
+      balanceAfter: currentWallet,
+      status: 'pending',
+      metadata: {
+        ...metadata,
+        walletType: 'bank_refund_payout',
+        directBankRefund: true,
+        payoutDestination: destinationLabel,
+        upiId: upi || undefined,
+        accountNumberLast4: acc ? acc.slice(-4) : undefined,
+        ifscCode: ifsc || undefined
+      }
+    });
+  }
+
+  return { destinationLabel };
+};
+
+/**
  * Helper: Find receiver user by exact or normalized phone number
  */
 const findReceiverUser = async (shipment, receiverId = null) => {
@@ -1555,32 +1605,20 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
           metadata: { shipmentId: shipment.shipmentId }
         });
 
-        const updatedReceiver = await User.findOneAndUpdate(
-          { _id: receiver._id },
-          { $inc: { walletBalance: principalNum } },
-          { new: true }
-        );
-        if (updatedReceiver) {
-          const recAfter = Number(updatedReceiver.walletBalance) || 0;
-          const recBefore = parseFloat((recAfter - principalNum).toFixed(2));
-          await recordTransaction({
-            userId: receiver._id,
-            type: 'credit',
-            amount: principalNum,
-            source: 'escrow_refund',
-            idempotencyKey: `RETURN_OFFLINE_CREDIT_${shipment.shipmentId}`,
-            description: `Offline return refund credited to buyer for shipment ${shipment.shipmentId}`,
-            balanceBefore: recBefore,
-            balanceAfter: recAfter,
-            metadata: { shipmentId: shipment.shipmentId, sellerId: supplier._id }
-          });
-        }
+        const { destinationLabel } = await recordDirectBuyerRefundPayout({
+          shipment,
+          receiver,
+          amount: principalNum,
+          idempotencyKey: `RETURN_OFFLINE_CREDIT_${shipment.shipmentId}`,
+          description: `Offline return refund for shipment ${shipment.shipmentId}`,
+          metadata: { shipmentId: shipment.shipmentId, sellerId: supplier._id }
+        });
 
         await createNotification(
           receiver._id,
           'payments',
-          `Return Processed: Refund Credited — ${shipment.shipmentId}`,
-          `Returned parcel ${shipment.shipmentId} arrived at supplier. Refund of ${formattedPrincipal} has been adjusted from supplier and credited to your wallet.`,
+          `Return Processed: Direct Refund Queued — ${shipment.shipmentId}`,
+          `Returned parcel ${shipment.shipmentId} arrived at supplier. Your refund of ${formattedPrincipal} has been adjusted from supplier and queued for direct payout to your ${destinationLabel}.`,
           'payment',
           shipment.shipmentId
         );
@@ -2086,7 +2124,7 @@ const offerPartialDiscount = async (shipmentId, supplierId, discountAmount) => {
       'sell',
       `Partial Refund Offer: ${fmt(discountAmount)} — ${shipment.shipmentId}`,
       `The supplier reviewed parcel #${shipment.shipmentId} and offered a partial discount/refund of ${fmt(discountAmount)} (original order: ${fmt(shipment.amount)}). ` +
-      `If you ACCEPT: ${fmt(discountAmount)} will be credited to your wallet and you keep the item. ` +
+      `If you ACCEPT: ${fmt(discountAmount)} will be refunded directly to your saved UPI/Bank account and you keep the item. ` +
       `Open the shipment in your app to respond.`,
       'payment',
       shipment.shipmentId
@@ -2211,33 +2249,21 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
 
     const receiver = await findReceiverUser(shipment);
     if (receiver) {
-      const updatedReceiver = await User.findOneAndUpdate(
-        { _id: receiver._id },
-        { $inc: { walletBalance: buyerCredit } },
-        { new: true }
-      );
-      if (updatedReceiver && buyerCredit > 0) {
-        const recAfter = Number(updatedReceiver.walletBalance) || 0;
-        const recBefore = parseFloat((recAfter - buyerCredit).toFixed(2));
-        await recordTransaction({
-          userId: receiver._id,
-          type: 'credit',
-          amount: buyerCredit,
-          source: 'escrow_refund',
-          idempotencyKey: `PARTIAL_DISCOUNT_BUYER_${shipment.shipmentId}`,
-          description: `Partial discount refund credited for shipment ${shipment.shipmentId}`,
-          balanceBefore: recBefore,
-          balanceAfter: recAfter,
-          metadata: { shipmentId: shipment.shipmentId, sellerId: shipment.senderId }
-        });
-      }
+      const { destinationLabel } = await recordDirectBuyerRefundPayout({
+        shipment,
+        receiver,
+        amount: buyerCredit,
+        idempotencyKey: `PARTIAL_DISCOUNT_BUYER_${shipment.shipmentId}`,
+        description: `Partial discount refund for shipment ${shipment.shipmentId}`,
+        metadata: { shipmentId: shipment.shipmentId, sellerId: shipment.senderId }
+      });
       const notifMsg = isSupplier
-        ? `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} was auto-completed after the 15-hour response window expired with no response from buyer. The amount is credited to your SecureKaro wallet and you keep the item.`
-        : `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} has been credited to your SecureKaro wallet. You keep the item.`;
+        ? `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} was auto-completed after the 15-hour response window expired. The refund is queued for direct transfer to your ${destinationLabel} and you keep the item.`
+        : `A partial refund of ${fmt(buyerCredit)} for order #${shipment.shipmentId} has been queued for direct transfer to your ${destinationLabel}. You keep the item.`;
       await createNotification(
         receiver._id,
         'payments',
-        `Partial Refund of ${fmt(buyerCredit)} Credited — ${shipment.shipmentId}`,
+        `Partial Refund of ${fmt(buyerCredit)} Queued — ${shipment.shipmentId}`,
         notifMsg,
         'payment',
         shipment.shipmentId
