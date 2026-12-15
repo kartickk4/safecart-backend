@@ -86,6 +86,8 @@ router.get('/finance/summary', adminController.getFinancialSummary);
 router.get('/finance/escrow-live', adminController.getLiveEscrowBreakdown);
 router.get('/finance/withdrawals', adminController.getWithdrawalRequests);
 router.post('/finance/withdrawals/:id', adminController.processWithdrawal);
+router.get('/finance/bank-refunds', adminController.getBankRefundPayouts);
+router.post('/finance/bank-refunds/:id', adminController.processBankRefundPayout);
 router.post('/wallet/adjust', adminController.adjustWalletBalance);
 router.get('/wallet/transactions/:userId', adminController.getUserTransactions);
 router.get('/wallet/reconcile', adminController.reconcileLedger);

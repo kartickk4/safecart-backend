@@ -41,8 +41,8 @@ const { createEscalatingLockout } = loadMod('middleware', 'ipRateLimiter');
 const JWT_SECRET = process.env.JWT_SECRET;
 // 2FA session tokens last 8 hours; admin must re-verify after 8 h
 const TWO_FA_TOKEN_TTL = '8h';
-// TOTP window: allow ±1 step (30-sec steps) = ±30 seconds of clock drift
-const TOTP_WINDOW = 1;
+// TOTP window: allow ±2 steps (30-sec steps) = ±60 seconds of clock drift
+const TOTP_WINDOW = 2;
 
 // ─── Brute-force / replay protection (server-side, per IP, escalating 5 -> 15 -> 30 min) ───
 const totpLockout = createEscalatingLockout({

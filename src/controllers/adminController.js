@@ -906,33 +906,19 @@ const forceRefundEscrow = async (req, res) => {
     }
 
     if (isOnlineEscrow && receiver && principal > 0) {
-      const updatedReceiver = await User.findOneAndUpdate(
-        { _id: receiver._id },
-        { $inc: { walletBalance: principal } },
-        { new: true }
-      );
-      if (updatedReceiver) {
-        receiver = updatedReceiver;
-      }
-      const balAfter = Number(receiver.walletBalance) || 0;
-      const balBefore = parseFloat((balAfter - principal).toFixed(2));
       try {
-        await WalletTransaction.create({
-          userId: receiver._id,
-          sellerId: shipment.senderId || receiver._id,
-          type: 'credit',
+        const { recordDirectBuyerRefundPayout } = loadMod('services', 'escrow');
+        await recordDirectBuyerRefundPayout({
+          shipment,
+          receiver,
           amount: principal,
-          source: 'escrow_refund',
           idempotencyKey: `ADMIN_FORCE_REFUND_${shipment.shipmentId}`,
           description: `Admin force-refund escrow for #${shipment.shipmentId}`,
-          balanceBefore: balBefore,
-          balanceAfter: balAfter,
-          status: 'success',
           metadata: { shipmentId: shipment.shipmentId, reason }
         });
       } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
+        console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+      }
     }
 
     // Mark active claims as Approved for buyer
@@ -1207,29 +1193,21 @@ const resolveDispute = async (req, res) => {
         return res.status(409).json({ error: 'Escrow state changed or already settled.' });
       }
 
-      const receiverDoc = await findReceiver();
-      const receiver = receiverDoc
-        ? await User.findOneAndUpdate({ _id: receiverDoc._id }, { $inc: { walletBalance: principal } }, { new: true })
-        : null;
+      const receiver = await findReceiver();
       if (receiver && principal > 0) {
-        const balAfter = Number(receiver.walletBalance) || 0;
         try {
-          await WalletTransaction.create({
-            userId: receiver._id,
-            sellerId: shipment.senderId || receiver._id,
-            type: 'credit',
+          const { recordDirectBuyerRefundPayout } = loadMod('services', 'escrow');
+          await recordDirectBuyerRefundPayout({
+            shipment,
+            receiver,
             amount: principal,
-            source: 'escrow_refund',
             idempotencyKey: `DISPUTE_BUYER_${claim._id}_${shipment.shipmentId}`,
             description: `Dispute refund for #${shipment.shipmentId}`,
-            balanceBefore: parseFloat((balAfter - principal).toFixed(2)),
-            balanceAfter: balAfter,
-            status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
         } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
+          console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+        }
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1300,29 +1278,21 @@ const resolveDispute = async (req, res) => {
 }
       }
 
-      const receiverDoc = await findReceiver();
-      const receiver = (receiverDoc && buyerAmt > 0)
-        ? await User.findOneAndUpdate({ _id: receiverDoc._id }, { $inc: { walletBalance: buyerAmt } }, { new: true })
-        : receiverDoc;
+      const receiver = await findReceiver();
       if (receiver && buyerAmt > 0) {
-        const balAfter = Number(receiver.walletBalance) || 0;
         try {
-          await WalletTransaction.create({
-            userId: receiver._id,
-            sellerId: shipment.senderId || receiver._id,
-            type: 'credit',
+          const { recordDirectBuyerRefundPayout } = loadMod('services', 'escrow');
+          await recordDirectBuyerRefundPayout({
+            shipment,
+            receiver,
             amount: buyerAmt,
-            source: 'escrow_refund',
             idempotencyKey: `DISPUTE_SPLIT_BUYER_${claim._id}_${shipment.shipmentId}`,
             description: `Dispute split settlement (buyer) for #${shipment.shipmentId}`,
-            balanceBefore: parseFloat((balAfter - buyerAmt).toFixed(2)),
-            balanceAfter: balAfter,
-            status: 'success',
             metadata: { shipmentId: shipment.shipmentId, claimId: claim.claimId }
           });
         } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
+          console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
+        }
       }
 
       await logAudit(req, 'RESOLVE_DISPUTE', 'Claim', claim.claimId, {
@@ -1777,42 +1747,18 @@ const cancelShipmentAdmin = async (req, res) => {
       });
 
       if (receiverDoc) {
-        const receiver = await User.findOneAndUpdate(
-          { _id: receiverDoc._id },
-          { $inc: { walletBalance: refundAmount } },
-          { new: true }
-        );
-        const balAfter = Number(receiver?.walletBalance || 0);
         try {
-          await WalletTransaction.create({
-            userId: receiverDoc._id,
-            sellerId: shipment.senderId || receiverDoc._id,
-            type: 'credit',
+          const { recordDirectBuyerRefundPayout } = loadMod('services', 'escrow');
+          await recordDirectBuyerRefundPayout({
+            shipment,
+            receiver: receiverDoc,
             amount: refundAmount,
-            source: 'escrow_refund',
-            paymentGateway: 'admin',
             idempotencyKey: `ADMIN_CANCEL_REFUND_${shipment.shipmentId}`,
             description: `Admin cancelled order refund for shipment ${shipment.shipmentId}`,
-            balanceBefore: parseFloat((balAfter - refundAmount).toFixed(2)),
-            balanceAfter: balAfter,
-            status: 'success',
             metadata: { shipmentId: shipment.shipmentId, reason }
           });
         } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
-
-        if (Reward) {
-          await Reward.create({
-            userId: receiverDoc._id,
-            shipmentId: shipment.shipmentId,
-            type: 'CASHBACK_EARNED',
-            category: 'PREPAYMENT_REWARD',
-            role: 'Receiver',
-            amount: refundAmount,
-            status: 'CREDITED',
-            description: `Admin cancelled order refund for shipment ${shipment.shipmentId}`
-          });
+          console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
         }
       }
     }
@@ -2186,31 +2132,18 @@ const overrideReturnStatus = async (req, res) => {
     }
 
     if (shouldRefund) {
-      const receiverDoc = await User.findOne({ phone: shipment.receiverPhone });
+      const { findReceiverUser, recordDirectBuyerRefundPayout } = loadMod('services', 'escrow');
+      const receiverDoc = await findReceiverUser(shipment);
       if (receiverDoc) {
         const refundAmt = Number(shipment.amount);
-        const currentBal = parseFloat((Number(receiverDoc.walletBalance) || 0).toFixed(2));
-        const bank = (shipment.returnBankDetails && (shipment.returnBankDetails.upiId || shipment.returnBankDetails.accountNumber))
-          ? shipment.returnBankDetails
-          : (receiverDoc.bankDetails || {});
-        const destinationLabel = bank?.upiId
-          ? `UPI (${String(bank.upiId).trim()})`
-          : (bank?.accountNumber ? `Bank A/C ••••${String(bank.accountNumber).trim().slice(-4)}` : 'registered Bank/UPI');
         try {
-          await WalletTransaction.create({
-            userId: receiverDoc._id,
-            sellerId: shipment.senderId || receiverDoc._id,
-            walletType: 'bank_refund_payout',
-            type: 'credit',
+          await recordDirectBuyerRefundPayout({
+            shipment,
+            receiver: receiverDoc,
             amount: refundAmt,
-            source: 'escrow_refund',
-            paymentGateway: 'admin',
             idempotencyKey: `ADMIN_RETURN_REFUND_${shipment.shipmentId}`,
-            description: `Admin return override refund for #${shipment.shipmentId} → Direct payout queued to ${destinationLabel}`,
-            balanceBefore: currentBal,
-            balanceAfter: currentBal,
-            status: 'pending',
-            metadata: { shipmentId: shipment.shipmentId, notes, directBankRefund: true, payoutDestination: destinationLabel }
+            description: `Admin return override refund for #${shipment.shipmentId}`,
+            metadata: { shipmentId: shipment.shipmentId, notes }
           });
         } catch (nonFatalErr) {
           console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
@@ -2887,31 +2820,8 @@ const processWithdrawal = async (req, res) => {
         return res.status(409).json({ error: 'Withdrawal record not found or already processed.' });
       }
 
-      // Refund money back to user wallet atomically + record ledger entry
+      // Closed Wallet compliance: do NOT credit walletBalance on legacy withdrawal reject
       if (reward.userId) {
-        const updatedUser = await User.findByIdAndUpdate(
-          reward.userId._id,
-          { $inc: { walletBalance: reward.amount } },
-          { new: true }
-        );
-        try {
-          const { recordTransaction } = loadMod('services', 'walletService');
-          const after = Number(updatedUser?.walletBalance || 0);
-          await recordTransaction({
-            userId: reward.userId._id,
-            type: 'credit',
-            amount: reward.amount,
-            source: 'refund',
-            description: `Payout rejected refund: ${reason || 'Details could not be verified'}`,
-            paymentGateway: 'admin',
-            idempotencyKey: `PAYOUT_REJECT_${id}`,
-            balanceBefore: after - reward.amount,
-            balanceAfter: after
-          });
-        } catch (nonFatalErr) {
-  console.error('[ADMIN] Non-fatal operation failed:', nonFatalErr.message);
-}
-
         await createNotification(
           reward.userId._id,
           'Payout Request Rejected',
@@ -3991,6 +3901,66 @@ const updateSupportTicket = async (req, res) => {
   }
 };
 
+const getBankRefundPayouts = async (req, res) => {
+  try {
+    const statusFilter = req.query.status || 'all';
+    const query = { walletType: 'bank_refund_payout' };
+    if (statusFilter !== 'all') query.status = statusFilter;
+    const payouts = await WalletTransaction.find(query)
+      .populate('userId', 'fullName phone bankDetails')
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    res.json({ payouts });
+  } catch (err) {
+    console.error('[Admin getBankRefundPayouts]:', err);
+    res.status(500).json({ error: 'Failed to load buyer bank refund payouts.' });
+  }
+};
+
+const processBankRefundPayout = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { action, utrNumber, notes } = req.body || {};
+    if (!['approve', 'fail'].includes(action)) {
+      return res.status(400).json({ error: 'Invalid action. Use approve or fail.' });
+    }
+    const newStatus = action === 'approve' ? 'success' : 'failed';
+    const tx = await WalletTransaction.findOneAndUpdate(
+      { _id: id, walletType: 'bank_refund_payout', status: 'pending' },
+      {
+        $set: {
+          status: newStatus,
+          'metadata.settledBy': req.user?._id,
+          'metadata.settledAt': new Date().toISOString(),
+          ...(utrNumber ? { 'metadata.utrNumber': String(utrNumber).trim() } : {}),
+          ...(notes ? { 'metadata.adminNotes': String(notes).trim() } : {})
+        }
+      },
+      { new: true }
+    );
+    if (!tx) {
+      return res.status(409).json({ error: 'Refund payout not found or already processed.' });
+    }
+    if (tx.userId) {
+      await createNotification(
+        tx.userId,
+        'payments',
+        action === 'approve' ? 'Bank/UPI Refund Sent' : 'Bank/UPI Refund Failed',
+        action === 'approve'
+          ? `Your refund of ₹${tx.amount} has been transferred to ${tx.metadata?.payoutDestination || 'your Bank/UPI'}${utrNumber ? ` (UTR: ${utrNumber})` : ''}.`
+          : `Your refund payout of ₹${tx.amount} could not be processed${notes ? `: ${notes}` : ''}. Please update your Bank/UPI details and contact support.`,
+        'payment'
+      );
+    }
+    await logAudit(req, 'PROCESS_BANK_REFUND', 'WalletTransaction', id, { action, utrNumber, notes, amount: tx.amount });
+    res.json({ success: true, payout: tx });
+  } catch (err) {
+    console.error('[Admin processBankRefundPayout]:', err);
+    res.status(500).json({ error: 'Failed to process bank refund payout.' });
+  }
+};
+
 module.exports = {
   getAnalyticsDashboard,
   reconcileLedger,
@@ -4028,6 +3998,8 @@ module.exports = {
   getLiveEscrowBreakdown,
   getWithdrawalRequests,
   processWithdrawal,
+  getBankRefundPayouts,
+  processBankRefundPayout,
   adjustWalletBalance,
   getSystemConfig,
   updateSystemConfig,

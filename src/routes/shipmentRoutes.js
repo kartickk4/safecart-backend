@@ -229,7 +229,7 @@ router.route('/:id/return-otp/send')
   .post(protect, publicOtpLimiter, sendReturnOtp);
 
 router.route('/:id/return-request')
-  .put(protect, requestReturn);
+  .put(protect, publicOtpLimiter, requestReturn);
 
 router.route('/:id/return-close')
   .put(protect, closeReturnRequestHandler);

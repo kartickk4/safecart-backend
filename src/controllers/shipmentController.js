@@ -2076,6 +2076,48 @@ const requestReturn = async (req, res) => {
       return res.status(403).json({ error: 'Only the receiver or admin can request a return for this shipment' });
     }
 
+    // Mandatory Bank / UPI Details Check & Photo Proof Check BEFORE consuming OTP
+    const bDetails = bankDetails || {
+      accountHolderName: req.body.accountHolderName,
+      accountNumber: req.body.accountNumber,
+      ifscCode: req.body.ifscCode,
+      bankName: req.body.bankName,
+      upiId: req.body.upiId
+    };
+
+    const currentUser = await User.findById(req.user._id);
+    const effectiveType = returnType || 'full_refund';
+    const isRefundType = effectiveType === 'full_refund' || effectiveType === 'partial_discount';
+    const hasValidBank = (currentUser && currentUser.bankDetails && (
+      (currentUser.bankDetails.accountNumber && currentUser.bankDetails.accountNumber.trim().length >= 6) ||
+      (currentUser.bankDetails.upiId && currentUser.bankDetails.upiId.trim().includes('@'))
+    )) || (bDetails && (
+      (bDetails.accountNumber && bDetails.accountNumber.trim().length >= 6) ||
+      (bDetails.upiId && bDetails.upiId.trim().includes('@'))
+    ));
+
+    if (isRefundType && !hasValidBank) {
+      return res.status(400).json({
+        error: 'Mandatory refund payout details missing. Please provide your UPI ID or Bank Account to receive your refund.'
+      });
+    }
+
+    if (!defectPhotoUrl || typeof defectPhotoUrl !== 'string' || !defectPhotoUrl.trim()) {
+      return res.status(400).json({
+        error: 'Uploading photo proof of the package/item is mandatory for refund, partial return, and replacement requests.'
+      });
+    }
+    const cleanDefectPhoto = defectPhotoUrl.trim();
+    if (cleanDefectPhoto.startsWith('data:')) {
+      const { validateBase64Payload } = require('../middleware/fileSecurity');
+      const b64Check = validateBase64Payload(cleanDefectPhoto);
+      if (!b64Check.valid) {
+        return res.status(400).json({ error: b64Check.error || 'Invalid defect photo format.' });
+      }
+    } else if (!/^https?:\/\//i.test(cleanDefectPhoto) && !cleanDefectPhoto.startsWith('/api/v1/upload/file/')) {
+      return res.status(400).json({ error: 'Invalid defect photo URL protocol.' });
+    }
+
     // Server-side Buyer OTP Verification (mandatory when return window is open)
     const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
     if (cleanOtp.length !== 6 || !/^\d{6}$/.test(cleanOtp)) {
@@ -2121,16 +2163,7 @@ const requestReturn = async (req, res) => {
       return res.status(400).json({ error: 'This return verification OTP has already been used. Please request a new OTP.' });
     }
 
-    // Save Bank Details if submitted (support nested bankDetails or top-level fields)
-    const bDetails = bankDetails || {
-      accountHolderName: req.body.accountHolderName,
-      accountNumber: req.body.accountNumber,
-      ifscCode: req.body.ifscCode,
-      bankName: req.body.bankName,
-      upiId: req.body.upiId
-    };
-
-    const currentUser = await User.findById(req.user._id);
+    // Save Bank Details if submitted
     if (bDetails && (bDetails.accountNumber || bDetails.upiId)) {
       if (currentUser) {
         if (!currentUser.bankDetails) currentUser.bankDetails = {};
@@ -2159,40 +2192,6 @@ const requestReturn = async (req, res) => {
         upiId: (currentUser.bankDetails.upiId || '').trim()
       };
       await shipment.save();
-    }
-
-    // Mandatory Bank / UPI Details Check for full refund or partial return discount refund
-    const effectiveType = returnType || 'full_refund';
-    const isRefundType = effectiveType === 'full_refund' || effectiveType === 'partial_discount';
-    const hasValidBank = (currentUser && currentUser.bankDetails && (
-      (currentUser.bankDetails.accountNumber && currentUser.bankDetails.accountNumber.trim().length >= 6) ||
-      (currentUser.bankDetails.upiId && currentUser.bankDetails.upiId.trim().includes('@'))
-    )) || (bDetails && (
-      (bDetails.accountNumber && bDetails.accountNumber.trim().length >= 6) ||
-      (bDetails.upiId && bDetails.upiId.trim().includes('@'))
-    ));
-
-    if (isRefundType && !hasValidBank) {
-      return res.status(400).json({
-        error: 'Mandatory refund payout details missing. Please provide your UPI ID or Bank Account to receive your refund.'
-      });
-    }
-
-    // Mandatory Photo Proof Check across all return types (full_refund, partial_discount, replacement)
-    if (!defectPhotoUrl || typeof defectPhotoUrl !== 'string' || !defectPhotoUrl.trim()) {
-      return res.status(400).json({
-        error: 'Uploading photo proof of the package/item is mandatory for refund, partial return, and replacement requests.'
-      });
-    }
-    const cleanDefectPhoto = defectPhotoUrl.trim();
-    if (cleanDefectPhoto.startsWith('data:')) {
-      const { validateBase64Payload } = require('../middleware/fileSecurity');
-      const b64Check = validateBase64Payload(cleanDefectPhoto);
-      if (!b64Check.valid) {
-        return res.status(400).json({ error: b64Check.error || 'Invalid defect photo format.' });
-      }
-    } else if (!/^https?:\/\//i.test(cleanDefectPhoto) && !cleanDefectPhoto.startsWith('/api/v1/upload/file/')) {
-      return res.status(400).json({ error: 'Invalid defect photo URL protocol.' });
     }
 
     const updatedShipment = await escrow.requestReturnEscrow(
@@ -3632,26 +3631,14 @@ const publicQrConfirm = async (req, res) => {
       return res.status(400).json({ error: 'Incorrect OTP. Please check the code sent to your phone and try again.' });
     }
 
-    // Atomically mark OTP used so concurrent QR confirms cannot reuse the same OTP
-    const consumedDeliveryOtp = await Shipment.findOneAndUpdate(
-      {
-        _id: shipment._id,
-        deliveryOtpUsed: { $ne: true }
-      },
-      { $set: { deliveryOtpUsed: true } },
-      { new: true }
-    );
-    if (!consumedDeliveryOtp) {
-      return res.status(400).json({ error: 'This OTP has already been used.' });
-    }
-    shipment.deliveryOtpUsed = true;
-
-    // ── ACTION: Return Request ───────────────────────────────────────────────
+    // ── ACTION: Return Request (validate BEFORE consuming OTP) ───────────────
     if (action === 'return') {
-      if (shipment.returnRequested || shipment.status === 'Return Requested' || shipment.status === 'Return In Transit' || shipment.status === 'Returned & Refunded') {
+      if (['Cancelled', 'Released', 'Returned & Refunded', 'Return Requested', 'Return In Transit'].includes(shipment.status) || shipment.returnRequested) {
         return res.status(400).json({
-          error: 'A return request has already been applied for this parcel.',
-          alreadyApplied: true,
+          error: shipment.status === 'Released' || shipment.status === 'Cancelled'
+            ? `Cannot submit a return when shipment is '${shipment.status}'.`
+            : 'A return request has already been applied for this parcel.',
+          alreadyApplied: shipment.returnRequested || false,
           shipmentId: shipment.shipmentId,
           returnStatus: shipment.returnStatus || shipment.status
         });
@@ -3670,6 +3657,17 @@ const publicQrConfirm = async (req, res) => {
       const finalType = validTypes.includes(returnType) ? returnType : 'full_refund';
       const finalReason = returnReason || reason || 'Receiver requested return (verified via QR + OTP)';
 
+      const isQrRefundType = finalType === 'full_refund' || finalType === 'partial_discount';
+      const hasQrBank = Boolean(
+        (bankDetails?.accountNumber && String(bankDetails.accountNumber).trim().length >= 6) ||
+        (bankDetails?.upiId && String(bankDetails.upiId).trim().includes('@'))
+      );
+      if (isQrRefundType && !hasQrBank) {
+        return res.status(400).json({
+          error: 'Mandatory refund payout details missing. Please provide your UPI ID or Bank Account to receive your refund.'
+        });
+      }
+
       // Mandatory Photo Proof Check across all return types (full_refund, partial_discount, replacement)
       if (!defectPhotoUrl || typeof defectPhotoUrl !== 'string' || !defectPhotoUrl.trim()) {
         return res.status(400).json({
@@ -3686,6 +3684,17 @@ const publicQrConfirm = async (req, res) => {
       } else if (!/^https?:\/\//i.test(cleanDefectPhoto) && !cleanDefectPhoto.startsWith('/api/v1/upload/file/')) {
         return res.status(400).json({ error: 'Invalid defect photo URL protocol.' });
       }
+
+      // Atomically mark OTP used only after all return validations pass
+      const consumedReturnQrOtp = await Shipment.findOneAndUpdate(
+        { _id: shipment._id, deliveryOtpUsed: { $ne: true } },
+        { $set: { deliveryOtpUsed: true, deliveryOtp: '' } },
+        { new: true }
+      );
+      if (!consumedReturnQrOtp) {
+        return res.status(400).json({ error: 'This OTP has already been used.' });
+      }
+      shipment.deliveryOtpUsed = true;
 
       shipment.returnRequested = true;
       shipment.returnRequestedAt = new Date();
@@ -3799,6 +3808,16 @@ const publicQrConfirm = async (req, res) => {
         error: `Cannot confirm delivery — shipment is currently "${shipment.status}". Confirmation is only available once the parcel is out for delivery.`
       });
     }
+
+    const consumedDeliveryOtp = await Shipment.findOneAndUpdate(
+      { _id: shipment._id, deliveryOtpUsed: { $ne: true } },
+      { $set: { deliveryOtpUsed: true, deliveryOtp: '' } },
+      { new: true }
+    );
+    if (!consumedDeliveryOtp) {
+      return res.status(400).json({ error: 'This OTP has already been used.' });
+    }
+    shipment.deliveryOtpUsed = true;
 
     const confirmChoice = (choice === 'confirm_and_close' || choice === 'immediate' || shipment.returnAllowed === false)
       ? 'confirm_and_close'

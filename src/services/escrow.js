@@ -1622,6 +1622,15 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
           'payment',
           shipment.shipmentId
         );
+      } else if (receiver) {
+        await createNotification(
+          receiver._id,
+          'payments',
+          `Return Complete: Offline Settlement — ${shipment.shipmentId}`,
+          `Returned parcel ${shipment.shipmentId} was received by supplier. Since this order was paid offline directly to the supplier, the supplier will refund ${formattedPrincipal} directly to your UPI/Bank.`,
+          'payment',
+          shipment.shipmentId
+        );
       }
     } else {
       // Direct offline settlement notice
@@ -1648,8 +1657,50 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
       );
     }
   } else {
-    // Online Escrow & COD remittance cases: funds held/settled by platform vault
-    if (receiver) {
+    // Online Escrow & COD remittance cases: queue direct Bank/UPI refund payout when funded/COD
+    const principalNum = Number(shipment.amount) || 0;
+    const canQueuePlatformRefund = receiver && principalNum > 0 && (shipment.receiverPaymentDone || shipment.paymentMode === 'cod');
+    if (canQueuePlatformRefund) {
+      if (Number(shipment.principalDisbursedToSupplier) > 0 && supplier) {
+        const recoverAmt = Number(shipment.principalDisbursedToSupplier) || 0;
+        const debitedSup = await User.findOneAndUpdate(
+          { _id: supplier._id, walletBalance: { $gte: recoverAmt } },
+          { $inc: { walletBalance: -recoverAmt } },
+          { new: true }
+        );
+        if (debitedSup) {
+          const supAfter = Number(debitedSup.walletBalance) || 0;
+          await recordTransaction({
+            userId: supplier._id,
+            walletType: 'seller',
+            type: 'debit',
+            amount: recoverAmt,
+            source: 'escrow_refund',
+            idempotencyKey: `RETURN_SELLER_RECOVERY_${shipment.shipmentId}`,
+            description: `Return refund recovered from supplier for shipment ${shipment.shipmentId}`,
+            balanceBefore: parseFloat((supAfter + recoverAmt).toFixed(2)),
+            balanceAfter: supAfter,
+            metadata: { shipmentId: shipment.shipmentId }
+          });
+        }
+      }
+      const { destinationLabel } = await recordDirectBuyerRefundPayout({
+        shipment,
+        receiver,
+        amount: principalNum,
+        idempotencyKey: `RETURN_ESCROW_REFUND_${shipment.shipmentId}`,
+        description: `Return refund for shipment ${shipment.shipmentId}`,
+        metadata: { shipmentId: shipment.shipmentId, sellerId: shipment.senderId }
+      });
+      await createNotification(
+        receiver._id,
+        'payments',
+        `Return Processed: Direct Refund Queued — ${shipment.shipmentId}`,
+        `Returned parcel ${shipment.shipmentId} arrived at seller's warehouse. Your refund of ${formattedPrincipal} has been queued for direct payout to your ${destinationLabel}.`,
+        'payment',
+        shipment.shipmentId
+      );
+    } else if (receiver) {
       await createNotification(
         receiver._id,
         'local_shipping',
@@ -2833,6 +2884,8 @@ module.exports = {
   approveReplacement,
   dispatchReplacement,
   confirmReplacementDelivery,
-  rejectReplacement
+  rejectReplacement,
+  recordDirectBuyerRefundPayout,
+  findReceiverUser
 };
 

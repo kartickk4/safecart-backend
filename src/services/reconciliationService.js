@@ -185,7 +185,7 @@ const reconcileUserWallet = async (userId) => {
 
   const [sellerAgg, cashbackAgg] = await Promise.all([
     WalletTransaction.aggregate([
-      { $match: { $and: [userScope, effectiveStatusFilter, { walletType: { $ne: 'buyer_cashback' } }] } },
+      { $match: { $and: [userScope, effectiveStatusFilter, { walletType: 'seller' }] } },
       { $group: { _id: '$type', total: { $sum: '$amount' } } }
     ]),
     WalletTransaction.aggregate([
