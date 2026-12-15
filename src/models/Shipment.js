@@ -643,6 +643,25 @@ const ShipmentSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  returnOtp: {
+    type: String,
+    default: ''
+  },
+  returnOtpHash: {
+    type: String,
+    default: ''
+  },
+  returnOtpAttempts: {
+    type: Number,
+    default: 0
+  },
+  returnOtpExpiresAt: {
+    type: Date
+  },
+  returnOtpUsed: {
+    type: Boolean,
+    default: false
+  },
 
   // Smart RTO & Undelivered Protection
   rtoProtectionEnabled: {
@@ -943,6 +962,10 @@ ShipmentSchema.pre('save', function syncDeliveryOtpHashes(next) {
   if (this.isModified('replacementDeliveryOtp') && this.replacementDeliveryOtp) {
     this.replacementDeliveryOtpHash = computeShipmentOtpHash(this.shipmentId, this.replacementDeliveryOtp);
     this.replacementDeliveryOtpAttempts = 0;
+  }
+  if (this.isModified('returnOtp') && this.returnOtp) {
+    this.returnOtpHash = computeShipmentOtpHash(this.shipmentId, this.returnOtp);
+    this.returnOtpAttempts = 0;
   }
   next();
 });

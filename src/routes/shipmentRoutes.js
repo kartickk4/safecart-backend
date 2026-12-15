@@ -28,6 +28,7 @@ const {
   releaseShipment,
   cancelShipment,
   markUndelivered,
+  sendReturnOtp,
   requestReturn,
   approveReturn,
   confirmReturnReceived,
@@ -223,6 +224,9 @@ router.route('/:id/cancel')
 
 router.route('/:id/undelivered')
   .put(protect, markUndelivered);
+
+router.route('/:id/return-otp/send')
+  .post(protect, publicOtpLimiter, sendReturnOtp);
 
 router.route('/:id/return-request')
   .put(protect, requestReturn);

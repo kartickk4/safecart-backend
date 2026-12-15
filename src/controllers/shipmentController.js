@@ -2063,7 +2063,7 @@ const markUndelivered = async (req, res) => {
 const requestReturn = async (req, res) => {
   try {
     const id = req.params.id.toUpperCase();
-    const { reason, returnType, defectPhotoUrl, defectDescription, bankDetails } = req.body;
+    const { reason, returnType, defectPhotoUrl, defectDescription, bankDetails, otp } = req.body;
     const shipment = await Shipment.findOne({ shipmentId: id });
 
     if (!shipment) {
@@ -2074,6 +2074,51 @@ const requestReturn = async (req, res) => {
     const isReceiverAuth = isAuthorizedReceiver(req.user, shipment);
     if (!isReceiverAuth && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Only the receiver or admin can request a return for this shipment' });
+    }
+
+    // Server-side Buyer OTP Verification (mandatory when return window is open)
+    const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
+    if (cleanOtp.length !== 6 || !/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ error: 'Please enter the 6-digit verification OTP sent to your registered phone before submitting.' });
+    }
+    if ((shipment.returnOtpAttempts || 0) >= 5) {
+      return res.status(429).json({ error: 'Too many failed return OTP attempts. Please request a new OTP.' });
+    }
+    if (!shipment.returnOtpHash || shipment.returnOtpUsed) {
+      return res.status(400).json({ error: 'Please request a 6-digit return verification OTP first.' });
+    }
+    if (shipment.returnOtpExpiresAt && new Date() > new Date(shipment.returnOtpExpiresAt)) {
+      return res.status(400).json({ error: 'Return verification OTP has expired. Please request a new one.' });
+    }
+
+    const expectedReturnOtpHash = typeof Shipment.computeShipmentOtpHash === 'function'
+      ? Shipment.computeShipmentOtpHash(shipment.shipmentId, cleanOtp)
+      : '';
+    const otpMatches = Boolean(
+      expectedReturnOtpHash &&
+      shipment.returnOtpHash.length === expectedReturnOtpHash.length &&
+      crypto.timingSafeEqual(Buffer.from(shipment.returnOtpHash), Buffer.from(expectedReturnOtpHash))
+    );
+    if (!otpMatches) {
+      const incOtp = await Shipment.findOneAndUpdate(
+        { _id: shipment._id },
+        { $inc: { returnOtpAttempts: 1 } },
+        { new: true }
+      );
+      if (incOtp && incOtp.returnOtpAttempts >= 5) {
+        await Shipment.updateOne({ _id: shipment._id }, { $set: { returnOtpUsed: true } });
+        return res.status(429).json({ error: 'Too many failed return OTP attempts. Please request a new OTP.' });
+      }
+      return res.status(400).json({ error: 'Incorrect return verification OTP. Please check the code sent to your phone.' });
+    }
+
+    const consumedOtp = await Shipment.findOneAndUpdate(
+      { _id: shipment._id, returnOtpUsed: { $ne: true } },
+      { $set: { returnOtpUsed: true, returnOtp: '' } },
+      { new: true }
+    );
+    if (!consumedOtp) {
+      return res.status(400).json({ error: 'This return verification OTP has already been used. Please request a new OTP.' });
     }
 
     // Save Bank Details if submitted (support nested bankDetails or top-level fields)
@@ -4882,6 +4927,74 @@ const getBulkManifestPdf = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Send 6-digit OTP to buyer's registered phone before submitting return/refund/replacement
+ * @route   POST /api/v1/shipments/:id/return-otp/send
+ * @access  Private (Receiver or Admin)
+ */
+const sendReturnOtp = async (req, res) => {
+  try {
+    const id = req.params.id.toUpperCase();
+    const shipment = await Shipment.findOne({ shipmentId: id });
+    if (!shipment) {
+      return res.status(404).json({ error: 'Shipment not found' });
+    }
+
+    const isReceiverAuth = isAuthorizedReceiver(req.user, shipment);
+    if (!isReceiverAuth && req.user.role !== 'Admin') {
+      return res.status(403).json({ error: 'Only the receiver or admin can request a return OTP for this shipment' });
+    }
+
+    if (shipment.returnAllowed === false) {
+      return res.status(400).json({ error: 'Product returns have not been enabled for this parcel by the seller' });
+    }
+    if (shipment.status !== 'Delivered' && !shipment.deliveryConfirmed) {
+      return res.status(400).json({ error: 'Returns can only be requested after the parcel has been delivered' });
+    }
+    if (shipment.returnWindowClosed || (shipment.returnWindowExpiresAt && new Date() > new Date(shipment.returnWindowExpiresAt))) {
+      return res.status(400).json({ error: '24-hour return window is closed or has expired for this shipment' });
+    }
+    if (['Released', 'Cancelled', 'Returned & Refunded', 'Return Requested', 'Return In Transit'].includes(shipment.status) || shipment.returnRequested) {
+      return res.status(400).json({ error: 'Return window is closed or a return request has already been submitted' });
+    }
+
+    const cleanPhone = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Registered 10-digit buyer mobile number not found on this shipment' });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    shipment.returnOtp = otp;
+    shipment.returnOtpExpiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 min
+    shipment.returnOtpUsed = false;
+    shipment.returnOtpAttempts = 0;
+    await shipment.save();
+
+    try {
+      if (whatsappService && whatsappService.sendDeliveryOtpWhatsApp) {
+        await whatsappService.sendDeliveryOtpWhatsApp({
+          phone: cleanPhone,
+          receiverName: shipment.receiverName,
+          shipmentId: shipment.shipmentId,
+          otp,
+          isReplacement: false
+        });
+      }
+    } catch (waErr) {
+      console.warn('[Return OTP WhatsApp error]:', waErr.message);
+    }
+
+    return res.json({
+      success: true,
+      phoneEnding: cleanPhone.slice(-4),
+      message: `6-digit return verification OTP sent to your registered number ending in ${cleanPhone.slice(-4)}. Valid for 5 minutes.`
+    });
+  } catch (error) {
+    console.error('Send Return OTP Error:', error.message);
+    return res.status(500).json({ error: 'Failed to send return verification OTP' });
+  }
+};
+
 module.exports = {
   getPrintableShippingLabel,
   getShipments,
@@ -4892,6 +5005,7 @@ module.exports = {
   releaseShipment,
   cancelShipment,
   markUndelivered,
+  sendReturnOtp,
   requestReturn,
   approveReturn,
   confirmReturnReceived,
