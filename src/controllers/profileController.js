@@ -1600,7 +1600,7 @@ const sendBankVerificationOtp = async (req, res) => {
 
     const smsService = loadMod('services', 'smsService');
     if (smsService && smsService.sendSmsOtp) {
-      await smsService.sendSmsOtp(phoneCheck.e164, otpCode, 'PHONE_UPDATE', { quotaChecked: true });
+      await smsService.sendSmsOtp(phoneCheck.e164, otpCode, 'BANK_DETAILS_UPDATE', { quotaChecked: true });
     }
     return res.json({
       success: true,
