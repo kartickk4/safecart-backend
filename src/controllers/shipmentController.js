@@ -4990,6 +4990,17 @@ const sendReturnOtp = async (req, res) => {
     await shipment.save();
 
     try {
+      if (smsService && smsService.sendSmsOtp) {
+        await smsService.sendSmsOtp(cleanPhone, otp, 'RETURN_OTP', {
+          shipmentId: shipment.shipmentId,
+          expiryMinutes: 5
+        });
+      }
+    } catch (smsErr) {
+      console.warn('[Return OTP SMS error]:', smsErr.message);
+    }
+
+    try {
       if (whatsappService && whatsappService.sendDeliveryOtpWhatsApp) {
         await whatsappService.sendDeliveryOtpWhatsApp({
           phone: cleanPhone,

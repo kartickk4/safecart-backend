@@ -22,6 +22,7 @@ const ALLOWED_SMS_PURPOSES = [
   'LOGIN_AUTH',
   'PASSWORD_RESET',
   'BANK_DETAILS_UPDATE',
+  'RETURN_OTP',
   'PHONE_UPDATE',
   'UPDATE_PHONE',
   'PHONE_UPDATE_STEP2',
@@ -35,6 +36,7 @@ const OTP_SMS_PURPOSES = new Set([
   'LOGIN_AUTH',
   'PASSWORD_RESET',
   'BANK_DETAILS_UPDATE',
+  'RETURN_OTP',
   'PHONE_UPDATE',
   'UPDATE_PHONE',
   'PHONE_UPDATE_STEP2',
@@ -84,6 +86,7 @@ const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {})
   // - 232310: Login and Sign Up OTP
   // - 232308: Forgot Password OTP
   // - 232307: Bank Details & Security Verification OTP
+  // - 239318: Return / Refund Request Verification OTP
   // - 232354: Update Phone Number OTP
   // - 232320: Wallet Recharge Alert
   // - 232321: Shipment Booking & Tracking Alert
@@ -92,6 +95,7 @@ const sendSmsOtp = async (phone, otpCode, purpose = 'SIGNUP_AUTH', options = {})
     LOGIN_AUTH:          { sender_id: 'SECKRO', message_id: '232310', variables_values: `${otpCode}|10` },
     PASSWORD_RESET:      { sender_id: 'SECKRO', message_id: '232308', variables_values: `${otpCode}|10` },
     BANK_DETAILS_UPDATE: { sender_id: 'SECKRO', message_id: '232307', variables_values: `${otpCode}|10` },
+    RETURN_OTP:          { sender_id: 'SECKRO', message_id: '239318', variables_values: `${options.shipmentId || 'ORDER'}|${otpCode}|${options.expiryMinutes || 5}` },
     PHONE_UPDATE:        { sender_id: 'SECKRO', message_id: '232354', variables_values: `${otpCode}|10` },
     UPDATE_PHONE:        { sender_id: 'SECKRO', message_id: '232354', variables_values: `${otpCode}|10` },
     PHONE_UPDATE_STEP2:  { sender_id: 'SECKRO', message_id: '232310', variables_values: `${otpCode}|10` },
