@@ -342,6 +342,15 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  codSettlementSpeed: {
+    type: String,
+    enum: ['standard', 'express'],
+    default: 'standard'
+  },
+  expressCodFee: {
+    type: Number,
+    default: 0
+  },
 
   // Parcel Photo Verification Feature (Optional for shipments, default false)
   photoReviewEnabled: {

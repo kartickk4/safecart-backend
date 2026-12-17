@@ -190,13 +190,19 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   const isCod = shipment.paymentMode === 'cod';
   const codFeeAlreadyPaid = Boolean(shipment.codFeePaid);
   const codHandlingFee = (isCod && !codFeeAlreadyPaid) ? (shipment.codHandlingCharge > 0 ? shipment.codHandlingCharge : 30) : 0;
+  const isExpressCod = isCod && shipment.codSettlementSpeed === 'express';
+  const expressCodFee = isExpressCod
+    ? (Number(shipment.expressCodFee) > 0
+        ? Number(shipment.expressCodFee)
+        : (Number(shipment.amount) <= 1000 ? 3 : Number(shipment.amount) <= 3000 ? 4 : 5))
+    : 0;
   const isPaidOffline = isDirectSellerSettledMode(shipment);
 
   // In online/escrow and COD modes, courier & COD fees are net-settled from escrow.
   // If the seller already paid the courier freight & COD fee upfront at booking (codFeePaid === true),
   // do NOT deduct it again from the collected cash remittance!
   const freightDeduction = (isPaidOffline || codFeeAlreadyPaid) ? 0 : courierFreight;
-  const totalDeductions = parseFloat((serviceFee + freightDeduction + codHandlingFee).toFixed(2));
+  const totalDeductions = parseFloat((serviceFee + freightDeduction + codHandlingFee + expressCodFee).toFixed(2));
   let initialNetPayout = Math.max(0, parseFloat((shipment.amount - totalDeductions).toFixed(2)));
 
   // Find sender and receiver user profiles
@@ -265,6 +271,9 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   shipment.daysInEscrow = daysHeld;
   shipment.gatewayFeeDeducted = serviceFee;
   const releasedAt = new Date();
+  const withdrawableDate = (isCod && shipment.codSettlementSpeed !== 'express')
+    ? new Date(releasedAt.getTime() + 5 * 24 * 60 * 60 * 1000)
+    : releasedAt;
   const atomicReleased = await Shipment.findOneAndUpdate(
     {
       _id: shipment._id,
@@ -281,7 +290,8 @@ const releaseEscrow = async (shipmentId, receiverId) => {
         serviceFeeRate: feeCalc.rate,
         courierDeliveryCharge: courierFreight,
         codHandlingCharge: codHandlingFee,
-        courierChargeDeducted: freightDeduction + codHandlingFee,
+        expressCodFee,
+        courierChargeDeducted: freightDeduction + codHandlingFee + expressCodFee,
         courierChargeDeductedFrom: isPaidOffline ? 'seller_wallet' : (isCod ? 'cod_remittance' : 'escrow_settlement'),
         courierChargeStatus: 'Deducted',
         netSellerPayout: netPayout,
@@ -289,7 +299,7 @@ const releaseEscrow = async (shipmentId, receiverId) => {
         isOverMonthlyThreshold: false,
         principalDisbursedToSupplier: netPayout,
         confirmationWindowClosed: true,
-        withdrawableAt: releasedAt
+        withdrawableAt: withdrawableDate
       }
     },
     { new: true }
@@ -302,7 +312,7 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   shipment.escrowStage = atomicReleased.escrowStage;
   shipment.netSellerPayout = atomicReleased.netSellerPayout;
   shipment.confirmationWindowClosed = true;
-  shipment.withdrawableAt = releasedAt;
+  shipment.withdrawableAt = withdrawableDate;
 
   if (sender && !(Number(shipment.supplierCashbackPaid) > 0)) {
     try {

@@ -722,6 +722,11 @@ const createShipment = async (req, res) => {
 
       const totalRequiredForWalletAdjust = totalCodFees + requiredReserve;
 
+      const normalizedSettlementSpeed = req.body.codSettlementSpeed === 'express' ? 'express' : 'standard';
+      const expressCodFee = normalizedSettlementSpeed === 'express'
+        ? (Number(amount) <= 1000 ? 3 : Number(amount) <= 3000 ? 4 : 5)
+        : 0;
+
       if (isDeductFromSettlement) {
         // Merchant chose to deduct shipping charge & COD fee directly from the COD cash collected upon delivery:
         // ZERO upfront payment required. The net remittance (Amount - Delivery Fee - COD Fee) will be credited to seller wallet upon delivery.
@@ -978,6 +983,10 @@ const createShipment = async (req, res) => {
       codFeePaymentMethod: isCod ? codFeePaymentMethod : 'none',
       codFeePaidAt: isCod ? codFeePaidAt : undefined,
       codFeeTransactionRef: isCod ? codFeeTransactionRef : '',
+      codSettlementSpeed: isCod ? (req.body.codSettlementSpeed === 'express' ? 'express' : 'standard') : 'standard',
+      expressCodFee: isCod && req.body.codSettlementSpeed === 'express'
+        ? (Number(amount) <= 1000 ? 3 : Number(amount) <= 3000 ? 4 : 5)
+        : 0,
       deductFromSettlement: isCod ? isDeductFromSettlement : false,
       rtoDeductFromSettlement: isCod ? isDeductFromSettlement : false,
       rtoSettlementPending: false,
