@@ -65,7 +65,18 @@ const cleanupCompletedShipmentPhotos = async (retentionDays = 7) => {
     let shipmentModified = false;
 
     for (const field of photoFields) {
-      const key = extractR2KeyFromUrl(s[field]);
+      const rawVal = typeof s[field] === 'string' ? s[field].trim() : '';
+      if (!rawVal || rawVal.startsWith('DELETED_')) continue;
+
+      if (rawVal.startsWith('data:')) {
+        s[field] = 'DELETED_STORAGE_RETENTION';
+        deletedPhotosCount++;
+        shipmentModified = true;
+        console.log(`[MONGO MEDIA CLEANUP] Cleared expired Base64 "${field}" from MongoDB for shipment #${s.shipmentId}`);
+        continue;
+      }
+
+      const key = extractR2KeyFromUrl(rawVal);
       if (!key) continue;
       try {
         await r2Service.deleteFromR2(key);
