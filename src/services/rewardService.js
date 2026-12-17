@@ -164,11 +164,14 @@ const grantSellerCashback = async (shipmentId) => {
       console.warn('[Reward Service] Config lookup fallback for seller cashback amount:', cErr.message);
     }
 
-    // Determine cashback amount using authoritative stepped daily volume policy (IST)
+    // Determine cashback amount using tiered Up-to-₹10 policy (Closed Wallet)
     const cashbackDetails = await getSellerDailyCashbackForOrder({
       ShipmentModel: Shipment,
       senderId: shipment.senderId,
-      excludeShipmentId: shipment._id
+      excludeShipmentId: shipment._id,
+      weight: shipment.weight,
+      paymentMode: shipment.paymentMode,
+      isCod: shipment.isCod
     });
     const cashbackAmount = cashbackDetails.amount;
 
@@ -190,15 +193,15 @@ const grantSellerCashback = async (shipmentId) => {
       return { amount: latest?.supplierCashbackPaid || shipment.supplierCashbackPaid || 0 };
     }
 
-    // Credit seller cashback balance atomically
+    // Credit seller Closed Wallet (walletBalance) atomically so cashback stays inside SecureKaro for future bookings
     const sellerBefore = await User.findOneAndUpdate(
       { _id: seller._id },
-      { $inc: { cashbackBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
+      { $inc: { walletBalance: cashbackAmount, totalCashbackEarned: cashbackAmount } },
       { new: false }
     );
-    const balBefore = Number(sellerBefore?.cashbackBalance ?? seller.cashbackBalance) || 0;
+    const balBefore = Number(sellerBefore?.walletBalance ?? seller.walletBalance) || 0;
     const balAfter = parseFloat((balBefore + cashbackAmount).toFixed(2));
-    seller.cashbackBalance = balAfter;
+    seller.walletBalance = balAfter;
 
     const reward = new Reward({
       userId: seller._id,

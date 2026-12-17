@@ -920,6 +920,26 @@ const createShipment = async (req, res) => {
     // Calculate platform service fee (1.6% or ₹10 min if order < ₹200)
     const feeCalc = calculateServiceFee(amount);
 
+    // Gate ₹40 Weekly RTO Relief: requires verified KYC + at least 5 parcels/week (4+ prior in last 7 days)
+    let canEnableRtoProtection = false;
+    if (Boolean(rtoProtectionEnabled) && !isCod) {
+      const hasVerifiedKyc = Boolean(
+        sender?.kycStatus === 'verified' ||
+        sender?.kycTier === 'instant' ||
+        sender?.kycTier === 'full' ||
+        sender?.kycFullStatus === 'approved'
+      );
+      if (hasVerifiedKyc) {
+        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+        const recentWeeklyCount = await Shipment.countDocuments({
+          senderId: req.user._id,
+          createdAt: { $gte: sevenDaysAgo },
+          status: { $ne: 'Cancelled' }
+        });
+        canEnableRtoProtection = recentWeeklyCount >= 4;
+      }
+    }
+
     const shipment = new Shipment({
       shipmentId,
       senderId: req.user._id,
@@ -970,7 +990,7 @@ const createShipment = async (req, res) => {
       photoReviewRequested: Boolean(photoReviewEnabled),
       photoReviewPaid: true,
       photoReviewRefused: false,
-      rtoProtectionEnabled: Boolean(rtoProtectionEnabled),
+      rtoProtectionEnabled: canEnableRtoProtection,
       inboxQrToken: crypto.randomBytes(20).toString('hex'),
       inboxQrGeneratedAt: new Date(),
       inboxQrUsed: false,
@@ -1165,17 +1185,20 @@ const createShipment = async (req, res) => {
       cashbackDetails = await getSellerDailyCashbackForOrder({
         ShipmentModel: Shipment,
         senderId: sender._id,
-        excludeShipmentId: shipment._id
+        excludeShipmentId: shipment._id,
+        weight: shipment.parcelWeight || shipment.weight || 0.5,
+        paymentMode: shipment.paymentMode,
+        isCod: isCod
       });
     } catch (cbTierErr) {
       console.warn('[CASHBACK] Fallback to base tier on count error:', cbTierErr.message);
       cashbackDetails = {
-        amount: 8,
-        tier: 'standard',
-        tierLabel: 'Orders 1–10/day',
+        amount: isCod ? 7 : 3,
+        tier: isCod ? 'heavy_or_cod' : 'prepaid_500g',
+        tierLabel: isCod ? 'COD Order (₹5–₹10)' : '500g Prepaid (₹2–₹3)',
         orderNumberToday: 1,
         dailyResetTimezone: 'IST',
-        floorAmount: 5
+        floorAmount: 2
       };
     }
 

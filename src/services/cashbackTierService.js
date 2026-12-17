@@ -3,34 +3,34 @@
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const SELLER_CASHBACK_FLOOR = 5;
+const SELLER_CASHBACK_FLOOR = 2;
 
 const SELLER_CASHBACK_TIERS = Object.freeze([
   Object.freeze({
-    id: 'standard',
-    label: 'Orders 1–10/day',
+    id: 'prepaid_500g',
+    label: '500g Prepaid (₹2–₹3)',
     minOrder: 1,
     maxOrder: 10,
-    amount: 8
+    amount: 3
   }),
   Object.freeze({
-    id: 'volume_step_1',
-    label: 'Orders 11–25/day',
-    minOrder: 11,
-    maxOrder: 25,
+    id: 'heavy_or_cod',
+    label: '1kg+ or COD Orders (₹5–₹10)',
+    minOrder: 1,
+    maxOrder: 10,
     amount: 7
   }),
   Object.freeze({
-    id: 'volume_step_2',
-    label: 'Orders 26–50/day',
-    minOrder: 26,
-    maxOrder: 50,
-    amount: 6
+    id: 'milestone_bonus',
+    label: 'Every 5th Shipment Milestone',
+    minOrder: 5,
+    maxOrder: null,
+    amount: 10
   }),
   Object.freeze({
     id: 'floor',
-    label: 'Orders 51+/day',
-    minOrder: 51,
+    label: 'High-Volume Floor',
+    minOrder: 11,
     maxOrder: null,
     amount: SELLER_CASHBACK_FLOOR
   })
@@ -61,36 +61,75 @@ function getIstDayWindow(now = new Date()) {
 }
 
 /**
- * Pure stepped daily volume cashback calculation.
- * - Orders 1-10/day: ₹8 (full base)
- * - Orders 11-25/day: ₹7 (step 1)
- * - Orders 26-50/day: ₹6 (step 2)
- * - Orders 51+/day: ₹5 (fixed minimum floor; never decays to 0)
- *
- * @param {number} orderNumberToday 1-indexed order number for the sender today (IST)
- * @returns {{ amount: number, tier: string, tierLabel: string, orderNumberToday: number, floorAmount: number }}
+ * Tiered "Up to ₹10" Closed-Wallet Seller Cashback calculation:
+ * - Milestone Bonus: Every 5th shipment (5th, 10th, 15th...) gets full ₹10
+ * - 1kg+ or COD Orders: ₹5–₹10 (₹10 for 2kg+ or 1kg+ COD; ₹7 for <1kg COD / 1kg prepaid; ₹5 floor)
+ * - 0.5kg < weight < 1kg Prepaid: ₹5 (₹3 after 10/day)
+ * - 500g Prepaid (weight <= 0.5kg): ₹3 (orders 1–10/day) or ₹2 (11+/day)
  */
-function calculateSteppedDailyCashback(orderNumberToday) {
+function calculateSteppedDailyCashback(orderNumberToday, options = {}) {
   const parsed = Number(orderNumberToday);
   const normalizedOrder = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
 
-  for (const tierDef of SELLER_CASHBACK_TIERS) {
-    if (tierDef.maxOrder === null || normalizedOrder <= tierDef.maxOrder) {
-      return {
-        amount: tierDef.amount,
-        tier: tierDef.id,
-        tierLabel: tierDef.id === 'floor' ? `${tierDef.label} (Floor)` : tierDef.label,
-        orderNumberToday: normalizedOrder,
-        floorAmount: SELLER_CASHBACK_FLOOR
-      };
-    }
+  const weightNum = Number(options.weight) > 0 ? Number(options.weight) : 0.5;
+  const isCodOrder = Boolean(options.isCod || String(options.paymentMode || '').toLowerCase() === 'cod');
+  const milestoneNum = Number(options.milestoneOrderNumber);
+
+  // 1. Milestone Bonus: full ₹10 on every 5th shipment
+  if (Number.isFinite(milestoneNum) && milestoneNum >= 5 && milestoneNum % 5 === 0) {
+    return {
+      amount: 10,
+      tier: 'milestone_bonus',
+      tierLabel: `Milestone #${milestoneNum} Bonus (₹10)`,
+      orderNumberToday: normalizedOrder,
+      milestoneOrderNumber: milestoneNum,
+      isMilestone: true,
+      floorAmount: SELLER_CASHBACK_FLOOR
+    };
   }
 
+  // 2. 1kg+ or COD Orders: ₹5 to ₹10
+  if (weightNum >= 1 || isCodOrder) {
+    let amount = 7;
+    if (weightNum >= 2 || (isCodOrder && weightNum >= 1)) {
+      amount = normalizedOrder <= 10 ? 10 : normalizedOrder <= 25 ? 8 : 5;
+    } else {
+      amount = normalizedOrder <= 10 ? 7 : normalizedOrder <= 25 ? 6 : 5;
+    }
+    return {
+      amount,
+      tier: 'heavy_or_cod',
+      tierLabel: isCodOrder ? 'COD Order (₹5–₹10)' : '1kg+ Parcel (₹5–₹10)',
+      orderNumberToday: normalizedOrder,
+      milestoneOrderNumber: Number.isFinite(milestoneNum) ? milestoneNum : normalizedOrder,
+      isMilestone: false,
+      floorAmount: 5
+    };
+  }
+
+  // 3. Mid-weight Prepaid (0.5kg < weight < 1kg)
+  if (weightNum > 0.5) {
+    const amount = normalizedOrder <= 10 ? 5 : 3;
+    return {
+      amount,
+      tier: 'prepaid_mid',
+      tierLabel: 'Prepaid 0.5–1kg (₹3–₹5)',
+      orderNumberToday: normalizedOrder,
+      milestoneOrderNumber: Number.isFinite(milestoneNum) ? milestoneNum : normalizedOrder,
+      isMilestone: false,
+      floorAmount: 3
+    };
+  }
+
+  // 4. 500g Prepaid: ₹2–₹3
+  const amount = normalizedOrder <= 10 ? 3 : 2;
   return {
-    amount: SELLER_CASHBACK_FLOOR,
-    tier: 'floor',
-    tierLabel: 'Orders 51+/day (Floor)',
+    amount,
+    tier: 'prepaid_500g',
+    tierLabel: '500g Prepaid (₹2–₹3)',
     orderNumberToday: normalizedOrder,
+    milestoneOrderNumber: Number.isFinite(milestoneNum) ? milestoneNum : normalizedOrder,
+    isMilestone: false,
     floorAmount: SELLER_CASHBACK_FLOOR
   };
 }
@@ -129,6 +168,9 @@ async function getSellerDailyCashbackForOrder({
   ShipmentModel,
   senderId,
   excludeShipmentId = null,
+  weight = 0.5,
+  paymentMode = 'prepaid',
+  isCod = false,
   now = new Date()
 }) {
   const windowInfo = getIstDayWindow(now);
@@ -138,12 +180,25 @@ async function getSellerDailyCashbackForOrder({
     excludeShipmentId,
     now
   });
+  let previousTotalOrders = 0;
+  if (ShipmentModel && senderId) {
+    const totalQuery = { senderId, status: { $ne: 'Cancelled' } };
+    if (excludeShipmentId) totalQuery._id = { $ne: excludeShipmentId };
+    previousTotalOrders = await ShipmentModel.countDocuments(totalQuery);
+  }
   const orderNumberToday = previousOrdersToday + 1;
-  const calc = calculateSteppedDailyCashback(orderNumberToday);
+  const milestoneOrderNumber = previousTotalOrders + 1;
+  const calc = calculateSteppedDailyCashback(orderNumberToday, {
+    weight,
+    paymentMode,
+    isCod,
+    milestoneOrderNumber
+  });
 
   return {
     ...calc,
     previousOrdersToday,
+    previousTotalOrders,
     dailyResetTimezone: 'IST',
     istDate: windowInfo.istDate,
     resetsAtUtc: windowInfo.resetsAtUtc,

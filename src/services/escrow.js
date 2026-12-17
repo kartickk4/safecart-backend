@@ -310,7 +310,10 @@ const releaseEscrow = async (shipmentId, receiverId) => {
       const settlementCb = await getSellerDailyCashbackForOrder({
         ShipmentModel: Shipment,
         senderId: sender._id,
-        excludeShipmentId: shipment._id
+        excludeShipmentId: shipment._id,
+        weight: shipment.parcelWeight || shipment.weight || 0.5,
+        paymentMode: shipment.paymentMode,
+        isCod: shipment.paymentMode === 'cod' || shipment.isCod
       });
       const deferredCashback = Number(settlementCb?.amount) || 0;
       if (deferredCashback > 0) {
@@ -963,7 +966,7 @@ const refundUndeliveredEscrow = async (shipmentId, reason = 'Carrier reported de
   );
 
   // Platform does not collect or hold parcel payment; refund of parcel principal is settled directly with seller
-  const supplierRelief = 0;
+  let supplierRelief = 0;
   const receiverPenalty = 0;
   const receiverRefund = 0;
   const supplierBuyerPenaltyShare = 0;
@@ -1092,6 +1095,69 @@ const refundUndeliveredEscrow = async (shipmentId, reason = 'Carrier reported de
         `Courier marked shipment ${shipment.shipmentId} as undelivered / RTO (${reason}). Return freight of ${fmt(rtoFreightCharge)} was deducted from your wallet reserve. The parcel is returning to your pickup address.`,
         'payment'
       );
+
+      // ₹40 Weekly RTO Relief (Closed Wallet): requires verified KYC + >= 5 parcels in last 7 days + once per 7 days
+      if (shipment.rtoProtectionEnabled === true) {
+        const hasVerifiedKyc = Boolean(
+          supplier.kycStatus === 'verified' ||
+          supplier.kycTier === 'instant' ||
+          supplier.kycTier === 'full' ||
+          supplier.kycFullStatus === 'approved'
+        );
+        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+        const weeklyCount = hasVerifiedKyc
+          ? await Shipment.countDocuments({
+              senderId: supplier._id,
+              createdAt: { $gte: sevenDaysAgo },
+              status: { $ne: 'Cancelled' }
+            })
+          : 0;
+
+        if (hasVerifiedKyc && weeklyCount >= 5) {
+          const reliefAmount = Math.min(40, rtoFreightCharge);
+          const nowDate = new Date();
+          const claimedReliefUser = await User.findOneAndUpdate(
+            {
+              _id: supplier._id,
+              $or: [
+                { lastRtoReliefAt: { $exists: false } },
+                { lastRtoReliefAt: null },
+                { lastRtoReliefAt: { $lte: sevenDaysAgo } }
+              ]
+            },
+            { $set: { lastRtoReliefAt: nowDate }, $inc: { walletBalance: reliefAmount } },
+            { new: true }
+          );
+
+          if (claimedReliefUser) {
+            supplierRelief = reliefAmount;
+            const reliefAfter = parseFloat(Number(claimedReliefUser.walletBalance).toFixed(2));
+            const reliefBefore = parseFloat((reliefAfter - reliefAmount).toFixed(2));
+            await Shipment.updateOne(
+              { _id: shipment._id },
+              { $set: { undeliveredSupplierRelief: reliefAmount, rtoCompensationClaimed: true } }
+            );
+            await recordTransaction({
+              userId: supplier._id,
+              type: 'credit',
+              amount: reliefAmount,
+              source: 'rto_relief',
+              description: `₹${reliefAmount} Weekly RTO Relief (Closed Wallet) for ${shipment.shipmentId}`,
+              paymentGateway: 'system',
+              balanceBefore: reliefBefore,
+              balanceAfter: reliefAfter,
+              metadata: { shipmentId: shipment.shipmentId, weeklyCount }
+            });
+            await createNotification(
+              supplier._id,
+              'verified_user',
+              `🛡️ ₹${reliefAmount} Weekly RTO Relief Credited!`,
+              `Your ₹${reliefAmount} Weekly RTO Relief for ${shipment.shipmentId} has been credited to your SecureKaro Closed Wallet.`,
+              'payment'
+            );
+          }
+        }
+      }
     }
   }
 
