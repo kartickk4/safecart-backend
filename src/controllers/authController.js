@@ -20,6 +20,73 @@ const isProSubscriptionActive = (u) => {
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
   return (Date.now() - new Date(u.proUpgradedAt).getTime()) < thirtyDaysMs;
 };
+
+/**
+ * Syncs verified KYC status (Instant or Full) from a verified sibling account
+ * sharing the same verified email or verified phone so dual-role/multi-device logins
+ * stay consistent without copying unique PAN/Aadhaar hashes.
+ */
+async function syncVerifiedKycFromSibling(user) {
+  if (!user) return false;
+  const alreadyFull = user.kycTier === 'full' || user.kycFullStatus === 'approved';
+  const alreadyInstant = user.kycStatus === 'verified' || user.kycTier === 'instant';
+  if (alreadyFull) return false;
+
+  const identityFilters = [];
+  if (user.isEmailVerified === true && user.email) {
+    identityFilters.push({ email: user.email.toLowerCase().trim(), isEmailVerified: true });
+  }
+  if (user.isPhoneVerified === true && user.phone) {
+    const clean10 = String(user.phone).replace(/\D/g, '').slice(-10);
+    if (clean10.length === 10) {
+      identityFilters.push({
+        phone: { $in: [clean10, `+91${clean10}`, `91${clean10}`, user.phone.trim()] },
+        isPhoneVerified: true
+      });
+    }
+  }
+  if (identityFilters.length === 0) return false;
+
+  const kycSibling = await User.findOne({
+    _id: { $ne: user._id },
+    $or: identityFilters,
+    $and: [
+      {
+        $or: [
+          { kycStatus: 'verified' },
+          { kycTier: { $in: ['instant', 'full'] } },
+          { kycFullStatus: 'approved' }
+        ]
+      }
+    ]
+  }).sort({ kycFullApprovedAt: -1, kycVerifiedAt: -1 });
+
+  if (!kycSibling) return false;
+
+  let changed = false;
+  const sibFull = kycSibling.kycTier === 'full' || kycSibling.kycFullStatus === 'approved';
+  const sibInstant = kycSibling.kycStatus === 'verified' || kycSibling.kycTier === 'instant' || sibFull;
+
+  if (sibInstant && !alreadyInstant) {
+    user.kycStatus = 'verified';
+    user.kycTier = sibFull ? 'full' : 'instant';
+    user.kycVerifiedName = user.kycVerifiedName || kycSibling.kycVerifiedName || '';
+    user.kycPanMasked = user.kycPanMasked || kycSibling.kycPanMasked || '';
+    user.kycAadhaarLast4 = user.kycAadhaarLast4 || kycSibling.kycAadhaarLast4 || '';
+    user.kycVerifiedAt = user.kycVerifiedAt || kycSibling.kycVerifiedAt || new Date();
+    changed = true;
+  }
+  if (sibFull && !alreadyFull) {
+    user.kycTier = 'full';
+    user.kycFullStatus = 'approved';
+    user.kycFullApprovedAt = user.kycFullApprovedAt || kycSibling.kycFullApprovedAt || new Date();
+    changed = true;
+  }
+  if (changed) {
+    await user.save();
+  }
+  return changed;
+}
 // M-02: Mask sensitive financial identifiers in standard user responses
 const maskBankDetails = (bd) => {
   if (!bd) return {};
@@ -458,6 +525,7 @@ const login = async (req, res) => {
           await user.save();
         }
       }
+      await syncVerifiedKycFromSibling(user);
 
       const accessToken = generateAccessToken(user);
       setAuthCookie(res, accessToken);
@@ -854,6 +922,7 @@ const verifyOtp = async (req, res) => {
         await user.save();
       }
     }
+    await syncVerifiedKycFromSibling(user);
 
     const accessToken = generateAccessToken(user);
     setAuthCookie(res, accessToken);
@@ -1465,6 +1534,7 @@ const googleAuth = async (req, res) => {
         await user.save();
       }
     }
+    await syncVerifiedKycFromSibling(user);
 
     // Sync user-set password from verified sibling account under same email if missing on this role
     if (!user.passwordSetByUser && user.isEmailVerified === true) {
@@ -1565,6 +1635,7 @@ const switchRole = async (req, res) => {
         }
       }
       await alternateUser.save();
+      await syncVerifiedKycFromSibling(alternateUser);
       const accessToken = generateAccessToken(alternateUser);
       setAuthCookie(res, accessToken);
       return res.json({
@@ -1613,6 +1684,18 @@ const switchRole = async (req, res) => {
         totalWithdrawn: 0,
         isPro: isProSubscriptionActive(currentUser),
         proPlan: currentUser.proPlan || (currentUser.isPro ? 'Pro' : 'Standard'),
+        ...(currentUser.kycStatus === 'verified' || currentUser.kycTier === 'instant' || currentUser.kycTier === 'full' || currentUser.kycFullStatus === 'approved'
+          ? {
+              kycStatus: 'verified',
+              kycTier: (currentUser.kycTier === 'full' || currentUser.kycFullStatus === 'approved') ? 'full' : 'instant',
+              kycFullStatus: (currentUser.kycTier === 'full' || currentUser.kycFullStatus === 'approved') ? 'approved' : 'none',
+              kycVerifiedName: currentUser.kycVerifiedName || '',
+              kycPanMasked: currentUser.kycPanMasked || '',
+              kycAadhaarLast4: currentUser.kycAadhaarLast4 || '',
+              kycVerifiedAt: currentUser.kycVerifiedAt || new Date(),
+              ...(currentUser.kycFullApprovedAt ? { kycFullApprovedAt: currentUser.kycFullApprovedAt } : {})
+            }
+          : {}),
         proUpgradedAt: currentUser.proUpgradedAt || (currentUser.isPro ? new Date() : null)
       });
     } catch (createErr) {
