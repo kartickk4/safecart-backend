@@ -67,6 +67,18 @@ const aadhaarQrService = loadMod('services', 'aadhaarQrService');
  */
 const getProfile = async (req, res) => {
   try {
+    // Sync verified KYC status (Instant or Full) from verified sibling account on every profile fetch
+    if (req.user) {
+      try {
+        const { syncVerifiedKycFromSibling } = require('./authController');
+        if (typeof syncVerifiedKycFromSibling === 'function') {
+          await syncVerifiedKycFromSibling(req.user);
+        }
+      } catch (kycSyncErr) {
+        console.warn('[getProfile] Sibling KYC sync notice:', kycSyncErr.message);
+      }
+    }
+
     // If not pro on this role, check if user is pro on their verified other role account
     if (req.user && !req.user.isPro && req.user.isEmailVerified === true && req.user.email) {
       const proSibling = await User.findOne({

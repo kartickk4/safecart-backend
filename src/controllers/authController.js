@@ -1749,6 +1749,11 @@ const getMe = async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Not authorized' });
   }
+  try {
+    await syncVerifiedKycFromSibling(req.user);
+  } catch (syncErr) {
+    console.warn('[getMe] Sibling KYC sync notice:', syncErr.message);
+  }
   return res.json({
     user: formatUserResponse(req.user)
   });
@@ -1846,7 +1851,8 @@ module.exports = {
   googleAuth,
   switchRole,
   getMe,
-  logout
+  logout,
+  syncVerifiedKycFromSibling
 };
 
 
