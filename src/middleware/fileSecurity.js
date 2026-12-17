@@ -16,6 +16,9 @@ const ALLOWED_MIME_TYPES = Object.freeze([
   'image/png',
   'image/webp',
   'image/heic',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
   'application/pdf'
 ]);
 
@@ -25,6 +28,9 @@ const ALLOWED_EXTENSIONS = Object.freeze([
   '.png',
   '.webp',
   '.heic',
+  '.mp4',
+  '.mov',
+  '.webm',
   '.pdf'
 ]);
 
@@ -35,7 +41,7 @@ const DANGEROUS_EXTENSIONS = Object.freeze([
   '.svg', '.xml', '.xhtml', '.asp', '.aspx', '.jsp', '.jspx', '.py', '.ps1', '.htaccess'
 ]);
 
-const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB (supports short defect/unboxing videos)
 
 /**
  * Inspect raw binary buffer magic bytes to accurately detect file format
@@ -69,13 +75,24 @@ function detectMagicBytes(buffer) {
     return 'image/webp';
   }
 
-  // HEIC / HEIF: byte 4-7 = 'ftyp', bytes 8-11 in ['heic', 'heix', 'hevc', 'mif1', 'msf1']
+  // HEIC / HEIF or ISO Base Media (MP4 / MOV)
   if (buffer.length >= 12 &&
       buffer[4] === 0x66 && buffer[5] === 0x74 && buffer[6] === 0x79 && buffer[7] === 0x70) {
     const brand = buffer.toString('utf8', 8, 12).toLowerCase();
     if (['heic', 'heix', 'hevc', 'mif1', 'msf1'].includes(brand)) {
       return 'image/heic';
     }
+    if (brand === 'qt  ') {
+      return 'video/quicktime';
+    }
+    if (['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'm4v ', '3gp4', '3gp5'].includes(brand)) {
+      return 'video/mp4';
+    }
+  }
+
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buffer[0] === 0x1A && buffer[1] === 0x45 && buffer[2] === 0xDF && buffer[3] === 0xA3) {
+    return 'video/webm';
   }
 
   return null;
