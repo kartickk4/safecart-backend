@@ -1935,13 +1935,17 @@ const confirmDelivery = async (shipmentId, receiverId, { choice = 'keep_open_24h
   // Option 1: Confirm and close the Return window
   if (choice === 'immediate' || choice === 'confirm_and_close') {
     const result = await releaseEscrow(shipmentId, receiverId);
-    result.shipment.deliveryConfirmed = true;
-    result.shipment.deliveryConfirmedAt = new Date();
-    result.shipment.returnWindowClosed = true;
-    result.shipment.returnWindowExpiresAt = new Date();
-    result.shipment.returnWindowChoice = 'ImmediateClose';
-    result.shipment.returnClosedAt = new Date();
-    await result.shipment.save();
+    const now = new Date();
+    const confirmFields = {
+      deliveryConfirmed: true,
+      deliveryConfirmedAt: now,
+      returnWindowClosed: true,
+      returnWindowExpiresAt: now,
+      returnWindowChoice: 'ImmediateClose',
+      returnClosedAt: now
+    };
+    Object.assign(result.shipment, confirmFields);
+    await Shipment.updateOne({ _id: result.shipment._id }, { $set: confirmFields });
 
     if (journey) {
       journey.milestones.push({
@@ -2023,7 +2027,7 @@ const confirmDelivery = async (shipmentId, receiverId, { choice = 'keep_open_24h
         phone: targetPhone,
         receiverName: shipment.receiverName || (receiver && receiver.fullName),
         shipmentId: shipment.shipmentId,
-        returnAllowed: Boolean(shipment.returnAllowed),
+        returnAllowed: shipment.returnAllowed !== false,
         returnWindowHours: 24
       });
     }
