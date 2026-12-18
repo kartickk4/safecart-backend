@@ -1,0 +1,983 @@
+{
+  "version": 1,
+  "command": [
+    "node",
+    "server.js"
+  ],
+  "lang": "node",
+  "runtime": "C:\\Program Files\\nodejs\\node.exe",
+  "base": ".",
+  "wall": 15.046884,
+  "hotspots": [
+    {
+      "id": "src.services.phonepeService.resolveSaltKey",
+      "file": "src/services/phonepeService.js",
+      "line": 11,
+      "end_line": 21,
+      "name": "resolveSaltKey",
+      "qualname": "resolveSaltKey",
+      "module": "src.services.phonepeService",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.000559,
+      "cumtime": 0.001649,
+      "share": 0.00010959079634029212,
+      "self_share": 0.000037150548910990475,
+      "portability": 0.9,
+      "score": 0.00009863171670626291,
+      "blockers": [],
+      "warnings": [
+        "declared with const, it's declared with let while the port is switched on",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "key",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "const resolveSaltKey = (key) => {\n  if (!key) return '';\n  const trimmed = key.trim();\n  try {\n    const decoded = Buffer.from(trimmed, 'base64').toString('utf8');\n    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded)) {\n      return decoded;\n    }\n  } catch (e) {}\n  return trimmed;\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.app.loadModule",
+      "file": "src/app.js",
+      "line": 14,
+      "end_line": 23,
+      "name": "loadModule",
+      "qualname": "loadModule",
+      "module": "src.app",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 2.090696,
+      "share": 0.1389454454490378,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "relSubPath",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "relRootPath",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadModule(relSubPath, relRootPath) {\n  const p1 = path.resolve(__dirname, relSubPath);\n  const p2 = path.resolve(__dirname, relRootPath);\n  const p3 = path.resolve(__dirname, '..', relRootPath);\n  if (fs.existsSync(p1)) return require(p1);\n  if (fs.existsSync(p2)) return require(p2);\n  if (fs.existsSync(p3)) return require(p3);\n  try { return require(`./${relSubPath}`); } catch(e) {}\n  return require(`./${relRootPath}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.authRoutes.loadModule",
+      "file": "src/routes/authRoutes.js",
+      "line": 5,
+      "end_line": 19,
+      "name": "loadModule",
+      "qualname": "loadModule",
+      "module": "src.routes.authRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.542015,
+      "share": 0.03602174377100269,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "target",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadModule(target) {\n  const candidates = [\n    path.resolve(__dirname, '..', 'controllers', target),\n    path.resolve(__dirname, 'controllers', target),\n    path.resolve(__dirname, target),\n    path.resolve(process.cwd(), 'src', 'controllers', target),\n    path.resolve(process.cwd(), 'controllers', target),\n    path.resolve(process.cwd(), target)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  return require(`../controllers/${target}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.authRoutes.loadMod",
+      "file": "src/routes/authRoutes.js",
+      "line": 21,
+      "end_line": 36,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.authRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.406622,
+      "share": 0.027023668156144487,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.shipmentRoutes.loadMod",
+      "file": "src/routes/shipmentRoutes.js",
+      "line": 5,
+      "end_line": 20,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.shipmentRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.310558,
+      "share": 0.020639356294632163,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.agentRoutes.loadMod",
+      "file": "src/routes/agentRoutes.js",
+      "line": 7,
+      "end_line": 17,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.agentRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.280468,
+      "share": 0.018639606711927863,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(process.cwd(), 'src', type, name),\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  return require(`../${type}/${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.adminTwoFARoutes.loadMod",
+      "file": "src/routes/adminTwoFARoutes.js",
+      "line": 21,
+      "end_line": 37,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.adminTwoFARoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.170073,
+      "share": 0.011302871744076714,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.controllers.authController.loadMod",
+      "file": "src/controllers/authController.js",
+      "line": 107,
+      "end_line": 122,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.controllers.authController",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.113136,
+      "share": 0.007518898929505936,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\r\n  const candidates = [\r\n    path.resolve(__dirname, '..', type, name),\r\n    path.resolve(__dirname, type, name),\r\n    path.resolve(__dirname, name),\r\n    path.resolve(process.cwd(), 'src', type, name),\r\n    path.resolve(process.cwd(), type, name),\r\n    path.resolve(process.cwd(), name)\r\n  ];\r\n  for (const c of candidates) {\r\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\r\n    if (fs.existsSync(c)) return require(c);\r\n  }\r\n  try { return require(`../${type}/${name}`); } catch (e) { }\r\n  return require(`./${name}`);\r\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.config.db.connectDB",
+      "file": "src/config/db.js",
+      "line": 22,
+      "end_line": 77,
+      "name": "connectDB",
+      "qualname": "connectDB",
+      "module": "src.config.db",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.001208,
+      "cumtime": 0.064099,
+      "share": 0.004259951761441107,
+      "self_share": 0.00008028240265559302,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "async",
+        "does I/O: process, console, require"
+      ],
+      "warnings": [
+        "declared with const, it's declared with let while the port is switched on",
+        "calls scheduleReconnect, they get ported together with it",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "const connectDB = async () => {\n  // If already connected or connecting, do not call connect again\n  if (mongoose.connection.readyState === 1 || mongoose.connection.readyState === 2) {\n    return;\n  }\n  if (isConnecting) {\n    return;\n  }\n  isConnecting = true;\n\n  try {\n    const connStr = process.env.MONGODB_URI;\n    if (!connStr) {\n      console.warn('⚠️ WARNING: MONGODB_URI is not set in environment variables.');\n      isConnecting = false;\n      return;\n    }\n\n    const maxPool = parseInt(process.env.DB_MAX_POOL_SIZE, 10) || 100;\n    const minPool = parseInt(process.env.DB_MIN_POOL_SIZE, 10) || 5;\n\n    const conn = await mongoose.connect(connStr, {\n      serverSelectionTimeoutMS: 15000,\n      heartbeatFrequencyMS: 10000,\n      maxPoolSize: maxPool,\n      minPoolSize: minPool,\n      socketTimeoutMS: 45000,\n    });\n    isConnecting = false;\n    if (reconnectTimer) {\n      clearTimeout(reconnectTimer);\n      reconnectTimer = null;\n    }\n    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);\n\n    // Execute automated database migration ONLY ONCE on server startup\n    if (!hasMigrated) {\n      hasMigrated = true;\n      try {\n        const { runDatabaseMigrations } = require('../utils/dbMigration');\n        const indexes = await conn.connection.db.collection('users').indexes();\n        if (indexes.some(idx => idx.name === 'email_1')) {\n          await conn.connection.db.collection('users').dropIndex('email_1');\n          console.log('✅ Legacy email_1 index dropped.');\n        }\n        await runDatabaseMigrations(conn.connection.db);\n      } catch (e) {\n        console.warn('Database migration note:', e.message);\n      }\n    }\n  } catch (error) {\n    isConnecting = false;\n    console.error(`❌ MongoDB Connection Error: ${error.message}`);\n    scheduleReconnect(5000);\n  }\n}",
+      "calls": [
+        "scheduleReconnect"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.utils.dbMigration.runDatabaseMigrations",
+      "file": "src/utils/dbMigration.js",
+      "line": 8,
+      "end_line": 237,
+      "name": "runDatabaseMigrations",
+      "qualname": "runDatabaseMigrations",
+      "module": "src.utils.dbMigration",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.00134,
+      "cumtime": 0.026427,
+      "share": 0.0017563104759762884,
+      "self_share": 0.00008905498307822404,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "async",
+        "does I/O: console, process",
+        "not deterministic: new Date, Date.now"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "db",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "async function runDatabaseMigrations(db) {\n  console.log('🔄 [DB MIGRATION] Starting database schema & index validation...');\n  const results = {\n    indexesCreated: [],\n    usersUpdated: 0,\n    shipmentsUpdated: 0,\n    rewardsUpdated: 0\n  };\n\n  try {\n    // ----------------------------------------------------\n    // 1. INDEX CREATION & VALIDATION\n    // ----------------------------------------------------\n    const ensureIndex = async (collectionName, indexSpec, options = {}) => {\n      try {\n        const col = db.collection(collectionName);\n        const res = await col.createIndex(indexSpec, options);\n        results.indexesCreated.push(`${collectionName}: ${JSON.stringify(indexSpec)} (${res})`);\n      } catch (err) {\n        console.warn(`[DB MIGRATION] Index warning on ${collectionName}:`, err.message);\n      }\n    };\n\n    // User Indexes\n    await ensureIndex('users', { email: 1, role: 1 }, { unique: true });\n    await ensureIndex('users', { phone: 1 }, { sparse: true });\n\n    // Shipment Indexes\n    await ensureIndex('shipments', { shipmentId: 1 }, { unique: true });\n    await ensureIndex('shipments', { senderId: 1 });\n    await ensureIndex('shipments', { receiverPhone: 1 });\n    await ensureIndex('shipments', { senderId: 1, confirmationWindowClosed: 1 });\n    await ensureIndex('shipments', { senderId: 1, returnStatus: 1 });\n    await ensureIndex('shipments', { returnWindowClosed: 1, returnWindowExpiresAt: 1 });\n    await ensureIndex('shipments', { returnAllowed: 1 });\n    await ensureIndex('shipments', { returnAwbCode: 1 });\n    await ensureIndex('shipments', { returnCarrierSlug: 1 });\n    await ensureIndex('shipments', { status: 1 });\n    await ensureIndex('shipments', { createdAt: -1 });\n\n    // Reward Indexes\n    await ensureIndex('rewards', { userId: 1, createdAt: -1 });\n    await ensureIndex('rewards', { shipmentId: 1 });\n    await ensureIndex('rewards', { type: 1 });\n\n    // Notification Indexes\n    await ensureIndex('notifications', { userId: 1, createdAt: -1 });\n    await ensureIndex('notifications', { userId: 1, read: 1 });\n\n    // Claim Indexes\n    await ensureIndex('claims', { claimId: 1 }, { unique: true });\n    await ensureIndex('claims', { shipmentId: 1 });\n    await ensureIndex('claims', { filedBy: 1 });\n\n    // CarrierJourney Indexes\n    await ensureIndex('carrierjourneys', { shipmentId: 1 }, { unique: true });\n\n    // ----------------------------------------------------\n    // 2. USER DATA BACKFILL & CLEANSE\n    // ----------------------------------------------------\n    const userCol = db.collection('users');\n    \n    // Clean legacy empty string phone entries\n    await userCol.updateMany({ phone: \"\" }, { $unset: { phone: 1 } });\n\n    // Backfill numeric wallet balances and stats\n    const userUpdateRes = await userCol.updateMany(\n      {\n        $or: [\n          { cashbackBalance: { $exists: false } },\n          { cashbackBalance: null },\n          { totalCashbackEarned: { $exists: false } },\n          { totalCashbackEarned: null },\n          { totalWithdrawn: { $exists: false } },\n          { totalWithdrawn: null },\n          { walletBalance: { $exists: false } },\n          { walletBalance: null },\n          { bankDetails: { $exists: false } },\n          { bankDetails: null }\n        ]\n      },\n      [\n        {\n          $set: {\n            cashbackBalance: { $ifNull: [\"$cashbackBalance\", 0] },\n            totalCashbackEarned: { $ifNull: [\"$totalCashbackEarned\", 0] },\n            totalWithdrawn: { $ifNull: [\"$totalWithdrawn\", 0] },\n            walletBalance: { $ifNull: [\"$walletBalance\", 0] },\n            bankDetails: {\n              accountHolderName: { $ifNull: [\"$bankDetails.accountHolderName\", \"\"] },\n              accountNumber: { $ifNull: [\"$bankDetails.accountNumber\", \"\"] },\n              ifscCode: { $ifNull: [\"$bankDetails.ifscCode\", \"\"] },\n              bankName: { $ifNull: [\"$bankName\", \"\"] },\n              upiId: { $ifNull: [\"$bankDetails.upiId\", \"\"] }\n            }\n          }\n        }\n      ]\n    );\n    results.usersUpdated = userUpdateRes.modifiedCount || 0;\n\n    // Ensure platform super admin is seeded with full administrative access\n    const adminEmails = ['kartickdas6289@gmail.com'];\n    if (process.env.ADMIN_EMAIL) adminEmails.push(process.env.ADMIN_EMAIL.toLowerCase().trim());\n    if (process.env.SUPER_ADMIN_EMAIL) adminEmails.push(process.env.SUPER_ADMIN_EMAIL.toLowerCase().trim());\n\n    await userCol.updateMany(\n      { email: { $in: adminEmails } },\n      {\n        $set: {\n          isAdmin: true,\n          adminRole: 'super_admin'\n        }\n      }\n    );\n    console.log(`✅ [DB MIGRATION] Super admin access confirmed for ${adminEmails.join(', ')}`);\n\n    // ----------------------------------------------------\n    // 3. SHIPMENT DATA BACKFILL & 24H WINDOW FIELDS\n    // ----------------------------------------------------\n    const shipmentCol = db.collection('shipments');\n    const allShipments = await shipmentCol.find({}).toArray();\n\n    for (const s of allShipments) {\n      const updates = {};\n      const hasAwb = Boolean(s.awbCode && typeof s.awbCode === 'string' && s.awbCode.trim() !== '');\n      const hasPaid = Boolean(s.receiverPaymentDone || s.escrowStage >= 2 || (s.status !== 'Awaiting Payment' && s.status !== 'Cancelled'));\n      const isReleased = s.status === 'Released';\n\n      if (s.trackingSubmitted === undefined || s.trackingSubmitted === null) {\n        updates.trackingSubmitted = hasAwb;\n      }\n      if (s.receiverPaymentDone === undefined || s.receiverPaymentDone === null) {\n        updates.receiverPaymentDone = hasPaid;\n      }\n      if (s.supplierCashbackAmount === undefined || s.supplierCashbackAmount === null) {\n        updates.supplierCashbackAmount = (hasAwb && hasPaid) ? 2 : 0;\n      }\n      if (s.daysInEscrow === undefined || s.daysInEscrow === null) {\n        updates.daysInEscrow = 0;\n      }\n      if (s.supplierCashbackPaid === undefined || s.supplierCashbackPaid === null) {\n        updates.supplierCashbackPaid = 0;\n      }\n      if (s.principalDisbursedToSupplier === undefined || s.principalDisbursedToSupplier === null) {\n        updates.principalDisbursedToSupplier = isReleased ? (s.amount || 0) : 0;\n      }\n      if (s.principalRefundedToReceiver === undefined || s.principalRefundedToReceiver === null) {\n        updates.principalRefundedToReceiver = 0;\n      }\n\n      // Check return window state\n      if (s.returnAllowed === undefined || s.returnAllowed === null) {\n        updates.returnAllowed = true;\n      }\n      if (s.deliveryConfirmed === undefined || s.deliveryConfirmed === null) {\n        updates.deliveryConfirmed = isReleased;\n      }\n      if (s.returnWindowClosed === undefined || s.returnWindowClosed === null) {\n        updates.returnWindowClosed = isReleased;\n      }\n      if (s.returnWindowChoice === undefined || s.returnWindowChoice === null) {\n        updates.returnWindowChoice = isReleased ? 'ImmediateClose' : 'None';\n      }\n\n      // Check confirmation window state\n      if (s.confirmationWindowClosed === undefined || s.confirmationWindowClosed === null) {\n        if (isReleased) {\n          updates.confirmationWindowClosed = true;\n          if (!s.withdrawableAt) updates.withdrawableAt = s.updatedAt || new Date();\n        } else if (s.confirmationWindowExpiresAt && Date.now() >= new Date(s.confirmationWindowExpiresAt).getTime()) {\n          updates.confirmationWindowClosed = true;\n          if (!s.withdrawableAt) updates.withdrawableAt = new Date(s.confirmationWindowExpiresAt);\n        } else {\n          updates.confirmationWindowClosed = false;\n        }\n      }\n\n      if (Object.keys(updates).length > 0) {\n        await shipmentCol.updateOne({ _id: s._id }, { $set: updates });\n        results.shipmentsUpdated++;\n      }\n    }\n\n    // ----------------------------------------------------\n    // 4. REWARDS DATA BACKFILL\n    // ----------------------------------------------------\n    const rewardCol = db.collection('rewards');\n    \n    // Backfill legacy rewards where role or category are missing\n    const rewardEarnedRes = await rewardCol.updateMany(\n      { \n        type: 'CASHBACK_EARNED',\n        $or: [{ role: { $exists: false } }, { role: null }, { category: { $exists: false } }, { category: null }]\n      },\n      { \n        $set: { \n          role: 'Receiver', \n          category: 'PREPAYMENT_REWARD' \n        } \n      }\n    );\n\n    const rewardWithdrawRes = await rewardCol.updateMany(\n      { \n        type: 'WITHDRAWAL',\n        $or: [{ role: { $exists: false } }, { role: null }, { category: { $exists: false } }, { category: null }]\n      },\n      { \n        $set: { \n          role: 'Receiver', \n          category: 'WITHDRAWAL' \n        } \n      }\n    );\n\n    results.rewardsUpdated = (rewardEarnedRes.modifiedCount || 0) + (rewardWithdrawRes.modifiedCount || 0);\n\n    console.log(`✅ [DB MIGRATION COMPLETED]`);\n    console.log(`   - Indexes verified/created: ${results.indexesCreated.length}`);\n    console.log(`   - Users backfilled/updated: ${results.usersUpdated}`);\n    console.log(`   - Shipments backfilled/updated: ${results.shipmentsUpdated}`);\n    console.log(`   - Rewards backfilled/updated: ${results.rewardsUpdated}`);\n\n    return results;\n  } catch (error) {\n    console.error('❌ [DB MIGRATION ERROR]:', error.message);\n    throw error;\n  }\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.utils.dbMigration.ensureIndex",
+      "file": "src/utils/dbMigration.js",
+      "line": 21,
+      "end_line": 29,
+      "name": "ensureIndex",
+      "qualname": "ensureIndex",
+      "module": "src.utils.dbMigration",
+      "kind": "method",
+      "ncalls": 0,
+      "tottime": 0.00276,
+      "cumtime": 0.022433,
+      "share": 0.0014908734592491044,
+      "self_share": 0.0001834266815641032,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method or nested function (top-level functions and static methods only for now)",
+        "async",
+        "does I/O: console"
+      ],
+      "warnings": [
+        "declared with const, it's declared with let while the port is switched on",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "collectionName",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "indexSpec",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "options",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "    const ensureIndex = async (collectionName, indexSpec, options = {}) => {\n      try {\n        const col = db.collection(collectionName);\n        const res = await col.createIndex(indexSpec, options);\n        results.indexesCreated.push(`${collectionName}: ${JSON.stringify(indexSpec)} (${res})`);\n      } catch (err) {\n        console.warn(`[DB MIGRATION] Index warning on ${collectionName}:`, err.message);\n      }\n    }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.profileRoutes.loadMod",
+      "file": "src/routes/profileRoutes.js",
+      "line": 6,
+      "end_line": 22,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.profileRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.022121,
+      "share": 0.001470138269159249,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.controllers.profileController.loadMod",
+      "file": "src/controllers/profileController.js",
+      "line": 35,
+      "end_line": 51,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.controllers.profileController",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.018095,
+      "share": 0.001202574566269003,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.adminRoutes.loadMod",
+      "file": "src/routes/adminRoutes.js",
+      "line": 5,
+      "end_line": 21,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.adminRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.009913,
+      "share": 0.0006588074979510708,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.walletRoutes.loadMod",
+      "file": "src/routes/walletRoutes.js",
+      "line": 5,
+      "end_line": 21,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.walletRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.00937,
+      "share": 0.0006227202921216113,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.claimRoutes.loadMod",
+      "file": "src/routes/claimRoutes.js",
+      "line": 5,
+      "end_line": 20,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.claimRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.006193,
+      "share": 0.0004115802314951055,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.services.pickupService.loadMod",
+      "file": "src/services/pickupService.js",
+      "line": 4,
+      "end_line": 19,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.services.pickupService",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.000598,
+      "cumtime": 0.005516,
+      "share": 0.00036658752735782373,
+      "self_share": 0.000039742447672222365,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.rewardRoutes.loadMod",
+      "file": "src/routes/rewardRoutes.js",
+      "line": 5,
+      "end_line": 20,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.rewardRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.004708,
+      "share": 0.00031288870174050657,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.trackingRoutes.loadMod",
+      "file": "src/routes/trackingRoutes.js",
+      "line": 5,
+      "end_line": 21,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.trackingRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.000596,
+      "cumtime": 0.002351,
+      "share": 0.0001562449740424662,
+      "self_share": 0.00003960952978703098,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.controllers.adminController.loadMod",
+      "file": "src/controllers/adminController.js",
+      "line": 5,
+      "end_line": 21,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.controllers.adminController",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.001878,
+      "share": 0.00012480989419470502,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  try { return require(`./${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.routes.notificationRoutes.loadMod",
+      "file": "src/routes/notificationRoutes.js",
+      "line": 5,
+      "end_line": 20,
+      "name": "loadMod",
+      "qualname": "loadMod",
+      "module": "src.routes.notificationRoutes",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.0,
+      "cumtime": 0.001178,
+      "share": 0.00007828863437772233,
+      "self_share": 0.0,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: process, fs, require"
+      ],
+      "warnings": [
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function loadMod(type, name) {\n  const candidates = [\n    path.resolve(__dirname, '..', type, name),\n    path.resolve(__dirname, type, name),\n    path.resolve(__dirname, name),\n    path.resolve(process.cwd(), 'src', type, name),\n    path.resolve(process.cwd(), type, name),\n    path.resolve(process.cwd(), name)\n  ];\n  for (const c of candidates) {\n    if (fs.existsSync(c + '.js')) return require(c + '.js');\n    if (fs.existsSync(c)) return require(c);\n  }\n  try { return require(`../${type}/${name}`); } catch(e) {}\n  return require(`./${name}`);\n}",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "src.middleware.ipRateLimiter.createEscalatingLockout",
+      "file": "src/middleware/ipRateLimiter.js",
+      "line": 109,
+      "end_line": 215,
+      "name": "createEscalatingLockout",
+      "qualname": "createEscalatingLockout",
+      "module": "src.middleware.ipRateLimiter",
+      "kind": "function",
+      "ncalls": 0,
+      "tottime": 0.000578,
+      "cumtime": 0.000578,
+      "share": 0.000038413268820308576,
+      "self_share": 0.000038413268820308576,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: setInterval, process",
+        "not deterministic: Date.now"
+      ],
+      "warnings": [
+        "calls getClientIp, they get ported together with it",
+        "destructures its parameters",
+        "no TypeScript types, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "{\n  name = 'auth',\n  maxAttempts = 5,\n  stagesMinutes = [5, 15, 30]\n}",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": null,
+      "source": "function createEscalatingLockout({\n  name = 'auth',\n  maxAttempts = 5,\n  stagesMinutes = [5, 15, 30]\n} = {}) {\n  const records = new Map();\n\n  const timer = setInterval(() => {\n    const now = Date.now();\n    for (const [key, state] of records.entries()) {\n      const isExpiredLock = !state.lockedUntil || state.lockedUntil < now;\n      if (isExpiredLock && now - state.lastSeenMs > STALE_TTL_MS) {\n        records.delete(key);\n      }\n    }\n  }, CLEANUP_INTERVAL_MS);\n  if (typeof timer.unref === 'function') timer.unref();\n\n  function getKey(req, extraKey = '') {\n    const ip = getClientIp(req);\n    return extraKey ? `${ip}:${extraKey}` : ip;\n  }\n\n  function getState(key) {\n    const now = Date.now();\n    let state = records.get(key);\n    if (!state) {\n      state = { attempts: 0, stageIndex: 0, lockedUntil: null, lastSeenMs: now };\n      records.set(key, state);\n    } else {\n      state.lastSeenMs = now;\n      if (state.lockedUntil && now >= state.lockedUntil) {\n        // Lockout period elapsed; keep stageIndex so next 5 failures escalate (5 -> 15 -> 30)\n        state.lockedUntil = null;\n        state.attempts = 0;\n      }\n    }\n    return state;\n  }\n\n  function checkLockout(req, extraKey = '') {\n    const state = getState(getKey(req, extraKey));\n    if (state.lockedUntil && Date.now() < state.lockedUntil) {\n      const remainingSec = Math.max(1, Math.ceil((state.lockedUntil - Date.now()) / 1000));\n      const remainingMin = Math.max(1, Math.ceil(remainingSec / 60));\n      return {\n        locked: true,\n        remainingSec,\n        remainingMin,\n        stage: state.stageIndex\n      };\n    }\n    return { locked: false, remainingSec: 0, remainingMin: 0, stage: state.stageIndex };\n  }\n\n  function recordFailure(req, extraKey = '') {\n    const state = getState(getKey(req, extraKey));\n    state.attempts += 1;\n\n    if (state.attempts >= maxAttempts) {\n      const idx = Math.min(state.stageIndex, stagesMinutes.length - 1);\n      const lockoutMinutes = stagesMinutes[idx];\n      state.lockedUntil = Date.now() + lockoutMinutes * 60 * 1000;\n      state.attempts = 0;\n      state.stageIndex = Math.min(state.stageIndex + 1, stagesMinutes.length);\n      return {\n        locked: true,\n        lockoutMinutes,\n        remainingAttempts: 0,\n        stage: state.stageIndex\n      };\n    }\n\n    return {\n      locked: false,\n      lockoutMinutes: 0,\n      remainingAttempts: Math.max(0, maxAttempts - state.attempts),\n      stage: state.stageIndex\n    };\n  }\n\n  function recordSuccess(req, extraKey = '') {\n    records.delete(getKey(req, extraKey));\n  }\n\n  function middleware(req, res, next) {\n    if (process.env.NODE_ENV === 'test') return next();\n    const status = checkLockout(req);\n    if (status.locked) {\n      res.setHeader('Retry-After', String(status.remainingSec));\n      res.setHeader('X-RateLimit-Scope', `ip-lockout:${name}`);\n      return res.status(429).json({\n        error: `Too many failed attempts from your IP. Locked for ${status.remainingMin} minute${status.remainingMin > 1 ? 's' : ''} (${status.remainingSec}s remaining).`,\n        retryAfterSec: status.remainingSec,\n        lockoutStage: status.stage\n      });\n    }\n    return next();\n  }\n\n  return {\n    middleware,\n    checkLockout,\n    recordFailure,\n    recordSuccess\n  };\n}",
+      "calls": [
+        "getClientIp"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    }
+  ],
+  "ports": {},
+  "bench": null
+}

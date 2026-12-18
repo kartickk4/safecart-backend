@@ -500,11 +500,71 @@ async function cancelNimbusPostOrder(awbCode) {
   }
 }
 
+/**
+ * Submit an NDR action (re-attempt / change address / rto) to NimbusPost API
+ * @param {object} params
+ * @param {string} params.awbCode
+ * @param {'re-attempt'|'change_address'|'rto'} [params.action]
+ * @param {string} [params.reAttemptDate] YYYY-MM-DD
+ * @param {string} [params.phone]
+ * @param {string} [params.address]
+ * @returns {Promise<{success: boolean, message: string, simulated?: boolean}>}
+ */
+async function submitNimbusNdrAction({ awbCode, action = 're-attempt', reAttemptDate, phone, address }) {
+  if (!awbCode) return { success: false, message: 'No AWB provided' };
+  const cleanAwb = String(awbCode).trim();
+  const normalizedAction = action === 'rto' ? 'rto' : (address ? 'change_address' : 're-attempt');
+  const nextDay = reAttemptDate || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  try {
+    const token = await getNimbusToken();
+    if (!token) {
+      console.log(`[NimbusPost NDR] Simulated ${normalizedAction} for AWB ${cleanAwb}`);
+      return { success: true, simulated: true, message: `NimbusPost NDR ${normalizedAction} queued (offline mode)` };
+    }
+
+    const actionData = {};
+    if (normalizedAction === 're-attempt') {
+      actionData.re_attempt_date = nextDay;
+    } else if (normalizedAction === 'change_address') {
+      if (address) actionData.address = String(address).trim();
+      if (phone) actionData.phone = String(phone).replace(/\D/g, '').slice(-10);
+      actionData.re_attempt_date = nextDay;
+    }
+
+    const payload = [
+      {
+        awb: cleanAwb,
+        action: normalizedAction,
+        action_data: actionData
+      }
+    ];
+
+    const res = await axios.post('https://api.nimbuspost.com/v1/ndr/action', payload, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 12000
+    });
+
+    console.log(`[NimbusPost NDR] Action '${normalizedAction}' response for AWB ${cleanAwb}:`, res.data);
+    return {
+      success: Boolean(res.data?.status),
+      message: res.data?.message || `NimbusPost NDR '${normalizedAction}' submitted`
+    };
+  } catch (err) {
+    console.warn('[NimbusPost NDR Error]:', err.response?.data?.message || err.message);
+    return { success: false, message: err.response?.data?.message || err.message };
+  }
+}
+
 module.exports = {
   getNimbusToken,
   fetchLiveNimbusRates,
   getRealisticNimbusQuotes,
   createOrderInNimbusPost,
   generateNimbusPostLabel,
-  cancelNimbusPostOrder
+  cancelNimbusPostOrder,
+  submitNimbusNdrAction
 };

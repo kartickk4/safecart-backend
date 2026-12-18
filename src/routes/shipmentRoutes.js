@@ -66,6 +66,7 @@ const {
   triggerNdrAlert,
   publicNdrResolve,
   getNdrShipments,
+  sellerNdrAction,
   getShipmentTaxInvoice,
   getShipmentManifest,
   getBulkManifestPdf
@@ -179,6 +180,9 @@ router.route('/ndr/active')
 
 router.route('/:id/trigger-ndr')
   .post(protect, triggerNdrAlert);
+
+router.route('/:id/ndr-action')
+  .post(protect, sellerNdrAction);
 
 router.route('/public/ndr-resolve/:id')
   .post(publicQrTokenBucket, publicOtpLimiter, publicNdrResolve);

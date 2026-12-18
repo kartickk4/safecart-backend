@@ -4298,11 +4298,11 @@ const triggerNdrAlert = async (req, res) => {
 
     await shipment.save();
 
-    const frontendBase = process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',')[0].trim() : 'https://securekaro.in';
-    const resolutionUrl = `${frontendBase}/tracking?awb=${shipment.shipmentId}&ndr=true`;
+    const ndrService = require('../services/ndrService');
+    const smsService = require('../services/smsService');
+    const resolutionUrl = ndrService.buildNdrResolutionUrl(shipment.shipmentId);
 
-    const { sendNdrResolutionWhatsApp } = require('../services/whatsappService');
-    await sendNdrResolutionWhatsApp({
+    await smsService.sendNdrAlertSms({
       phone: shipment.receiverPhone,
       receiverName: shipment.receiverName,
       shipmentId: shipment.shipmentId,
@@ -4314,10 +4314,11 @@ const triggerNdrAlert = async (req, res) => {
 
     return res.json({
       success: true,
-      message: `Autonomous NDR Resolution link dispatched via WhatsApp to +${shipment.receiverPhone}`,
+      message: `NDR Resolution link sent via WhatsApp & SMS to +${shipment.receiverPhone}`,
       shipmentId: shipment.shipmentId,
       ndrStatus: shipment.ndrStatus,
-      ndrAttemptCount: attempts
+      ndrAttemptCount: attempts,
+      resolutionUrl
     });
   } catch (err) {
     console.error('Trigger NDR Alert Error:', err);
@@ -4352,15 +4353,29 @@ const publicNdrResolve = async (req, res) => {
       return res.status(400).json({ error: `Cannot reschedule NDR for shipment in '${shipment.status}' state.` });
     }
 
-    shipment.ndrStatus = 'Buyer_Rescheduled';
-    shipment.ndrBuyerActionTaken = choice || 'Reschedule_Delivery';
-    shipment.ndrBuyerChosenSlot = slot || 'Tomorrow, 10:00 AM - 2:00 PM';
-    if (newAddress && newAddress.trim().length > 5) {
-      shipment.ndrBuyerUpdatedAddress = newAddress.trim();
+    const isRtoChoice = choice === 'Refuse_RTO' || choice === 'Cancel_Order';
+    const cleanedNewAddress = newAddress && newAddress.trim().length > 5 ? newAddress.trim() : '';
+
+    shipment.ndrStatus = isRtoChoice ? 'RTO_Initiated' : 'Buyer_Rescheduled';
+    shipment.ndrBuyerActionTaken = choice || (cleanedNewAddress ? 'Update_Address' : 'Reschedule_Delivery');
+    shipment.ndrBuyerChosenSlot = isRtoChoice ? 'Buyer requested RTO / Return' : (slot || 'Tomorrow, 10:00 AM - 2:00 PM');
+    if (cleanedNewAddress) {
+      shipment.ndrBuyerUpdatedAddress = cleanedNewAddress;
     }
     shipment.ndrResolutionLoggedAt = new Date();
 
     await shipment.save();
+
+    // Forward instruction to live courier partner (NimbusPost / Shiprocket)
+    const ndrService = require('../services/ndrService');
+    const courierResult = await ndrService.dispatchCourierNdrAction(shipment, {
+      action: isRtoChoice ? 'rto' : (cleanedNewAddress ? 'change_address' : 're-attempt'),
+      newAddress: cleanedNewAddress,
+      phone: shipment.receiverPhone,
+      comments: isRtoChoice
+        ? 'Buyer requested cancellation / RTO via SecureKaro 1-click NDR'
+        : `Buyer rescheduled for ${shipment.ndrBuyerChosenSlot}`
+    });
 
     // Log CarrierJourney milestone
     try {
@@ -4368,9 +4383,11 @@ const publicNdrResolve = async (req, res) => {
       let journey = await CarrierJourney.findOne({ shipmentId: shipment.shipmentId });
       if (journey) {
         journey.milestones.push({
-          status: 'NDR Resolved: Reattempt Scheduled',
+          status: isRtoChoice ? 'NDR Resolved: Buyer Requested RTO' : 'NDR Resolved: Reattempt Scheduled',
           location: 'Receiver Hub',
-          detail: `Customer confirmed delivery reattempt slot: ${shipment.ndrBuyerChosenSlot}${newAddress ? ` with updated address: ${newAddress}` : ''}`,
+          detail: isRtoChoice
+            ? 'Customer declined delivery and requested return to seller (RTO).'
+            : `Customer confirmed delivery reattempt slot: ${shipment.ndrBuyerChosenSlot}${cleanedNewAddress ? ` with updated address: ${cleanedNewAddress}` : ''}`,
           time: new Date()
         });
         await journey.save();
@@ -4381,9 +4398,13 @@ const publicNdrResolve = async (req, res) => {
 
     return res.json({
       success: true,
-      message: `Reattempt scheduled successfully for ${shipment.ndrBuyerChosenSlot}! The courier partner has been updated.`,
+      message: isRtoChoice
+        ? 'Delivery cancellation recorded. Return to origin (RTO) has been requested.'
+        : `Reattempt scheduled for ${shipment.ndrBuyerChosenSlot}!${courierResult.success ? ' Courier partner updated.' : ' Logged for courier reattempt.'}`,
       shipmentId: shipment.shipmentId,
-      chosenSlot: shipment.ndrBuyerChosenSlot
+      ndrStatus: shipment.ndrStatus,
+      chosenSlot: shipment.ndrBuyerChosenSlot,
+      courierSynced: Boolean(courierResult.success)
     });
   } catch (err) {
     console.error('Public NDR Resolve Error:', err);
@@ -4411,6 +4432,62 @@ const getNdrShipments = async (req, res) => {
     });
   } catch (err) {
     console.error('Get NDR Shipments Error:', err);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+};
+
+/**
+ * @desc    Seller-triggered NDR action (re-attempt or approve RTO)
+ * @route   POST /api/v1/shipments/:id/ndr-action
+ * @access  Private
+ */
+const sellerNdrAction = async (req, res) => {
+  try {
+    const id = req.params.id.toUpperCase();
+    const { action, newAddress, comments } = req.body;
+
+    const shipment = await Shipment.findOne({ shipmentId: id });
+    if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
+
+    const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
+    if (!isOwner && !isOwnerAdmin(req.user)) {
+      return res.status(403).json({ error: 'Not authorized to manage NDR actions for this shipment' });
+    }
+
+    const normalizedAction = action === 'rto' ? 'rto' : (newAddress && newAddress.trim().length > 5 ? 'change_address' : 're-attempt');
+    const cleanedAddress = newAddress && newAddress.trim().length > 5 ? newAddress.trim() : '';
+
+    const ndrService = require('../services/ndrService');
+    const courierResult = await ndrService.dispatchCourierNdrAction(shipment, {
+      action: normalizedAction,
+      newAddress: cleanedAddress || shipment.ndrBuyerUpdatedAddress,
+      phone: shipment.receiverPhone,
+      comments: comments || (normalizedAction === 'rto' ? 'Seller approved RTO' : 'Seller requested delivery reattempt')
+    });
+
+    if (normalizedAction === 'rto') {
+      shipment.ndrStatus = 'RTO_Initiated';
+      shipment.ndrResolutionLoggedAt = new Date();
+      await shipment.save();
+    } else {
+      shipment.ndrStatus = 'Buyer_Rescheduled';
+      if (cleanedAddress) shipment.ndrBuyerUpdatedAddress = cleanedAddress;
+      shipment.ndrResolutionLoggedAt = new Date();
+      await shipment.save();
+    }
+
+    return res.json({
+      success: true,
+      message: normalizedAction === 'rto'
+        ? `RTO initiated for ${shipment.shipmentId}.`
+        : `Reattempt instruction submitted for ${shipment.shipmentId}.`,
+      shipmentId: shipment.shipmentId,
+      ndrStatus: shipment.ndrStatus,
+      courierSynced: Boolean(courierResult.success),
+      courierMessage: courierResult.message
+    });
+  } catch (err) {
+    console.error('Seller NDR Action Error:', err);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 };
@@ -5138,6 +5215,7 @@ module.exports = {
   triggerNdrAlert,
   publicNdrResolve,
   getNdrShipments,
+  sellerNdrAction,
   getShipmentTaxInvoice,
   getShipmentManifest,
   getBulkManifestPdf

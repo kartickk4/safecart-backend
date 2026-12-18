@@ -686,10 +686,66 @@ const cancelShiprocketOrder = async (orderId, awbCode) => {
   }
 };
 
+/**
+ * Submit an NDR action (re-attempt or return/RTO) to Shiprocket API
+ * @param {object} params
+ * @param {string} params.awbCode
+ * @param {'re-attempt'|'return'} [params.action]
+ * @param {string} [params.reAttemptDate] YYYY-MM-DD
+ * @param {string} [params.address]
+ * @param {string} [params.phone]
+ * @param {string} [params.comments]
+ * @returns {Promise<{success: boolean, message: string, simulated?: boolean}>}
+ */
+const submitShiprocketNdrAction = async ({ awbCode, action = 're-attempt', reAttemptDate, address, phone, comments }) => {
+  if (!awbCode) return { success: false, message: 'No AWB provided' };
+  const cleanAwb = String(awbCode).trim();
+  const srAction = action === 'rto' || action === 'return' ? 'return' : 're-attempt';
+  const nextDay = reAttemptDate || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  try {
+    const token = await getAuthToken();
+    if (!token) {
+      console.log(`[SHIPROCKET NDR] Simulated ${srAction} for AWB ${cleanAwb}`);
+      return { success: true, simulated: true, message: `Shiprocket NDR ${srAction} queued (offline mode)` };
+    }
+
+    const payload = {
+      action: srAction,
+      comments: comments || (srAction === 'return' ? 'Buyer refused / Seller requested RTO' : 'Buyer requested delivery reattempt'),
+      deferred_date: nextDay
+    };
+    if (address) payload.address = String(address).trim();
+    if (phone) payload.phone = String(phone).replace(/\D/g, '').slice(-10);
+
+    const res = await axios.post(
+      `https://apiv2.shiprocket.in/v1/external/ndr/${encodeURIComponent(cleanAwb)}/action`,
+      payload,
+      {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 12000
+      }
+    );
+
+    console.log(`[SHIPROCKET NDR] Action '${srAction}' response for AWB ${cleanAwb}:`, res.data);
+    return {
+      success: res.status === 200 || Boolean(res.data?.status),
+      message: res.data?.message || `Shiprocket NDR '${srAction}' submitted`
+    };
+  } catch (err) {
+    console.warn('[SHIPROCKET NDR Error]:', err.response?.data?.message || err.message);
+    return { success: false, message: err.response?.data?.message || err.message };
+  }
+};
+
 module.exports = {
   getAuthToken,
   ensurePickupLocation,
   createOrderInShiprocket,
   autoAssignCourierAndPickup,
-  cancelShiprocketOrder
+  cancelShiprocketOrder,
+  submitShiprocketNdrAction
 };

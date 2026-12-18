@@ -20,7 +20,7 @@ const shouldSyncTrackingOnRead = async (awbKey) => {
       const acquired = await redisClient.set(`tracking_sync:${clean}`, '1', 'EX', 300, 'NX');
       return Boolean(acquired);
     }
-  } catch (_) {}
+  } catch (_) { }
 
   const now = Date.now();
   const prev = trackingSyncCooldowns.get(clean);
@@ -72,9 +72,6 @@ const findReceiverUser = async (phone) => {
 const getTrackingByAwb = async (req, res) => {
   const { awb } = req.params;
   const cleanAwb = String(awb || '').trim().toUpperCase();
-  if (!/^[A-Za-z0-9_-]{4,40}$/.test(cleanAwb)) {
-    return res.status(400).json({ error: 'Invalid AWB or Shipment ID format.' });
-  }
 
   try {
     const cacheKey = cacheManager.generateKey('tracking:milestones', { awb: cleanAwb });
@@ -132,6 +129,10 @@ const getTrackingByAwb = async (req, res) => {
         courierName: (journey && journey.courierName) || (shipment && shipment.carrierName) || 'Carrier Partner',
         carrierSlug: shipment ? shipment.carrierSlug : 'delhivery',
         route: shipment?.city || 'Inter-city Transit',
+        ndrStatus: shipment?.ndrStatus || 'None',
+        ndrReason: shipment?.ndrReason || '',
+        ndrAttemptCount: shipment?.ndrAttemptCount || 0,
+        ndrBuyerChosenSlot: shipment?.ndrBuyerChosenSlot || '',
         milestones: journey ? journey.milestones : [],
         lastUpdated: new Date().toISOString()
       };
@@ -239,19 +240,21 @@ const handleWebhook = async (req, res) => {
     let newStage = shipment.escrowStage;
 
     const statusStr = trackingStatus.toLowerCase();
-    if (statusStr.includes('undelivered') || statusStr.includes('failed') || statusStr.includes('rto') || statusStr.includes('returned')) {
-      console.log(`[TRACKING WEBHOOK] Courier reported shipment ${shipment.shipmentId} undelivered/RTO. Processing return freight debit...`);
+    const ndrService = require('../services/ndrService');
+    const failureKind = ndrService.classifyDeliveryFailure(statusStr);
+    if (failureKind) {
+      console.log(`[TRACKING WEBHOOK] Courier reported shipment ${shipment.shipmentId} exception (${trackingStatus}) -> routing to NDR/RTO engine.`);
       try {
-        const escrow = require('../services/escrow');
-        if (escrow.refundUndeliveredEscrow) {
-          await escrow.refundUndeliveredEscrow(shipment.shipmentId, `Carrier reported ${trackingStatus}`);
-        }
-      } catch (escrowErr) {
-        console.warn('[TRACKING WEBHOOK Escrow warning]:', escrowErr.message);
+        await ndrService.handleTrackingFailureEvent(shipment, trackingStatus);
+      } catch (ndrErr) {
+        console.warn('[TRACKING WEBHOOK NDR/RTO warning]:', ndrErr.message);
       }
     } else if (statusStr.includes('delivered')) {
       newStatus = 'Delivered';
       newStage = 5;
+      if (shipment.ndrStatus && shipment.ndrStatus !== 'None' && shipment.ndrStatus !== 'Resolved') {
+        shipment.ndrStatus = 'Resolved';
+      }
     } else if (statusStr.includes('out for delivery')) {
       newStatus = 'Out for Delivery';
       newStage = 4;
@@ -640,6 +643,11 @@ const getPublicTracking = async (req, res) => {
       photoReviewRequested: Boolean(shipment.photoReviewRequested),
       returnAllowed: shipment.returnAllowed,
       returnStatus: shipment.returnStatus,
+      ndrStatus: shipment.ndrStatus || 'None',
+      ndrReason: shipment.ndrReason || '',
+      ndrAttemptCount: shipment.ndrAttemptCount || 0,
+      ndrBuyerChosenSlot: shipment.ndrBuyerChosenSlot || '',
+      ndrBuyerUpdatedAddress: shipment.ndrBuyerUpdatedAddress || '',
       createdAt: shipment.createdAt,
       updatedAt: shipment.updatedAt,
       estimatedDeliveryDate: shipment.estimatedDeliveryDate || new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()
@@ -712,7 +720,7 @@ const getShiprocketDeliveryStatus = async (req, res) => {
     if (authToken && trackAwb && trackAwb !== 'N/A') {
       try {
         const srRes = await axios.get(
-          `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${encodeURIComponent(trackAwb)}`,
+          `https://apiv2.shiprocket.in/v1/external/courier/track/awb/${trackAwb}`,
           {
             headers: { Authorization: `Bearer ${authToken}` },
             timeout: 8000

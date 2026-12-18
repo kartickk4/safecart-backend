@@ -27,7 +27,7 @@ const syncAllActiveShipments = async () => {
       },
       awbCode: { $exists: true, $nin: ['', 'N/A', null], $not: /^(MOCK|TC-|SIM)/i }
     })
-      .select('shipmentId awbCode carrierSlug status escrowStage senderId receiverPhone amount')
+      .select('shipmentId awbCode carrierSlug aggregator status escrowStage senderId receiverName receiverPhone amount ndrStatus ndrAttemptCount ndrLastAttemptAt ndrReason')
       .limit(300);
 
     console.log(`[TRACKING JOB] Found ${transitShipments.length} active shipments to sync.`);
@@ -113,21 +113,23 @@ const syncAllActiveShipments = async () => {
         let newStage = shipment.escrowStage;
 
         const statusStr = String(trackData.status || '').toLowerCase();
+        const ndrService = require('../services/ndrService');
+        const failureKind = ndrService.classifyDeliveryFailure(statusStr);
         
-        if (statusStr.includes('undelivered') || statusStr.includes('failed') || statusStr.includes('rto') || statusStr.includes('returned')) {
-          console.log(`[TRACKING JOB] Courier reported shipment ${shipment.shipmentId} undelivered. Handling RTO/undelivered...`);
+        if (failureKind) {
+          console.log(`[TRACKING JOB] Courier reported shipment ${shipment.shipmentId} delivery exception (${trackData.status}) -> routing to NDR/RTO engine.`);
           try {
-            const escrow = require('../services/escrow');
-            if (escrow.refundUndeliveredEscrow) {
-              await escrow.refundUndeliveredEscrow(shipment.shipmentId, 'Carrier reported delivery attempt failed / returned to origin');
-            }
-          } catch (escrowErr) {
-            console.warn('[TRACKING JOB Escrow refund warning]:', escrowErr.message);
+            await ndrService.handleTrackingFailureEvent(shipment, trackData.status);
+          } catch (ndrErr) {
+            console.warn('[TRACKING JOB NDR/RTO warning]:', ndrErr.message);
           }
           continue;
         } else if (statusStr.includes('delivered')) {
           newStatus = 'Delivered';
           newStage = 5;
+          if (shipment.ndrStatus && shipment.ndrStatus !== 'None' && shipment.ndrStatus !== 'Resolved') {
+            shipment.ndrStatus = 'Resolved';
+          }
         } else if (statusStr.includes('out for delivery')) {
           newStatus = 'Out for Delivery';
           newStage = 4;
