@@ -1,0 +1,22 @@
+name: Keep Backend Awake
+
+on:
+  schedule:
+    # Ping every 10 minutes to prevent Render free-tier hibernation (15-min idle timeout)
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping SecureKaro Backend Health Endpoint
+        run: |
+          status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 https://api.securekaro.in/api/v1/health || echo "000")
+          echo "Health check HTTP status: $status"
+          if [ "$status" = "503" ] || [ "$status" = "000" ]; then
+            echo "Server waking up, retrying in 15s..."
+            sleep 15
+            status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 https://api.securekaro.in/api/v1/health || echo "000")
+            echo "Retry HTTP status: $status"
+          fi
