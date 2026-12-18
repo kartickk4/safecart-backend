@@ -42,7 +42,7 @@
     "nodemon": "^3.1.14"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "26.15.1"
   },
   "license": "ISC"
 }
