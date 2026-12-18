@@ -2635,8 +2635,21 @@ const toggleReturnOption = async (req, res) => {
 
     const newSetting = returnAllowed !== undefined ? Boolean(returnAllowed) : !shipment.returnAllowed;
 
-    // Disallow disabling returns once payment link has been sent to receiver
+    const isPickedUpOrBeyond = Boolean(
+      shipment.isPickedUp ||
+      shipment.pickupStatus === 'Picked Up' ||
+      shipment.pickupCompletedAt ||
+      shipment.pickupConfirmedAt ||
+      ['In Transit', 'Reached Destination Hub', 'Out for Delivery', 'Delivered', 'Completed', 'Locked', 'Released', 'Undelivered', 'Return Requested', 'Return In Transit', 'Returned & Refunded'].includes(shipment.status)
+    );
+
+    // Disallow disabling returns once picked up or once payment link has been sent to receiver
     if (!newSetting && shipment.returnAllowed !== false) {
+      if (isPickedUpOrBeyond) {
+        return res.status(400).json({
+          error: 'Returns cannot be disabled once the parcel has been picked up.'
+        });
+      }
       if (shipment.paymentLink || shipment.paymentLinkSmsText || shipment.status !== 'Draft') {
         return res.status(400).json({
           error: 'Returns cannot be disabled after the payment link has been sent to the receiver.'
