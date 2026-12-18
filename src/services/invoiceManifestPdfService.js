@@ -45,7 +45,7 @@ const collectPdfBuffer = (buildFn) =>
   });
 
 /**
- * Generates an A4 GST Tax Invoice PDF buffer for a single shipment.
+ * Generates an A4 Commercial Order & Shipping Receipt (Non-GST Bill of Supply) PDF buffer.
  *
  * @param {Object} shipment
  * @param {Object} seller
@@ -59,10 +59,10 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
 
     // Header Banner
     doc.rect(left, y, pageW, 56).fill('#0F172A');
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(16).text('GST TAX INVOICE', left + 16, y + 12);
-    doc.font('Helvetica').fontSize(9).fillColor('#CBD5E1').text('SecureKaro Logistics & Escrow Platform', left + 16, y + 34);
+    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(15).text('ORDER & SHIPPING RECEIPT', left + 16, y + 12);
+    doc.font('Helvetica').fontSize(9).fillColor('#CBD5E1').text('SecureKaro Shipping & Delivery Protection Platform (Non-GST)', left + 16, y + 34);
 
-    const invoiceNo = `INV-${shipment.shipmentId || 'ORDER'}`;
+    const invoiceNo = `REC-${shipment.shipmentId || 'ORDER'}`;
     doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(10).text(invoiceNo, left, y + 14, { width: pageW - 16, align: 'right' });
     doc.font('Helvetica').fontSize(8.5).fillColor('#CBD5E1').text(`Date: ${formatDate(shipment.createdAt)}`, left, y + 32, { width: pageW - 16, align: 'right' });
 
@@ -93,14 +93,14 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
     const sellerAddr = seller?.pickupAddress?.addressLine || seller?.address || 'Registered Merchant Warehouse';
     const sellerPin = seller?.pickupAddress?.pincode || seller?.pincode || '';
     const sellerPhone = seller?.phone || shipment.senderPhone || '—';
-    const sellerGstin = seller?.gstin || 'Unregistered / Composition';
+    const sellerGstin = seller?.gstin ? `GSTIN: ${seller.gstin}` : 'Bill Type: Non-GST Supply';
 
     doc.fillColor('#1E56E3').font('Helvetica-Bold').fontSize(8.5).text('CONSIGNOR / SELLER', left + 10, y + 8);
     doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10).text(sellerName, left + 10, y + 22, { width: halfW - 20 });
     doc.font('Helvetica').fontSize(8.5).fillColor('#334155');
     doc.text(`${sellerAddr}${sellerPin ? ` - ${sellerPin}` : ''}`, left + 10, y + 37, { width: halfW - 20, height: 26 });
     doc.text(`Phone: ${sellerPhone}`, left + 10, y + 65);
-    doc.text(`GSTIN: ${sellerGstin}`, left + 10, y + 77);
+    doc.text(sellerGstin, left + 10, y + 77);
 
     const rx = left + halfW + 12;
     doc.fillColor('#1E56E3').font('Helvetica-Bold').fontSize(8.5).text('CONSIGNEE / BUYER', rx + 10, y + 8);
@@ -116,10 +116,9 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
     doc.rect(left, y, pageW, 24).fill('#F1F5F9');
     doc.fillColor('#334155').font('Helvetica-Bold').fontSize(8.5);
     doc.text('#', left + 8, y + 8);
-    doc.text('DESCRIPTION / SAC', left + 30, y + 8);
-    doc.text('TAXABLE VALUE', left + 255, y + 8, { width: 80, align: 'right' });
-    doc.text('GST (18%)', left + 345, y + 8, { width: 70, align: 'right' });
-    doc.text('TOTAL', left + 425, y + 8, { width: 80, align: 'right' });
+    doc.text('DESCRIPTION', left + 30, y + 8);
+    doc.text('QTY', left + 345, y + 8, { width: 50, align: 'right' });
+    doc.text('AMOUNT', left + 415, y + 8, { width: 90, align: 'right' });
     y += 24;
 
     const orderAmount = Number(shipment.amount || 0);
@@ -127,22 +126,11 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
     const isCod = shipment.paymentMode === 'cod';
     const codGross = isCod ? Number(shipment.codHandlingCharge || 0) : 0;
 
-    const splitGst = (gross) => {
-      if (gross <= 0) return { taxable: 0, gst: 0, total: 0 };
-      const taxable = Math.round((gross / 1.18) * 100) / 100;
-      const gst = Math.round((gross - taxable) * 100) / 100;
-      return { taxable, gst, total: gross };
-    };
-
-    const freightBreak = splitGst(freightGross);
-    const codBreak = splitGst(codGross);
-
     const rows = [
       {
         idx: '1',
-        desc: shipment.description || `Escrow Protected Parcel (${shipment.shipmentId})`,
-        taxable: formatInr(orderAmount),
-        gst: 'Incl. / Exempt',
+        desc: shipment.description || `Parcel Item (${shipment.shipmentId})`,
+        qty: '1',
         total: formatInr(orderAmount)
       }
     ];
@@ -150,19 +138,17 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
     if (freightGross > 0) {
       rows.push({
         idx: '2',
-        desc: 'Courier Freight & Logistics Service (SAC 996812)',
-        taxable: formatInr(freightBreak.taxable),
-        gst: formatInr(freightBreak.gst),
-        total: formatInr(freightBreak.total)
+        desc: 'Courier Freight & Shipping Charge',
+        qty: '1',
+        total: formatInr(freightGross)
       });
     }
     if (codGross > 0) {
       rows.push({
         idx: String(rows.length + 1),
-        desc: 'COD Cash Collection & Handling Fee (SAC 996812)',
-        taxable: formatInr(codBreak.taxable),
-        gst: formatInr(codBreak.gst),
-        total: formatInr(codBreak.total)
+        desc: 'COD Cash Collection & Handling Fee',
+        qty: '1',
+        total: formatInr(codGross)
       });
     }
 
@@ -170,10 +156,9 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
       doc.rect(left, y, pageW, 28).stroke('#E2E8F0');
       doc.fillColor('#0F172A').font('Helvetica').fontSize(8.5);
       doc.text(row.idx, left + 8, y + 9);
-      doc.text(row.desc, left + 30, y + 9, { width: 220, ellipsis: true });
-      doc.text(row.taxable, left + 255, y + 9, { width: 80, align: 'right' });
-      doc.text(row.gst, left + 345, y + 9, { width: 70, align: 'right' });
-      doc.font('Helvetica-Bold').text(row.total, left + 425, y + 9, { width: 80, align: 'right' });
+      doc.text(row.desc, left + 30, y + 9, { width: 300, ellipsis: true });
+      doc.text(row.qty, left + 345, y + 9, { width: 50, align: 'right' });
+      doc.font('Helvetica-Bold').text(row.total, left + 415, y + 9, { width: 90, align: 'right' });
       y += 28;
     }
 
@@ -181,27 +166,23 @@ const generateTaxInvoicePdfBuffer = (shipment, seller = {}) =>
 
     // Totals Box
     const totalLogisticsCharges = freightGross + codGross;
-    const totalGst = Math.round((freightBreak.gst + codBreak.gst) * 100) / 100;
     const boxW = 240;
     const boxX = left + pageW - boxW;
-    doc.rect(boxX, y, boxW, 84).fillAndStroke('#F8FAFC', '#CBD5E1');
+    doc.rect(boxX, y, boxW, 68).fillAndStroke('#F8FAFC', '#CBD5E1');
     doc.fillColor('#334155').font('Helvetica').fontSize(9);
     doc.text('Declared Order Value:', boxX + 12, y + 10);
     doc.text(formatInr(orderAmount), boxX + 12, y + 10, { width: boxW - 24, align: 'right' });
 
-    doc.text('Logistics & COD Charges (incl. GST):', boxX + 12, y + 28);
+    doc.text('Shipping & COD Charges:', boxX + 12, y + 28);
     doc.text(formatInr(totalLogisticsCharges), boxX + 12, y + 28, { width: boxW - 24, align: 'right' });
 
-    doc.text('Total GST on Logistics (18%):', boxX + 12, y + 46);
-    doc.text(formatInr(totalGst), boxX + 12, y + 46, { width: boxW - 24, align: 'right' });
-
     doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10);
-    doc.text('Net Order Amount:', boxX + 12, y + 64);
-    doc.text(formatInr(orderAmount), boxX + 12, y + 64, { width: boxW - 24, align: 'right' });
+    doc.text('Net Order Amount:', boxX + 12, y + 46);
+    doc.text(formatInr(orderAmount), boxX + 12, y + 46, { width: boxW - 24, align: 'right' });
 
     // Footer
     doc.fillColor('#64748B').font('Helvetica').fontSize(8).text(
-      'This is a computer-generated GST Tax Invoice issued via SecureKaro Logistics & Escrow Platform. No physical signature is required.',
+      'This is a computer-generated Order & Shipping Receipt (Non-GST Bill of Supply) issued via SecureKaro. No physical signature is required.',
       left,
       doc.page.height - 65,
       { width: pageW, align: 'center' }
