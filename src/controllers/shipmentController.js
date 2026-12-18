@@ -322,9 +322,10 @@ const getShipmentById = async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to view this shipment' });
     }
 
-    // Auto-close return window if 24 hours have elapsed
-    const activeShipment = await escrow.checkAndAutoCloseReturnWindow(shipment);
-    const resultShipment = activeShipment || shipment;
+    // Auto-confirm if delivered > 5h without buyer action, then auto-close 24h return window if elapsed
+    const confirmedShipment = await escrow.checkAndAutoConfirmDelivered(shipment);
+    const activeShipment = await escrow.checkAndAutoCloseReturnWindow(confirmedShipment || shipment);
+    const resultShipment = activeShipment || confirmedShipment || shipment;
 
     res.json({
       shipment: (!isSender && req.user.role !== 'Admin') ? redactShipmentForReceiver(resultShipment) : resultShipment,

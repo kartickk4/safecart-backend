@@ -139,6 +139,9 @@ const syncAllActiveShipments = async () => {
         if (newStatus !== shipment.status || newStage !== shipment.escrowStage) {
           shipment.status = newStatus;
           shipment.escrowStage = newStage;
+          if (newStatus === 'Delivered' && !shipment.deliveredAt) {
+            shipment.deliveredAt = new Date();
+          }
           await shipment.save();
 
           console.log(`[TRACKING JOB] Shipment ${shipment.shipmentId} (${shipment.awbCode}) updated to: ${newStatus}`);

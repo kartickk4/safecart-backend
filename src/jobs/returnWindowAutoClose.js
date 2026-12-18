@@ -1,15 +1,14 @@
 const cron = require('node-cron');
 const Shipment = require('../models/Shipment');
-const { releaseEscrow } = require('../services/escrow');
+const { releaseEscrow, checkAndAutoConfirmDelivered } = require('../services/escrow');
+
+const AUTO_CONFIRM_DELAY_MS = 5 * 60 * 60 * 1000;
 
 /**
- * Initializes proactive return window auto-close scheduler.
- * Runs every 15 minutes to find shipments where:
- * 1. Parcel delivery was confirmed
- * 2. 24-hour return window has expired
- * 3. Return window was not closed yet
- * 4. No return request or dispute is active
- * Automatically releases escrow principal to the supplier.
+ * Initializes proactive delivery auto-confirm (5h) & return window auto-close (24h) scheduler.
+ * Runs every 15 minutes to:
+ * 1. Auto-confirm parcels Delivered >= 5 hours ago if buyer hasn't confirmed.
+ * 2. Auto-close expired 24h return windows and release escrow to the supplier.
  */
 const initReturnWindowCron = () => {
   // Allow disabling via environment variable if desired
@@ -18,12 +17,34 @@ const initReturnWindowCron = () => {
     return;
   }
 
-  console.log('[RETURN WINDOW CRON] Initializing proactive 24h return window auto-close scheduler (every 15 mins)...');
+  console.log('[RETURN WINDOW CRON] Initializing 5h auto-confirm & 24h return window auto-close scheduler (every 15 mins)...');
 
   // Run every 15 minutes
   cron.schedule('*/15 * * * *', async () => {
     try {
       const now = new Date();
+
+      // 1. Auto-confirm Delivered parcels > 5 hours old without buyer confirmation
+      const fiveHoursAgo = new Date(now.getTime() - AUTO_CONFIRM_DELAY_MS);
+      const pendingConfirmShipments = await Shipment.find({
+        status: 'Delivered',
+        deliveryConfirmed: { $ne: true },
+        returnRequested: { $ne: true },
+        returnStatus: { $nin: ['Requested', 'Approved', 'In Return Transit', 'Returned & Refunded', 'Completed'] },
+        $or: [
+          { deliveredAt: { $lte: fiveHoursAgo } },
+          { deliveredAt: null, updatedAt: { $lte: fiveHoursAgo } }
+        ]
+      });
+
+      if (pendingConfirmShipments.length > 0) {
+        console.log(`[AUTO-CONFIRM 5H CRON] Found ${pendingConfirmShipments.length} delivered parcel(s) >5h old awaiting confirmation.`);
+        for (const shipment of pendingConfirmShipments) {
+          await checkAndAutoConfirmDelivered(shipment);
+        }
+      }
+
+      // 2. Auto-close expired 24h return windows
       
       const expiredShipments = await Shipment.find({
         deliveryConfirmed: true,

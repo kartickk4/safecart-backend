@@ -2147,6 +2147,38 @@ const closeReturnWindow = async (shipmentId, receiverId) => {
   };
 };
 
+const AUTO_CONFIRM_DELAY_MS = 5 * 60 * 60 * 1000; // 5 hours after delivery
+
+/**
+ * Lazy-check / Cron helper: Auto-confirm delivery if parcel has been Delivered for >= 5 hours
+ * without buyer confirmation (and no return or dispute is active).
+ */
+const checkAndAutoConfirmDelivered = async (shipment) => {
+  if (!shipment) return shipment;
+
+  const deliveredTs = shipment.deliveredAt || shipment.updatedAt;
+  const elapsedMs = deliveredTs ? (Date.now() - new Date(deliveredTs).getTime()) : 0;
+
+  if (
+    shipment.status === 'Delivered' &&
+    !shipment.deliveryConfirmed &&
+    !shipment.returnRequested &&
+    !['Requested', 'Approved', 'In Return Transit', 'Returned & Refunded', 'Completed'].includes(shipment.returnStatus) &&
+    elapsedMs >= AUTO_CONFIRM_DELAY_MS
+  ) {
+    try {
+      const choice = shipment.returnAllowed === false ? 'confirm_and_close' : 'keep_open_24h';
+      console.log(`[AUTO-CONFIRM 5H] Auto-confirming ${shipment.shipmentId} (${choice}) after 5h+ in Delivered state.`);
+      const res = await confirmDelivery(shipment.shipmentId, null, { choice });
+      return res?.shipment || (await Shipment.findOne({ shipmentId: shipment.shipmentId })) || shipment;
+    } catch (err) {
+      console.error(`[AUTO-CONFIRM 5H] Error auto-confirming ${shipment.shipmentId}:`, err.message);
+    }
+  }
+
+  return shipment;
+};
+
 /**
  * Lazy-check helper: Auto-close return window after 24 hours if no return was requested.
  */
@@ -2953,6 +2985,7 @@ module.exports = {
   confirmDelivery,
   closeReturnRequest,
   closeReturnWindow,
+  checkAndAutoConfirmDelivered,
   checkAndAutoCloseReturnWindow,
   getSupplierMonthlyVolume,
   offerPartialDiscount,
