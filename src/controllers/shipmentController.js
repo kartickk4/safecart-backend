@@ -413,7 +413,7 @@ const createShipment = async (req, res) => {
   const bodyWidth  = Math.max(1,   parseFloat(_bodyWidth)  || 10);
   const bodyHeight = Math.max(1,   parseFloat(_bodyHeight) || 5);
 
-  const isReverseShipment = bodyShipmentType === 'reverse' || bodyIsReverse === true || bodyIsReverse === 'true';
+  const isReverseShipment = (bodyShipmentType === 'reverse' || bodyIsReverse === true || bodyIsReverse === 'true') && isOwnerAdmin(req.user);
   const effectiveShipmentType = isReverseShipment ? 'reverse' : 'forward';
 
   try {
@@ -528,7 +528,9 @@ const createShipment = async (req, res) => {
       const clientRate = Number(req.body.deliveryCharge) || Number(req.body.freightCharge) || 0;
       selectedCarrierRate = matchedQuote
         ? Math.max(MIN_SERVER_RATE, Number(matchedQuote.exactRate ?? matchedQuote.price) || MIN_SERVER_RATE)
-        : Math.max(MIN_SERVER_RATE, clientRate || 40);
+        : allCarrierQuotes.length > 0
+          ? Math.max(MIN_SERVER_RATE, Number(allCarrierQuotes[0].exactRate ?? allCarrierQuotes[0].price) || MIN_SERVER_RATE, clientRate || 0)
+          : Math.max(MIN_SERVER_RATE, clientRate || 40);
       console.log(`[CARRIER] Manual selection (server-verified): ${assignedCarrierSlug} (${assignedCarrierName}) @ ₹${selectedCarrierRate}`);
     } else if (senderPincodeForRate && receiverPincodeForRate) {
       if (allCarrierQuotes.length > 0) {
@@ -2107,6 +2109,24 @@ const requestReturn = async (req, res) => {
     const isReceiverAuth = isAuthorizedReceiver(req.user, shipment);
     if (!isReceiverAuth && req.user.role !== 'Admin') {
       return res.status(403).json({ error: 'Only the receiver or admin can request a return for this shipment' });
+    }
+
+    // Validate return eligibility BEFORE saving bank details or consuming OTP
+    if (shipment.returnAllowed === false) {
+      return res.status(400).json({ error: 'Returns have not been enabled for this parcel by the seller.' });
+    }
+    if (['Cancelled', 'Released', 'Returned & Refunded', 'Return Requested', 'Return In Transit'].includes(shipment.status) || shipment.returnRequested) {
+      return res.status(400).json({
+        error: shipment.status === 'Released' || shipment.status === 'Cancelled'
+          ? `Cannot submit a return when shipment is '${shipment.status}'.`
+          : 'A return request has already been applied for this parcel.'
+      });
+    }
+    if (shipment.returnWindowClosed) {
+      return res.status(400).json({ error: 'The return window for this parcel is closed.' });
+    }
+    if (shipment.returnWindowExpiresAt && new Date() > new Date(shipment.returnWindowExpiresAt)) {
+      return res.status(400).json({ error: 'The 24-hour return window has expired for this shipment.' });
     }
 
     // Mandatory Bank / UPI Details Check & Photo Proof Check BEFORE consuming OTP
