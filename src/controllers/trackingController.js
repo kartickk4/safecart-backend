@@ -186,7 +186,11 @@ const handleWebhook = async (req, res) => {
   const trackingStatus = status || current_status || req.body?.Status?.Status || req.body?.current_status || 'In Transit';
 
   try {
+    // Allow Shiprocket / NimbusPost webhook verification pings (empty body or test ping) after auth check
     if (!awbCode) {
+      if (!req.body || Object.keys(req.body).length === 0 || req.body?.test === true) {
+        return res.status(200).json({ success: true, message: 'Carrier webhook verified and active' });
+      }
       return res.status(400).json({ error: 'Awb/tracking code is required in webhook body' });
     }
 
