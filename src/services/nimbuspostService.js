@@ -201,50 +201,8 @@ function getRealisticNimbusQuotes(fromPincode, toPincode, weightKg = 0.5, isCod 
   const weightSlabs = Math.max(1, Math.ceil(weightKg / 0.5));
 
   if (isReverse) {
-    // Exact NimbusPost RVP (Reverse Pickup) & Doorstep QC rates per slab (including 18% GST & fuel surcharge)
-    // No platform discount subsidy on returns: seller/order covers exact carrier cost down to each paisa
-    const nimbusReverseRates = {
-      shadowfax: { baseFreight: 93.22, reverseSurcharge: 0.00, mode: 'Surface', name: 'Shadowfax Reverse 360 (via NimbusPost)', eta: '2-3 Days', rating: 4.7 },
-      ekart: { baseFreight: 101.48, reverseSurcharge: 0.00, mode: 'Surface', name: 'Ekart Doorstep QC Return (via NimbusPost)', eta: '2-3 Days', rating: 4.7 },
-      xpressbees: { baseFreight: 103.84, reverseSurcharge: 0.00, mode: 'Surface', name: 'Xpressbees Reverse (via NimbusPost)', eta: '2-3 Days', rating: 4.6 },
-      delhivery: { baseFreight: 110.92, reverseSurcharge: 0.00, mode: 'Surface', name: 'Delhivery Reverse QC (via NimbusPost)', eta: '2-3 Days', rating: 4.8 }
-    };
-
-    return Object.entries(nimbusReverseRates).map(([slug, data]) => {
-      const freightPerSlab = parseFloat((data.baseFreight * weightSlabs).toFixed(2));
-      const surcharge = parseFloat((data.reverseSurcharge * weightSlabs).toFixed(2));
-      const exactTotal = parseFloat((freightPerSlab + surcharge).toFixed(2));
-
-      return {
-        slug: `nimbus_rev_${slug}`,
-        baseSlug: slug,
-        aggregator: 'nimbuspost',
-        aggregatorName: 'NimbusPost RVP',
-        name: data.name,
-        courierPartner: data.name,
-        price: exactTotal,
-        exactRate: exactTotal,
-        totalRate: exactTotal,
-        originalRate: exactTotal,
-        originalFreight: freightPerSlab,
-        discountOffset: 0, // No discount undercharging on reverse: exact paisa accounted
-        freightCharge: freightPerSlab,
-        reverseSurcharge: surcharge,
-        codCharge: 0,
-        whatsappCharge: 0,
-        secureShipmentCharge: 0,
-        isSecureShipment: false,
-        isReverse: true,
-        hasDoorstepQC: true,
-        doorstepQC: true,
-        isCod: false,
-        eta: data.eta,
-        rating: data.rating,
-        mode: data.mode,
-        apiSource: 'NimbusPost RVP Engine',
-        serviceType: 'Reverse Logistics & Doorstep QC (via NimbusPost)'
-      };
-    });
+    // No hardcoded reverse pickup rates — live reverse quotes come only from fetchLiveNimbusRates
+    return [];
   }
 
   // Nimbus base rates per 500g slab (often 5-10% cheaper on Shadowfax & Ekart than Shiprocket)

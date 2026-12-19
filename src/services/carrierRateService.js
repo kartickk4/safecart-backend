@@ -229,179 +229,10 @@ function enrichQuoteWithCostToDeliver(q, zoneKey, isCod) {
  * Aligned with SecureKaro's verified Shadowfax 360 Merchant Wallet Rate Card
  * (Base charge: 0-2 kg; Intracity ₹59, Regional ₹69, Metro/National ₹79, Special ₹89 + ₹20 QC + 18% GST)
  */
-function getContractualReverseRates(fromPincode, toPincode, weightKg = 0.5) {
-  const p1 = String(fromPincode || '').trim();
-  const p2 = String(toPincode || '').trim();
-  const prefix1 = p1.substring(0, 3);
-  const prefix2 = p2.substring(0, 3);
-  const statePrefix1 = p1.substring(0, 2);
-  const statePrefix2 = p2.substring(0, 2);
-
-  const isSpecial = ['78', '79', '18', '19', '74'].includes(statePrefix1) || ['78', '79', '18', '19', '74'].includes(statePrefix2);
-
-  let zoneLetter = 'D'; // National (> 300 km)
-  let zoneName = 'Zone D (National Over 300 km)';
-  let sfxBase = 79;
-  let ekartBase = 95;
-  let xbBase = 98;
-  let delBase = 104;
-
-  if (prefix1 && prefix1 === prefix2) {
-    zoneLetter = 'A'; // Intracity
-    zoneName = 'Zone A (Intracity)';
-    sfxBase = 59;
-    ekartBase = 78;
-    xbBase = 82;
-    delBase = 85;
-  } else if (statePrefix1 && statePrefix1 === statePrefix2) {
-    zoneLetter = 'B'; // Regional (up to 300 km)
-    zoneName = 'Zone B (Regional up to 300 km)';
-    sfxBase = 69;
-    ekartBase = 86;
-    xbBase = 88;
-    delBase = 94;
-  } else if (isSpecial) {
-    zoneLetter = 'E'; // Special Regions
-    zoneName = 'Zone E (Special Regions - NE / J&K / Islands)';
-    sfxBase = 89;
-    ekartBase = 110;
-    xbBase = 112;
-    delBase = 118;
-  } else if (METRO_PREFIXES.has(prefix1) && METRO_PREFIXES.has(prefix2)) {
-    zoneLetter = 'C'; // Metro to Metro
-    zoneName = 'Zone C (Metro to Metro)';
-    sfxBase = 79;
-    ekartBase = 95;
-    xbBase = 98;
-    delBase = 104;
-  }
-
-  // Weight billing: Base charge covers up to 2.0 kg for Shadowfax!
-  const effectiveW = Math.max(0.1, parseFloat(weightKg) || 0.5);
-  const extraKg = effectiveW > 2.0 ? Math.ceil(effectiveW - 2.0) : 0;
-  const sfxExtraCost = extraKg * 30; // ₹30/kg above 2kg
-
-  // Shadowfax: Base + Extra + ₹20 Doorstep QC + 18% GST
-  const sfxSubtotal = sfxBase + sfxExtraCost + 20;
-  const sfxTotal = parseFloat((sfxSubtotal * 1.18).toFixed(2));
-
-  // Weight slabs for couriers billing in 0.5kg increments
-  const weightSlabs = Math.max(1, Math.ceil(effectiveW / 0.5));
-  const additionalSlabs = Math.max(0, weightSlabs - 1);
-
-  const ekartSubtotal = ekartBase + (additionalSlabs * 24) + 20;
-  const ekartTotal = parseFloat((ekartSubtotal * 1.18).toFixed(2));
-
-  const xbSubtotal = xbBase + (additionalSlabs * 26) + 20;
-  const xbTotal = parseFloat((xbSubtotal * 1.18).toFixed(2));
-
-  const delSubtotal = delBase + (additionalSlabs * 28) + 20;
-  const delTotal = parseFloat((delSubtotal * 1.18).toFixed(2));
-
-  const quotes = [
-    {
-      slug: 'shadowfax',
-      baseSlug: 'shadowfax',
-      name: 'Shadowfax Reverse 360 (Doorstep QC)',
-      courierPartner: 'Shadowfax Reverse 360 (Doorstep QC)',
-      price: sfxTotal,
-      exactRate: sfxTotal,
-      totalRate: sfxTotal,
-      freightCharge: parseFloat((sfxBase * 1.18).toFixed(2)),
-      qcCharge: parseFloat((20 * 1.18).toFixed(2)),
-      isReverse: true,
-      hasDoorstepQC: true,
-      doorstepQC: true,
-      isCod: false,
-      eta: '1-2 Days',
-      rating: 4.8,
-      aggregator: 'shadowfax_direct',
-      aggregatorName: 'Shadowfax 360 Direct',
-      isDirectShadowfax: true,
-      apiSource: 'Shadowfax 360 Direct Merchant Rate Card',
-      zone: zoneName,
-      zoneCode: zoneLetter,
-      weightCovered: '0-2 kg Base Slab Included',
-      serviceType: 'Reverse Logistics & Doorstep QC'
-    },
-    {
-      slug: 'ekart',
-      baseSlug: 'ekart',
-      name: 'Ekart Doorstep QC Return',
-      courierPartner: 'Ekart Doorstep QC Return',
-      price: ekartTotal,
-      exactRate: ekartTotal,
-      totalRate: ekartTotal,
-      freightCharge: ekartTotal,
-      isReverse: true,
-      hasDoorstepQC: true,
-      doorstepQC: true,
-      isCod: false,
-      eta: '2-3 Days',
-      rating: 4.7,
-      aggregator: 'nimbuspost',
-      aggregatorName: 'Ekart Logistics',
-      apiSource: 'Ekart Commercial Return Rate Card',
-      zone: zoneName,
-      zoneCode: zoneLetter,
-      weightCovered: `${weightSlabs * 0.5} kg Slab`,
-      serviceType: 'Reverse Logistics & Doorstep QC'
-    },
-    {
-      slug: 'xpressbees',
-      baseSlug: 'xpressbees',
-      name: 'Xpressbees Reverse Logistics',
-      courierPartner: 'Xpressbees Reverse Logistics',
-      price: xbTotal,
-      exactRate: xbTotal,
-      totalRate: xbTotal,
-      freightCharge: xbTotal,
-      isReverse: true,
-      hasDoorstepQC: true,
-      doorstepQC: true,
-      isCod: false,
-      eta: '2-3 Days',
-      rating: 4.6,
-      aggregator: 'shiprocket',
-      aggregatorName: 'Xpressbees Logistics',
-      apiSource: 'Xpressbees Commercial Return Rate Card',
-      zone: zoneName,
-      zoneCode: zoneLetter,
-      weightCovered: `${weightSlabs * 0.5} kg Slab`,
-      serviceType: 'Reverse Logistics & Doorstep QC'
-    },
-    {
-      slug: 'delhivery',
-      baseSlug: 'delhivery',
-      name: 'Delhivery Reverse QC Express',
-      courierPartner: 'Delhivery Reverse QC Express',
-      price: delTotal,
-      exactRate: delTotal,
-      totalRate: delTotal,
-      freightCharge: delTotal,
-      isReverse: true,
-      hasDoorstepQC: true,
-      doorstepQC: true,
-      isCod: false,
-      eta: '2-3 Days',
-      rating: 4.8,
-      aggregator: 'shiprocket',
-      aggregatorName: 'Delhivery Express',
-      apiSource: 'Delhivery Commercial Return Rate Card',
-      zone: zoneName,
-      zoneCode: zoneLetter,
-      weightCovered: `${weightSlabs * 0.5} kg Slab`,
-      serviceType: 'Reverse Logistics & Doorstep QC'
-    }
-  ];
-
-  quotes.sort((a, b) => a.price - b.price);
-  quotes.forEach((q, idx) => {
-    q.isLowest = idx === 0;
-    q.isRecommended = idx === 0;
-  });
-
-  return quotes;
+function getContractualReverseRates(_fromPincode, _toPincode, _weightKg = 0.5) {
+  // Hardcoded contractual reverse rates removed: reverse pickup rates must come strictly from live APIs
+  // (Delhivery Direct, NimbusPost, Shiprocket). Shadowfax Direct is excluded (no live reverse rate API).
+  return [];
 }
 
 const getCarrierRates = (fromPincode, toPincode, weightKg = 0.5, dimensions = null, isReverse = false, isCod = false, declaredValue = 0, isSecureShipment = false) => {
@@ -662,8 +493,8 @@ const getCarrierRatesAsync = async (fromPincode, toPincode, weightKg = 0.5, dime
     });
 
     return cacheManager.getOrSet(revCacheKey, async () => {
-      // Concurrently fetch live reverse pickup (RVP) rates from Delhivery Direct, NimbusPost, and Shiprocket
-      // (Shadowfax Dale API has no live rate endpoint, so contractual Shadowfax Reverse 360 is always included.)
+      // Concurrently fetch LIVE reverse pickup (RVP) rates from Delhivery Direct, NimbusPost, and Shiprocket only.
+      // Shadowfax Direct is excluded (no live reverse rate API) and no hardcoded reverse rates are added.
       const [delhiverySettled, nimbusSettled, shiprocketSettled] = await Promise.allSettled([
         fetchDirectDelhiveryRate({
           fromPincode: cleanFrom,
@@ -690,31 +521,22 @@ const getCarrierRatesAsync = async (fromPincode, toPincode, weightKg = 0.5, dime
         liveQuotes.push(...shiprocketSettled.value);
       }
 
-      const contractualFallback = getContractualReverseRates(cleanFrom, cleanTo, normalizedWeight);
       const merged = [];
       const seenBase = new Set();
 
-      // Keep cheapest live quote first for each courier partner
+      // Keep cheapest live quote per courier partner (excluding Shadowfax Direct)
       liveQuotes.sort((a, b) => a.price - b.price);
       for (const q of liveQuotes) {
         const key = String(q.baseSlug || q.slug || '').toLowerCase();
-        if (!key || seenBase.has(key)) continue;
+        if (!key || key === 'shadowfax_direct' || q.aggregator === 'shadowfax_direct' || seenBase.has(key)) continue;
         seenBase.add(key);
         merged.push(q);
-      }
-
-      // Add Shadowfax Reverse 360 and any carrier not returned by live APIs
-      for (const fb of contractualFallback) {
-        const key = String(fb.baseSlug || fb.slug || '').toLowerCase();
-        if (!seenBase.has(key)) {
-          seenBase.add(key);
-          merged.push(fb);
-        }
       }
 
       merged.sort((a, b) => a.price - b.price);
       merged.forEach((q, idx) => {
         q.isLowest = idx === 0;
+        q.isRecommended = idx === 0;
         enrichQuoteWithCostToDeliver(q, zoneKey, false);
       });
       return merged;
