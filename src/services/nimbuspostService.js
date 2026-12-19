@@ -87,7 +87,7 @@ function cleanNimbusCourierName(rawName) {
 /**
  * Fetch live rates from NimbusPost Serviceability API
  */
-async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dimensions = null, isCod = false, declaredValue = 0, isSecureShipment = true) {
+async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dimensions = null, isCod = false, declaredValue = 0, isSecureShipment = true, isReverse = false) {
   try {
     const token = await getNimbusToken();
     if (!token) return null;
@@ -96,8 +96,11 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
       origin: String(fromPincode).trim(),
       destination: String(toPincode).trim(),
       weight: String(Math.round((weightKg || 0.5) * 1000)), // Nimbus expects grams
-      payment_type: isCod ? 'cod' : 'prepaid'
+      payment_type: isReverse ? 'prepaid' : (isCod ? 'cod' : 'prepaid')
     };
+    if (isReverse) {
+      payload.order_type = 'reverse';
+    }
 
     const dims = dimensions || { length: 10, width: 10, height: 10 };
     payload.length = String(dims.length || 10);
@@ -126,13 +129,20 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
 
     return data.map(c => {
       const baseSlug = mapNimbusCarrierToSlug(c.name || c.courier_name);
-      const uniqueSlug = `nimbus_${baseSlug}_${c.id || c.courier_id || 'std'}`;
+      const uniqueSlug = isReverse
+        ? `nimbus_rev_${baseSlug}_${c.id || c.courier_id || 'std'}`
+        : `nimbus_${baseSlug}_${c.id || c.courier_id || 'std'}`;
       const rawFreightRate = parseFloat(c.freight_charges ?? c.freight_charge ?? 0);
-      const codCharge = isCod ? parseFloat(c.cod_charges ?? 0) : 0;
+      const codCharge = (!isReverse && isCod) ? parseFloat(c.cod_charges ?? 0) : 0;
       const totalCharge = parseFloat(c.total_charges ?? (rawFreightRate + codCharge));
-      // Platform ₹5 seller discount applied directly on the freight charge
-      const discountedFreight = Math.max(10, parseFloat((rawFreightRate - 5.00).toFixed(2)));
-      const finalPrice = parseFloat((discountedFreight + codCharge).toFixed(2));
+      // Platform ₹5 seller discount applied on forward shipments only (exact cost on reverse pickups)
+      const discountApplied = isReverse ? 0 : 5.00;
+      const discountedFreight = isReverse
+        ? parseFloat(rawFreightRate.toFixed(2))
+        : Math.max(10, parseFloat((rawFreightRate - discountApplied).toFixed(2)));
+      const finalPrice = isReverse
+        ? parseFloat((totalCharge || rawFreightRate).toFixed(2))
+        : parseFloat((discountedFreight + codCharge).toFixed(2));
       const eta = c.edd ? `Delivery by ${c.edd}` : (c.estimated_delivery_days ? `In ${c.estimated_delivery_days} Days` : '3-4 Days');
 
       const minWeightGrams = parseInt(c.min_weight || c.chargeable_weight || 500);
@@ -147,7 +157,7 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
         slug: uniqueSlug,
         baseSlug,
         aggregator: 'nimbuspost',
-        aggregatorName: 'NimbusPost',
+        aggregatorName: isReverse ? 'NimbusPost RVP' : 'NimbusPost',
         courierCompanyId: c.id || c.courier_id,
         name: courierDisplayName,
         courierPartner: `${courierDisplayName} (${weightSlabText})`,
@@ -161,13 +171,15 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
         exactRate: finalPrice,
         originalRate: totalCharge,
         originalFreight: rawFreightRate,
-        discountOffset: 5.00,
+        discountOffset: discountApplied,
         freightCharge: discountedFreight,
         codCharge: parseFloat(codCharge.toFixed(2)),
         whatsappCharge: 0,
         secureShipmentCharge: 0,
         isSecureShipment,
-        isCod,
+        isCod: isReverse ? false : isCod,
+        isReverse: Boolean(isReverse),
+        hasDoorstepQC: Boolean(isReverse),
         eta,
         rating: parseFloat(c.rating) || 4.7,
         mode: isSurface ? 'Surface' : 'Air',

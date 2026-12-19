@@ -35,7 +35,8 @@ const fetchDirectDelhiveryRate = async ({
   dimensions = null,
   isCod = false,
   declaredValue = 0,
-  isSecureShipment = true
+  isSecureShipment = true,
+  isReverse = false
 }) => {
   if (!DELHIVERY_API_KEY) {
     console.warn('[Delhivery Direct] Missing DELHIVERY_API_KEY in environment');
@@ -64,17 +65,17 @@ const fetchDirectDelhiveryRate = async ({
   const cgmGrams = Math.round(effectiveKg * 1000);
 
   try {
-    const paymentType = isCod ? 'COD' : 'Pre-paid';
+    const paymentType = isReverse ? 'Pre-paid' : (isCod ? 'COD' : 'Pre-paid');
     const queryParams = new URLSearchParams({
       md: 'S', // Surface Express
-      ss: 'Delivered',
+      ss: isReverse ? 'DTO' : 'Delivered',
       d_pin: cleanTo,
       o_pin: cleanFrom,
       cgm: String(cgmGrams),
       pt: paymentType
     });
 
-    if (isCod) {
+    if (!isReverse && isCod) {
       const codVal = parseFloat(declaredValue) || 0;
       if (codVal > 0) {
         queryParams.set('cod', String(codVal));
@@ -100,11 +101,16 @@ const fetchDirectDelhiveryRate = async ({
       return null;
     }
 
-    // Apply platform ₹5 discount directly on freight charge
+    // Apply platform ₹5 discount on forward shipments only (never undercharge reverse pickups)
+    const discountApplied = isReverse ? 0 : 5.00;
     const rawFreight = parseFloat((data.charge_DL || 0).toFixed(2));
-    const discountedFreight = Math.max(10, parseFloat((rawFreight - 5.00).toFixed(2)));
-    const discountedPrice = Math.max(30, parseFloat((totalDelhiveryCost - 5).toFixed(2)));
-    const codCharge = isCod ? parseFloat((data.charge_COD || 0).toFixed(2)) : 0;
+    const discountedFreight = isReverse
+      ? rawFreight
+      : Math.max(10, parseFloat((rawFreight - discountApplied).toFixed(2)));
+    const discountedPrice = isReverse
+      ? parseFloat(totalDelhiveryCost.toFixed(2))
+      : Math.max(30, parseFloat((totalDelhiveryCost - discountApplied).toFixed(2)));
+    const codCharge = (!isReverse && isCod) ? parseFloat((data.charge_COD || 0).toFixed(2)) : 0;
     const lmSurcharge = parseFloat((data.charge_LM || 0).toFixed(2));
     const peakSurcharge = parseFloat((data.charge_PEAK || 0).toFixed(2));
     const dieselCharge = parseFloat((data.charge_DPH || 0).toFixed(2));
@@ -117,14 +123,16 @@ const fetchDirectDelhiveryRate = async ({
     const weightSlabText = `${effectiveKg} K.G`;
 
     return {
-      slug: 'delhivery_direct',
+      slug: isReverse ? 'delhivery_rev_direct' : 'delhivery_direct',
       baseSlug: 'delhivery',
-      courierCompanyId: 'delhivery_direct_b2c',
+      courierCompanyId: isReverse ? 'delhivery_direct_rvp' : 'delhivery_direct_b2c',
       aggregator: 'delhivery_direct',
-      aggregatorName: 'Delhivery Direct',
-      courierPartner: `Delhivery Express (Direct B2C) ${weightSlabText}`,
-      name: 'Delhivery Express',
-      rawName: 'Delhivery Direct B2C Express',
+      aggregatorName: isReverse ? 'Delhivery Direct RVP' : 'Delhivery Direct',
+      courierPartner: isReverse
+        ? `Delhivery Reverse QC Express (${weightSlabText})`
+        : `Delhivery Express (Direct B2C) ${weightSlabText}`,
+      name: isReverse ? 'Delhivery Reverse QC Express' : 'Delhivery Express',
+      rawName: isReverse ? 'Delhivery Direct RVP' : 'Delhivery Direct B2C Express',
       minWeightKg: effectiveKg,
       minWeightGrams: cgmGrams,
       weightSlab: weightSlabText,
@@ -132,9 +140,11 @@ const fetchDirectDelhiveryRate = async ({
       exactRate: discountedPrice,
       originalRate: totalDelhiveryCost,
       originalFreight: rawFreight,
-      discountOffset: 5.00,
+      discountOffset: discountApplied,
       freightCharge: discountedFreight,
       codCharge,
+      isReverse: Boolean(isReverse),
+      hasDoorstepQC: Boolean(isReverse),
       surcharges: totalSurcharges,
       gstAmount,
       breakdown: {

@@ -539,7 +539,7 @@ function mapCarrierNameToSlug(name) {
 /**
  * Fetch live rates directly from Shiprocket Serviceability API
  */
-async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, dimensions = null, isCod = false, declaredValue = 0, isSecureShipment = true) {
+async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, dimensions = null, isCod = false, declaredValue = 0, isSecureShipment = true, isReverse = false) {
   try {
     const token = await getShiprocketToken();
     if (!token) return null;
@@ -548,12 +548,15 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
       pickup_postcode: String(fromPincode).trim(),
       delivery_postcode: String(toPincode).trim(),
       weight: String(weightKg || 0.5),
-      cod: isCod ? '1' : '0'
+      cod: isReverse ? '0' : (isCod ? '1' : '0')
     };
+    if (isReverse) {
+      params.is_return = '1';
+    }
     if (declaredValue && parseFloat(declaredValue) > 0) {
       params.declared_value = String(declaredValue);
     }
-    if (isSecureShipment) {
+    if (!isReverse && isSecureShipment) {
       params.is_secureshipment = '1';
     }
     if (dimensions && dimensions.length && dimensions.width && dimensions.height) {
@@ -573,13 +576,20 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
 
     const quotes = couriers.map(c => {
       const baseSlug = mapCarrierNameToSlug(c.courier_name);
-      const uniqueSlug = `${baseSlug}_${c.courier_company_id || (c.is_surface ? 'surface' : 'air')}`;
+      const uniqueSlug = isReverse
+        ? `sr_rev_${baseSlug}_${c.courier_company_id || (c.is_surface ? 'surface' : 'air')}`
+        : `${baseSlug}_${c.courier_company_id || (c.is_surface ? 'surface' : 'air')}`;
       const baseRate = parseFloat(c.rate) || 0;
-      const codCharge = parseFloat(c.cod_charges) || 0;
+      const codCharge = isReverse ? 0 : (parseFloat(c.cod_charges) || 0);
       const rawFreight = parseFloat(c.freight_charge) || parseFloat((baseRate - codCharge).toFixed(2));
-      // Platform ₹5 seller discount applied directly on freight charge
-      const discountedFreight = Math.max(10, parseFloat((rawFreight - 5.00).toFixed(2)));
-      const finalRate = Math.max(30, parseFloat((discountedFreight + codCharge).toFixed(2)));
+      // Platform ₹5 seller discount applied on forward shipments only (exact cost on reverse pickups)
+      const discountApplied = isReverse ? 0 : 5.00;
+      const discountedFreight = isReverse
+        ? parseFloat(rawFreight.toFixed(2))
+        : Math.max(10, parseFloat((rawFreight - discountApplied).toFixed(2)));
+      const finalRate = isReverse
+        ? parseFloat((baseRate || rawFreight).toFixed(2))
+        : Math.max(30, parseFloat((discountedFreight + codCharge).toFixed(2)));
 
       const targetWeight = parseFloat(weightKg || 0.5);
       const weightSlabText = `${targetWeight} K.G`;
@@ -589,7 +599,7 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
         baseSlug,
         courierCompanyId: c.courier_company_id,
         aggregator: 'shiprocket',
-        aggregatorName: 'Shiprocket',
+        aggregatorName: isReverse ? 'Shiprocket Reverse' : 'Shiprocket',
         courierPartner: `${c.courier_name} ${weightSlabText}`,
         rawName: c.courier_name,
         minWeightKg: targetWeight,
@@ -600,13 +610,15 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
         exactRate: finalRate,
         originalRate: baseRate,
         originalFreight: rawFreight,
-        discountOffset: 5.00,
+        discountOffset: discountApplied,
         freightCharge: discountedFreight,
         codCharge: parseFloat(codCharge.toFixed(2)),
         whatsappCharge: 0,
         secureShipmentCharge: 0,
         isSecureShipment,
-        isCod,
+        isCod: isReverse ? false : isCod,
+        isReverse: Boolean(isReverse),
+        hasDoorstepQC: Boolean(isReverse),
         eta: c.etd ? `Delivery by ${c.etd}` : (c.estimated_delivery_days ? `In ${c.estimated_delivery_days} Days` : '2 Days'),
         rating: parseFloat(c.rating) || 4.5,
         mode: c.is_surface ? 'Surface' : 'Air',
@@ -638,10 +650,75 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
  */
 const getCarrierRatesAsync = async (fromPincode, toPincode, weightKg = 0.5, dimensions = null, isReverse = false, isCod = false, declaredValue = 0, isSecureShipment = false) => {
   if (isReverse) {
-    const reverseQuotes = getContractualReverseRates(fromPincode, toPincode, weightKg);
-    const zoneKey = `${getZone(fromPincode)}-${getZone(toPincode)}`;
-    reverseQuotes.forEach(q => enrichQuoteWithCostToDeliver(q, zoneKey, false));
-    return reverseQuotes;
+    const cleanFrom = String(fromPincode || '').trim().slice(0, 6);
+    const cleanTo = String(toPincode || '').trim().slice(0, 6);
+    const normalizedWeight = parseFloat((Math.max(0.1, parseFloat(weightKg) || 0.5)).toFixed(2));
+    const zoneKey = `${getZone(cleanFrom)}-${getZone(cleanTo)}`;
+    const revCacheKey = cacheManager.generateKey('logistics:rates:rev', {
+      from: cleanFrom,
+      to: cleanTo,
+      w: normalizedWeight,
+      rev: 1
+    });
+
+    return cacheManager.getOrSet(revCacheKey, async () => {
+      // Concurrently fetch live reverse pickup (RVP) rates from Delhivery Direct, NimbusPost, and Shiprocket
+      // (Shadowfax Dale API has no live rate endpoint, so contractual Shadowfax Reverse 360 is always included.)
+      const [delhiverySettled, nimbusSettled, shiprocketSettled] = await Promise.allSettled([
+        fetchDirectDelhiveryRate({
+          fromPincode: cleanFrom,
+          toPincode: cleanTo,
+          weightKg: normalizedWeight,
+          dimensions,
+          isCod: false,
+          declaredValue,
+          isSecureShipment: false,
+          isReverse: true
+        }),
+        fetchLiveNimbusRates(cleanFrom, cleanTo, normalizedWeight, dimensions, false, declaredValue, false, true),
+        fetchLiveShiprocketRates(cleanFrom, cleanTo, normalizedWeight, dimensions, false, declaredValue, false, true)
+      ]);
+
+      const liveQuotes = [];
+      if (delhiverySettled.status === 'fulfilled' && delhiverySettled.value) {
+        liveQuotes.push(delhiverySettled.value);
+      }
+      if (nimbusSettled.status === 'fulfilled' && Array.isArray(nimbusSettled.value)) {
+        liveQuotes.push(...nimbusSettled.value);
+      }
+      if (shiprocketSettled.status === 'fulfilled' && Array.isArray(shiprocketSettled.value)) {
+        liveQuotes.push(...shiprocketSettled.value);
+      }
+
+      const contractualFallback = getContractualReverseRates(cleanFrom, cleanTo, normalizedWeight);
+      const merged = [];
+      const seenBase = new Set();
+
+      // Keep cheapest live quote first for each courier partner
+      liveQuotes.sort((a, b) => a.price - b.price);
+      for (const q of liveQuotes) {
+        const key = String(q.baseSlug || q.slug || '').toLowerCase();
+        if (!key || seenBase.has(key)) continue;
+        seenBase.add(key);
+        merged.push(q);
+      }
+
+      // Add Shadowfax Reverse 360 and any carrier not returned by live APIs
+      for (const fb of contractualFallback) {
+        const key = String(fb.baseSlug || fb.slug || '').toLowerCase();
+        if (!seenBase.has(key)) {
+          seenBase.add(key);
+          merged.push(fb);
+        }
+      }
+
+      merged.sort((a, b) => a.price - b.price);
+      merged.forEach((q, idx) => {
+        q.isLowest = idx === 0;
+        enrichQuoteWithCostToDeliver(q, zoneKey, false);
+      });
+      return merged;
+    }, 900, ['logistics:rates:rev']);
   }
 
   const cleanFrom = String(fromPincode || '').trim().slice(0, 6);
