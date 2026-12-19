@@ -602,12 +602,85 @@ const cancelDelhiveryDirectOrder = async (waybill) => {
   }
 };
 
+/**
+ * Submit an NDR action (re-attempt / address update / RTO) directly to Delhivery API
+ * @param {object} params
+ * @param {string} params.waybill
+ * @param {'re-attempt'|'change_address'|'rto'} [params.action]
+ * @param {string} [params.address]
+ * @param {string} [params.phone]
+ * @returns {Promise<{success: boolean, message: string, simulated?: boolean}>}
+ */
+const submitDelhiveryNdrAction = async ({ waybill, action = 're-attempt', address, phone }) => {
+  if (!waybill) return { success: false, message: 'No waybill provided' };
+  const cleanWaybill = String(waybill).trim();
+
+  if (!DELHIVERY_API_KEY) {
+    console.log(`[Delhivery Direct NDR] Simulated ${action} for waybill ${cleanWaybill}`);
+    return { success: true, simulated: true, message: `Delhivery NDR ${action} queued (offline mode)` };
+  }
+
+  const headers = {
+    'Authorization': `Token ${DELHIVERY_API_KEY}`,
+    'Content-Type': 'application/json',
+    'Accept': 'application/json'
+  };
+
+  try {
+    // 1. If buyer updated address or phone, push edit to Delhivery first
+    if (action === 'change_address' || (address && String(address).trim().length > 5)) {
+      const editPayload = { waybill: cleanWaybill };
+      if (address && String(address).trim().length > 5) editPayload.add = String(address).trim();
+      if (phone) editPayload.phone = String(phone).replace(/\D/g, '').slice(-10);
+      await axios.post(`${BASE_URL}/api/p/edit`, editPayload, { headers, timeout: 10000 });
+    }
+
+    // 2. If RTO requested, request shipment cancellation/RTO via Delhivery edit API
+    if (action === 'rto') {
+      const res = await axios.post(
+        `${BASE_URL}/api/p/edit`,
+        { waybill: cleanWaybill, cancellation: 'true' },
+        { headers, timeout: 10000 }
+      );
+      console.log(`[Delhivery Direct NDR] RTO response for waybill ${cleanWaybill}:`, res.data);
+      return {
+        success: true,
+        message: res.data?.message || 'Delhivery RTO requested'
+      };
+    }
+
+    // 3. Otherwise trigger Delhivery official NDR RE-ATTEMPT
+    const ndrRes = await axios.post(
+      `${BASE_URL}/api/p/update`,
+      {
+        data: [
+          {
+            waybill: cleanWaybill,
+            act: 'RE-ATTEMPT'
+          }
+        ]
+      },
+      { headers, timeout: 12000 }
+    );
+    console.log(`[Delhivery Direct NDR] RE-ATTEMPT response for waybill ${cleanWaybill}:`, ndrRes.data);
+    return {
+      success: ndrRes.status === 200 || ndrRes.status === 201,
+      message: ndrRes.data?.message || 'Delhivery NDR RE-ATTEMPT submitted'
+    };
+  } catch (err) {
+    const msg = err.response?.data?.message || err.response?.data?.error || err.message;
+    console.warn(`[Delhivery Direct NDR Error] waybill ${cleanWaybill}:`, msg);
+    return { success: false, message: msg };
+  }
+};
+
 module.exports = {
   fetchDirectDelhiveryRate,
   checkDelhiveryServiceability,
   generateDelhiveryWaybill,
   createDelhiveryDirectOrder,
   cancelDelhiveryDirectOrder,
+  submitDelhiveryNdrAction,
   fetchDelhiveryPackingSlipUrl,
   requestDelhiveryPickup
 };

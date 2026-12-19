@@ -447,11 +447,64 @@ const generateShadowfaxLabel = async (awb) => {
   }
 };
 
+/**
+ * Submit an NDR action (re-attempt / address update / RTO) directly to Shadowfax Dale API
+ * @param {object} params
+ * @param {string} params.awbCode
+ * @param {'re-attempt'|'change_address'|'rto'} [params.action]
+ * @param {string} [params.address]
+ * @param {string} [params.phone]
+ * @param {string} [params.comments]
+ * @returns {Promise<{success: boolean, message: string, simulated?: boolean}>}
+ */
+const submitShadowfaxNdrAction = async ({ awbCode, action = 're-attempt', address, phone, comments }) => {
+  if (!awbCode) return { success: false, message: 'No AWB provided' };
+  const cleanAwb = String(awbCode).trim();
+
+  if (!SHADOWFAX_API_KEY) {
+    console.log(`[Shadowfax Direct NDR] Simulated ${action} for AWB ${cleanAwb}`);
+    return { success: true, simulated: true, message: `Shadowfax NDR ${action} queued (offline mode)` };
+  }
+
+  const normalizedAction = action === 'rto' ? 'RTO' : 'REATTEMPT';
+  const payload = {
+    awb_number: cleanAwb,
+    action: normalizedAction,
+    remarks: comments || (normalizedAction === 'RTO' ? 'Buyer refused / Seller approved RTO' : 'Buyer requested delivery reattempt')
+  };
+  if (address && String(address).trim().length > 5) {
+    payload.address = String(address).trim();
+  }
+  if (phone) {
+    payload.contact_number = String(phone).replace(/\D/g, '').slice(-10);
+  }
+
+  try {
+    const res = await axios.post(`${BASE_URL}/api/v3/clients/requests/ndr/`, payload, {
+      headers: {
+        'Authorization': `Token ${SHADOWFAX_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 12000
+    });
+    console.log(`[Shadowfax Direct NDR] Action '${normalizedAction}' response for AWB ${cleanAwb}:`, res.data);
+    return {
+      success: res.status === 200 || res.status === 201,
+      message: res.data?.message || res.data?.responseMsg || `Shadowfax NDR '${normalizedAction}' submitted`
+    };
+  } catch (err) {
+    const msg = err.response?.data?.responseMsg || err.response?.data?.message || err.message;
+    console.warn(`[Shadowfax Direct NDR Error] AWB ${cleanAwb}:`, msg);
+    return { success: false, message: msg };
+  }
+};
+
 module.exports = {
   checkShadowfaxServiceability,
   fetchDirectShadowfaxRate,
   createShadowfaxDirectOrder,
   cancelShadowfaxDirectOrder,
+  submitShadowfaxNdrAction,
   generateShadowfaxLabel
 };
 

@@ -3,6 +3,8 @@ const { createNotification } = require('./notification');
 const smsService = require('./smsService');
 const nimbuspostService = require('./nimbuspostService');
 const shiprocketService = require('./shiprocketService');
+const delhiveryService = require('./delhiveryService');
+const shadowfaxService = require('./shadowfaxService');
 
 const RTO_KEYWORDS = ['rto', 'returned', 'return to origin', 'rto initiated', 'rto delivered'];
 const NDR_KEYWORDS = ['undelivered', 'failed', 'ndr', 'door locked', 'unavailable', 'not available', 'address', 'attempt'];
@@ -42,20 +44,80 @@ function buildNdrResolutionUrl(shipmentId) {
  * @param {string} [options.comments]
  * @returns {Promise<{success: boolean, message: string, simulated?: boolean}>}
  */
+/**
+ * Identify which courier/aggregator booked a shipment so NDR actions hit the right API.
+ * Mirrors the routing rules in pickupService.js.
+ * @param {object} shipment
+ * @returns {'nimbuspost'|'shadowfax_direct'|'delhivery_direct'|'shiprocket'}
+ */
+function resolveNdrProvider(shipment) {
+  const slug = String(shipment?.carrierSlug || '').toLowerCase();
+  const aggregator = String(shipment?.aggregator || '').toLowerCase();
+  const pickupAgg = String(shipment?.pickupAggregator || '');
+
+  if (
+    slug.startsWith('nimbus_') ||
+    aggregator === 'nimbuspost' ||
+    Boolean(shipment?.nimbusOrderId || shipment?.nimbusAwb) ||
+    pickupAgg.includes('NimbusPost')
+  ) {
+    return 'nimbuspost';
+  }
+
+  if (
+    slug.startsWith('shadowfax') ||
+    aggregator === 'shadowfax_direct' ||
+    Boolean(shipment?.shadowfaxAwb) ||
+    pickupAgg.includes('Shadowfax')
+  ) {
+    return 'shadowfax_direct';
+  }
+
+  if (
+    slug === 'delhivery_direct' ||
+    aggregator === 'delhivery_direct' ||
+    pickupAgg.includes('Delhivery') ||
+    (slug.startsWith('delhivery') && !shipment?.shiprocketOrderId && !shipment?.nimbusOrderId)
+  ) {
+    return 'delhivery_direct';
+  }
+
+  return 'shiprocket';
+}
+
 async function dispatchCourierNdrAction(shipment, { action = 're-attempt', newAddress, phone, comments } = {}) {
   if (!shipment?.awbCode) {
     return { success: false, message: 'No AWB assigned to shipment yet' };
   }
 
-  const slug = String(shipment.carrierSlug || '').toLowerCase();
-  const isNimbus = shipment.aggregator === 'nimbuspost' || slug.startsWith('nimbus_');
+  const provider = resolveNdrProvider(shipment);
+  const targetPhone = phone || shipment.receiverPhone;
 
-  if (isNimbus) {
+  if (provider === 'nimbuspost') {
     return nimbuspostService.submitNimbusNdrAction({
       awbCode: shipment.awbCode,
       action,
       address: newAddress,
-      phone: phone || shipment.receiverPhone
+      phone: targetPhone
+    });
+  }
+
+  if (provider === 'shadowfax_direct') {
+    return shadowfaxService.submitShadowfaxNdrAction({
+      awbCode: shipment.awbCode,
+      action,
+      address: newAddress,
+      phone: targetPhone,
+      comments
+    });
+  }
+
+  if (provider === 'delhivery_direct') {
+    return delhiveryService.submitDelhiveryNdrAction({
+      waybill: shipment.awbCode,
+      action,
+      address: newAddress,
+      phone: targetPhone
     });
   }
 
@@ -63,7 +125,7 @@ async function dispatchCourierNdrAction(shipment, { action = 're-attempt', newAd
     awbCode: shipment.awbCode,
     action: action === 'rto' ? 'return' : 're-attempt',
     address: newAddress,
-    phone: phone || shipment.receiverPhone,
+    phone: targetPhone,
     comments
   });
 }
@@ -167,6 +229,7 @@ async function handleTrackingFailureEvent(shipmentDoc, rawStatus) {
 module.exports = {
   classifyDeliveryFailure,
   buildNdrResolutionUrl,
+  resolveNdrProvider,
   dispatchCourierNdrAction,
   handleTrackingFailureEvent
 };
