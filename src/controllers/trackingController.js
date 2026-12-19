@@ -80,7 +80,7 @@ const getTrackingByAwb = async (req, res) => {
     const trackingData = await cacheManager.getOrSet(cacheKey, async () => {
       const shipment = await Shipment.findOne({
         $or: [{ awbCode: cleanAwb }, { shipmentId: cleanAwb }]
-      }).select('shipmentId awbCode carrierSlug carrierName status city createdAt');
+      }).select('shipmentId awbCode carrierSlug carrierName status city createdAt ndrStatus ndrReason ndrAttemptCount ndrBuyerChosenSlot');
 
       let journey = await CarrierJourney.findOne({
         $or: [{ awbCode: cleanAwb }, { shipmentId: cleanAwb }]
@@ -370,10 +370,12 @@ const handleWebhook = async (req, res) => {
       }
     }
 
-    // Instantly invalidate tracking milestones cache for this AWB and refresh admin summaries
+    // Instantly invalidate tracking milestones cache for both AWB and Shipment ID
     await cacheManager.invalidateTag(`tracking:${awbCode}`);
+    await cacheManager.invalidateTag(`tracking:${shipment.shipmentId}`);
     await cacheManager.invalidateTag('admin:analytics');
     await cacheManager.invalidatePattern(`tracking:milestones:*${awbCode}*`);
+    await cacheManager.invalidatePattern(`tracking:milestones:*${shipment.shipmentId}*`);
 
     res.json({ message: 'Webhook processed successfully' });
   } catch (error) {
