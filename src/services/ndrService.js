@@ -28,10 +28,12 @@ function classifyDeliveryFailure(statusStr) {
  * @returns {string}
  */
 function buildNdrResolutionUrl(shipmentId) {
-  const frontendBase = process.env.FRONTEND_URL
-    ? process.env.FRONTEND_URL.split(',')[0].trim()
-    : 'https://securekaro.in';
-  return `${frontendBase}/tracking?awb=${shipmentId}&ndr=true`;
+  const configuredBase = process.env.BUYER_PORTAL_URL
+    ? process.env.BUYER_PORTAL_URL.trim().replace(/\/+$/, '')
+    : (process.env.FRONTEND_URL
+      ? process.env.FRONTEND_URL.split(',')[0].trim().replace(/\/+$/, '')
+      : 'https://securekaro.in');
+  return `${configuredBase}/tracking?awb=${shipmentId}&ndr=true`;
 }
 
 /**
