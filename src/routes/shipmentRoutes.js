@@ -67,6 +67,7 @@ const {
   publicNdrResolve,
   getNdrShipments,
   sellerNdrAction,
+  predictRtoHandler,
   getShipmentTaxInvoice,
   getShipmentManifest,
   getBulkManifestPdf
@@ -175,6 +176,9 @@ router.route('/:id/weight-dispute-evidence')
   .get(protect, getWeightDisputeEvidence);
 
 // ── Autonomous NDR Exception Handling Routes ──
+router.route('/predict-rto')
+  .post(protect, predictRtoHandler);
+
 router.route('/ndr/active')
   .get(protect, getNdrShipments);
 

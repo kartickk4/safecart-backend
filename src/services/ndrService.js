@@ -226,10 +226,40 @@ async function handleTrackingFailureEvent(shipmentDoc, rawStatus) {
   return { mode: 'ndr', shipment };
 }
 
+/**
+ * Return an instant smart recommendation for an active NDR shipment.
+ * @param {object} shipment
+ * @returns {{action: 're-attempt'|'rto', label: string, reason: string}}
+ */
+function getSmartNdrRecommendation(shipment) {
+  const attempts = Number(shipment?.ndrAttemptCount) || 0;
+  const reason = String(shipment?.ndrReason || '').toLowerCase();
+  const isRefusal = reason.includes('refus') || reason.includes('cancel') || reason.includes('fake') || reason.includes('not ordered');
+
+  if (shipment?.ndrStatus === 'RTO_Initiated') {
+    return { action: 'rto', label: 'RTO Requested', reason: 'Return to origin already initiated.' };
+  }
+  if (isRefusal) {
+    return { action: 'rto', label: 'Suggest: Approve RTO', reason: 'Buyer refused/cancelled — reattempting adds risk.' };
+  }
+  if (attempts >= 3) {
+    return { action: 'rto', label: 'Suggest: Approve RTO', reason: 'All 3 delivery attempts reached.' };
+  }
+  if (shipment?.ndrStatus === 'Buyer_Rescheduled') {
+    return { action: 're-attempt', label: 'Buyer Rescheduled', reason: 'Wait for courier reattempt slot.' };
+  }
+  return {
+    action: 're-attempt',
+    label: 'Suggest: Reattempt',
+    reason: attempts <= 1 ? 'First soft failure — high chance of delivery on reattempt.' : 'Send NDR link & try one more confirmed slot.'
+  };
+}
+
 module.exports = {
   classifyDeliveryFailure,
   buildNdrResolutionUrl,
   resolveNdrProvider,
+  getSmartNdrRecommendation,
   dispatchCourierNdrAction,
   handleTrackingFailureEvent
 };

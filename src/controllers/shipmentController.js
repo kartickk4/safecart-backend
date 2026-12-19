@@ -5167,6 +5167,29 @@ const sendReturnOtp = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Predict RTO risk for a draft shipment (address score + buyer history)
+ * @route   POST /api/v1/shipments/predict-rto
+ * @access  Private
+ */
+const predictRtoHandler = async (req, res) => {
+  try {
+    const { address, pincode, paymentMode, amount, phone } = req.body || {};
+    const { predictRtoWithHistory } = require('../services/addressRtoService');
+    const result = await predictRtoWithHistory({
+      address: String(address || '').slice(0, 500),
+      pincode: String(pincode || '').replace(/\D/g, '').slice(0, 6),
+      paymentMode: paymentMode === 'prepaid' ? 'prepaid' : 'cod',
+      amount: Number(amount) || 0,
+      phone: String(phone || '').replace(/\D/g, '').slice(-10)
+    });
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Predict RTO Error:', err);
+    return res.status(500).json({ error: 'Could not calculate RTO risk right now' });
+  }
+};
+
 module.exports = {
   getPrintableShippingLabel,
   getShipments,
@@ -5216,6 +5239,7 @@ module.exports = {
   publicNdrResolve,
   getNdrShipments,
   sellerNdrAction,
+  predictRtoHandler,
   getShipmentTaxInvoice,
   getShipmentManifest,
   getBulkManifestPdf

@@ -119,7 +119,129 @@ function verifyAddressAndPredictRto({ address = '', pincode = '', paymentMode = 
   };
 }
 
+/**
+ * Predict RTO risk using address completeness + real historical buyer order outcomes on SecureKaro.
+ * Only aggregate counts are returned — never exposes another seller's order details or PII.
+ */
+async function predictRtoWithHistory({ address = '', pincode = '', paymentMode = 'cod', amount = 0, phone = '' }) {
+  const base = verifyAddressAndPredictRto({ address, pincode, paymentMode, amount, phone });
+  const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+
+  let buyerHistory = {
+    hasHistory: false,
+    deliveredCount: 0,
+    rtoCount: 0,
+    totalOrders: 0
+  };
+
+  let rtoRiskPct = base.rtoRiskPct;
+  const reasons = [...(base.missingElements || [])];
+
+  if (cleanPhone.length === 10) {
+    try {
+      const Shipment = require('../models/Shipment');
+      const phoneRegex = new RegExp(`${cleanPhone}$`);
+      const stats = await Shipment.aggregate([
+        { $match: { receiverPhone: phoneRegex } },
+        {
+          $group: {
+            _id: null,
+            totalOrders: { $sum: 1 },
+            deliveredCount: {
+              $sum: {
+                $cond: [{ $in: ['$status', ['Delivered', 'Released']] }, 1, 0]
+              }
+            },
+            rtoCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ['$status', 'Undelivered'] },
+                      { $eq: ['$ndrStatus', 'RTO_Initiated'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          }
+        }
+      ]);
+
+      if (stats.length > 0 && stats[0].totalOrders > 0) {
+        buyerHistory = {
+          hasHistory: true,
+          deliveredCount: stats[0].deliveredCount || 0,
+          rtoCount: stats[0].rtoCount || 0,
+          totalOrders: stats[0].totalOrders || 0
+        };
+
+        if (buyerHistory.rtoCount >= 2) {
+          rtoRiskPct += 30;
+          reasons.unshift(`Buyer has ${buyerHistory.rtoCount} past RTO/undelivered orders on SecureKaro`);
+        } else if (buyerHistory.rtoCount === 1) {
+          rtoRiskPct += 14;
+          reasons.unshift('Buyer has 1 past RTO/undelivered order on SecureKaro');
+        } else if (buyerHistory.deliveredCount >= 2) {
+          rtoRiskPct -= 10;
+          reasons.push(`Trusted buyer (${buyerHistory.deliveredCount} successful deliveries)`);
+        }
+      }
+    } catch (histErr) {
+      console.warn('[RTO Predictor History Note]:', histErr.message);
+    }
+  }
+
+  rtoRiskPct = Math.max(4, Math.min(92, Math.round(rtoRiskPct)));
+
+  let riskLevel = 'LOW';
+  let badgeColor = 'emerald';
+  let riskLabel = 'Low RTO Risk';
+  let recommendation = base.recommendation;
+
+  if (rtoRiskPct >= 35) {
+    riskLevel = 'HIGH';
+    badgeColor = 'rose';
+    riskLabel = 'High RTO Risk';
+    if (buyerHistory.rtoCount >= 2) {
+      recommendation = 'Repeat RTO buyer detected. Strongly recommend Prepaid payment or ₹100 advance before shipping.';
+    } else if (base.isCod) {
+      recommendation = base.hasLandmark
+        ? 'High-risk COD order. Consider confirming with buyer on WhatsApp or collecting a small prepaid advance.'
+        : 'Missing landmark on COD order. Ask buyer for landmark or switch to Prepaid before dispatch.';
+    } else {
+      recommendation = 'Incomplete address detected. Verify street & landmark with buyer before pickup.';
+    }
+  } else if (rtoRiskPct >= 20) {
+    riskLevel = 'MEDIUM';
+    badgeColor = 'amber';
+    riskLabel = 'Moderate RTO Risk';
+    recommendation = !base.hasLandmark
+      ? 'Adding a nearby landmark can noticeably reduce failed delivery attempts.'
+      : 'Moderate risk — send tracking confirmation and keep buyer phone verified.';
+  } else {
+    recommendation = buyerHistory.deliveredCount >= 2
+      ? 'Reliable buyer history and solid address. Good to dispatch.'
+      : 'Address looks solid! Ready for instant dispatch.';
+  }
+
+  return {
+    ...base,
+    rtoRiskPct,
+    riskLevel,
+    riskLabel,
+    badgeColor,
+    recommendation,
+    reasons,
+    buyerHistory,
+    deliveryProbability: 100 - rtoRiskPct
+  };
+}
+
 module.exports = {
-  verifyAddressAndPredictRto
+  verifyAddressAndPredictRto,
+  predictRtoWithHistory
 };
 
