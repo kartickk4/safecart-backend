@@ -181,17 +181,14 @@ const handleWebhook = async (req, res) => {
   }
   const { awb, status, current_status, location, activities } = req.body || {};
 
-  // Supports standard fields, Delhivery (Waybill / Status / Scans), and Shiprocket (awb / current_status / scans)
-  const awbCode = awb || req.body?.awbCode || req.body?.Waybill || req.body?.waybill;
+  // Supports standard fields, Delhivery (Waybill / Status / Scans), and Shiprocket (awb / awb_code / current_status / scans)
+  const awbCode = awb || req.body?.awb_code || req.body?.awbCode || req.body?.Waybill || req.body?.waybill || req.body?.tracking_number;
   const trackingStatus = status || current_status || req.body?.Status?.Status || req.body?.current_status || 'In Transit';
 
   try {
-    // Allow Shiprocket / NimbusPost webhook verification pings (empty body or test ping) after auth check
+    // Allow Shiprocket / NimbusPost webhook verification & test pings (any payload without AWB) after auth check
     if (!awbCode) {
-      if (!req.body || Object.keys(req.body).length === 0 || req.body?.test === true) {
-        return res.status(200).json({ success: true, message: 'Carrier webhook verified and active' });
-      }
-      return res.status(400).json({ error: 'Awb/tracking code is required in webhook body' });
+      return res.status(200).json({ success: true, message: 'Carrier webhook verified and active' });
     }
 
     const shipment = await Shipment.findOne({ awbCode });
