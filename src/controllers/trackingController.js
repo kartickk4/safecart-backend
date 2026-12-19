@@ -163,11 +163,20 @@ const getTrackingByAwb = async (req, res) => {
 function isAuthorizedCarrierWebhook(req) {
   const configuredSecret = process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN;
   if (!configuredSecret) return false;
+  const authHeader = String(req.headers.authorization || '').trim();
+  let authToken = '';
+  if (/^Bearer\s+/i.test(authHeader)) {
+    authToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  } else if (/^Token\s+/i.test(authHeader)) {
+    authToken = authHeader.replace(/^Token\s+/i, '').trim();
+  } else if (authHeader) {
+    authToken = authHeader;
+  }
   const supplied = String(
     req.headers['x-webhook-secret'] ||
     req.headers['x-api-key'] ||
     req.headers['x-shiprocket-token'] ||
-    (req.headers.authorization && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '') ||
+    authToken ||
     ''
   ).trim();
   if (!supplied || supplied.length !== configuredSecret.length) return false;
