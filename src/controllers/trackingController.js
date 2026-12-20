@@ -72,6 +72,9 @@ const findReceiverUser = async (phone) => {
 const getTrackingByAwb = async (req, res) => {
   const { awb } = req.params;
   const cleanAwb = String(awb || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,64}$/.test(cleanAwb)) {
+    return res.status(400).json({ error: 'Invalid AWB or Shipment ID format.' });
+  }
 
   try {
     const cacheKey = cacheManager.generateKey('tracking:milestones', { awb: cleanAwb });
