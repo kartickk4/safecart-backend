@@ -160,8 +160,10 @@ const getTrackingByAwb = async (req, res) => {
 /**
  * Verify carrier webhook secret so unauthenticated callers cannot spoof delivery or debit wallets.
  */
-function isAuthorizedCarrierWebhook(req) {
-  const configuredSecret = process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN;
+function isAuthorizedCarrierWebhook(req, { billing = false } = {}) {
+  const configuredSecret = billing
+    ? (process.env.CARRIER_BILLING_WEBHOOK_SECRET || process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN)
+    : (process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN);
   if (!configuredSecret) return false;
   const authHeader = String(req.headers.authorization || '').trim();
   let authToken = '';
@@ -179,10 +181,16 @@ function isAuthorizedCarrierWebhook(req) {
     authToken ||
     ''
   ).trim();
-  if (!supplied || supplied.length !== configuredSecret.length) return false;
+  if (!supplied) return false;
   const crypto = require('crypto');
-  return crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(configuredSecret));
+  const suppliedBuf = Buffer.from(supplied, 'utf8');
+  const expectedBuf = Buffer.from(configuredSecret, 'utf8');
+  if (suppliedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(suppliedBuf, expectedBuf);
 }
+
+const TERMINAL_SHIPMENT_STATES = ['Released', 'Completed', 'Cancelled', 'Refunded', 'Returned & Refunded'];
+const MAX_WEBHOOK_DEBIT_INR = 25000;
 
 const handleWebhook = async (req, res) => {
   if (!isAuthorizedCarrierWebhook(req)) {
@@ -218,40 +226,41 @@ const handleWebhook = async (req, res) => {
     }
 
     if (activities && Array.isArray(activities)) {
-      journey.milestones = activities.map(act => ({
-        status: act.status || act.activity,
-        location: act.location || 'Hub',
-        detail: act.activity || act.detail || `Status: ${act.status}`,
-        time: act.date ? new Date(act.date) : (act.time ? new Date(act.time) : new Date())
+      journey.milestones = activities.slice(-200).map(act => ({
+        status: String(act?.status || act?.activity || 'In Transit'),
+        location: String(act?.location || 'Hub'),
+        detail: String(act?.activity || act?.detail || `Status: ${act?.status || 'Update'}`),
+        time: act?.date ? new Date(act.date) : (act?.time ? new Date(act.time) : new Date())
       }));
     } else if (req.body?.Scans && Array.isArray(req.body.Scans)) {
-      // Delhivery Webhook Scans payload
-      journey.milestones = req.body.Scans.map(scan => {
-        const d = scan.ScanDetail || {};
+      // Delhivery Webhook Scans payload (capped at 200 latest entries)
+      journey.milestones = req.body.Scans.slice(-200).map(scan => {
+        const d = scan?.ScanDetail || {};
         return {
-          status: d.Scan || scan.StatusType || 'In Transit',
-          location: d.ScannedLocation || 'Logistics Hub',
-          detail: d.Instructions || d.Comment || d.Scan || 'Status update',
+          status: String(d.Scan || scan?.StatusType || 'In Transit'),
+          location: String(d.ScannedLocation || 'Logistics Hub'),
+          detail: String(d.Instructions || d.Comment || d.Scan || 'Status update'),
           time: d.ScanDateTime ? new Date(d.ScanDateTime) : new Date()
         };
       });
     } else {
       journey.milestones.push({
-        status: trackingStatus,
-        location: location || req.body?.Status?.Instructions || 'Sorting Facility',
-        detail: `Status updated via webhook to: ${trackingStatus}`,
+        status: String(trackingStatus || 'In Transit'),
+        location: String(location || req.body?.Status?.Instructions || 'Sorting Facility'),
+        detail: `Status updated via webhook to: ${String(trackingStatus || 'Update')}`,
         time: new Date()
       });
     }
     await journey.save();
 
-    // Map status string to escrow stages
+    // Map status string to escrow stages (never regress terminal shipments)
     let newStatus = shipment.status;
     let newStage = shipment.escrowStage;
+    const isTerminal = TERMINAL_SHIPMENT_STATES.includes(shipment.status);
 
-    const statusStr = trackingStatus.toLowerCase();
+    const statusStr = String(trackingStatus || '').toLowerCase();
     const ndrService = require('../services/ndrService');
-    const failureKind = ndrService.classifyDeliveryFailure(statusStr);
+    const failureKind = isTerminal ? null : ndrService.classifyDeliveryFailure(statusStr);
     if (failureKind) {
       console.log(`[TRACKING WEBHOOK] Courier reported shipment ${shipment.shipmentId} exception (${trackingStatus}) -> routing to NDR/RTO engine.`);
       try {
@@ -259,26 +268,26 @@ const handleWebhook = async (req, res) => {
       } catch (ndrErr) {
         console.warn('[TRACKING WEBHOOK NDR/RTO warning]:', ndrErr.message);
       }
-    } else if (statusStr.includes('delivered')) {
+    } else if (!isTerminal && statusStr.includes('delivered')) {
       newStatus = 'Delivered';
-      newStage = 5;
+      newStage = Math.max(shipment.escrowStage || 0, 5);
       if (shipment.ndrStatus && shipment.ndrStatus !== 'None' && shipment.ndrStatus !== 'Resolved') {
         shipment.ndrStatus = 'Resolved';
       }
-    } else if (statusStr.includes('out for delivery')) {
+    } else if (!isTerminal && statusStr.includes('out for delivery')) {
       newStatus = 'Out for Delivery';
-      newStage = 4;
-    } else if (statusStr.includes('transit') || statusStr.includes('picked') || statusStr.includes('shipped')) {
+      newStage = Math.max(shipment.escrowStage || 0, 4);
+    } else if (!isTerminal && (statusStr.includes('transit') || statusStr.includes('picked') || statusStr.includes('shipped'))) {
       newStatus = 'In Transit';
-      newStage = 4;
-    } else if (statusStr.includes('pending')) {
+      newStage = Math.max(shipment.escrowStage || 0, 4);
+    } else if (!isTerminal && statusStr.includes('pending')) {
       newStatus = 'Pending Pickup';
-      newStage = 3;
+      newStage = Math.max(shipment.escrowStage || 0, 3);
     }
 
     // Check if the webhook payload also includes a weight discrepancy or billing adjustment debit
     const rawBillingAmount = req.body?.differential_amount ?? req.body?.differentialAmount ?? req.body?.debit_amount ?? req.body?.billing_amount;
-    if (rawBillingAmount !== undefined && !isNaN(Number(rawBillingAmount)) && Number(rawBillingAmount) > 0) {
+    if (rawBillingAmount !== undefined && !isNaN(Number(rawBillingAmount)) && Number(rawBillingAmount) > 0 && Number(rawBillingAmount) <= MAX_WEBHOOK_DEBIT_INR) {
       const extraDebit = parseFloat(Number(rawBillingAmount).toFixed(2));
       const reportedWeight = parseFloat(req.body?.applied_weight || req.body?.billed_weight || req.body?.actual_weight || 0);
       const externalTxnId = req.body?.transaction_id || req.body?.txn_id || req.body?.invoice_id || `WH_TRACK_${awbCode}_${extraDebit}`;
@@ -391,11 +400,12 @@ const handleWebhook = async (req, res) => {
  * @access  Public (courier webhook)
  */
 const handleBillingWebhook = async (req, res) => {
-  if (!isAuthorizedCarrierWebhook(req)) {
+  if (!isAuthorizedCarrierWebhook(req, { billing: true })) {
     return res.status(401).json({ error: 'Unauthorized billing webhook request' });
   }
   try {
-    const awbCode = (req.body?.awb || req.body?.awbCode || req.body?.waybill || req.body?.Waybill || req.body?.airway_bill || '').trim();
+    const rawAwb = req.body?.awb || req.body?.awbCode || req.body?.waybill || req.body?.Waybill || req.body?.airway_bill || '';
+    const awbCode = typeof rawAwb === 'string' ? rawAwb.trim() : '';
     if (!awbCode) {
       return res.status(400).json({ error: 'Awb code is required in billing webhook payload' });
     }
@@ -405,6 +415,9 @@ const handleBillingWebhook = async (req, res) => {
 
     if (isNaN(exactAmount) || exactAmount <= 0) {
       return res.status(200).json({ message: 'Acknowledged: no chargeable debit amount specified in webhook' });
+    }
+    if (exactAmount > MAX_WEBHOOK_DEBIT_INR) {
+      return res.status(400).json({ error: 'Billing adjustment exceeds safety threshold; manual review required.' });
     }
 
     const rawType = (req.body?.charge_type || req.body?.chargeType || req.body?.event || req.body?.type || req.body?.reason || '').toLowerCase();
@@ -478,7 +491,9 @@ const handleBillingWebhook = async (req, res) => {
       shipment.weightDisputeStatus = 'Disputed';
     } else if (source === 'rto_freight') {
       shipment.undeliveredSupplierCharge = parseFloat(((shipment.undeliveredSupplierCharge || 0) + exactAmount).toFixed(2));
-      shipment.status = 'Undelivered';
+      if (!TERMINAL_SHIPMENT_STATES.includes(shipment.status)) {
+        shipment.status = 'Undelivered';
+      }
     }
     await shipment.save();
 
@@ -659,7 +674,7 @@ const getPublicTracking = async (req, res) => {
       ndrReason: shipment.ndrReason || '',
       ndrAttemptCount: shipment.ndrAttemptCount || 0,
       ndrBuyerChosenSlot: shipment.ndrBuyerChosenSlot || '',
-      ndrBuyerUpdatedAddress: shipment.ndrBuyerUpdatedAddress || '',
+      hasUpdatedAddress: Boolean(shipment.ndrBuyerUpdatedAddress),
       createdAt: shipment.createdAt,
       updatedAt: shipment.updatedAt,
       estimatedDeliveryDate: shipment.estimatedDeliveryDate || new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()

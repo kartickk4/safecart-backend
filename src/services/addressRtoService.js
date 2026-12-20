@@ -203,9 +203,9 @@ async function predictRtoWithHistory({ address = '', pincode = '', paymentMode =
     cleanPhone.length === 10
       ? (async () => {
           const Shipment = require('../models/Shipment');
-          const phoneRegex = new RegExp(`${cleanPhone}$`);
+          const phoneVariants = [cleanPhone, `+91${cleanPhone}`, `91${cleanPhone}`, `+91 ${cleanPhone}`];
           return Shipment.aggregate([
-            { $match: { receiverPhone: phoneRegex } },
+            { $match: { receiverPhone: { $in: phoneVariants } } },
             {
               $group: {
                 _id: null,

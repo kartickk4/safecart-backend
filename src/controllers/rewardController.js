@@ -2,6 +2,7 @@ const User = require('../models/User');
 const Reward = require('../models/Reward');
 const rewardService = require('../services/rewardService');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
+const { maskBankDetails } = require('../utils/maskBankDetails');
 
 /**
  * @desc    Get user's cashback balance & reward history
@@ -16,7 +17,7 @@ const getRewardWallet = async (req, res) => {
     }
 
     const history = await Reward.find({ userId: req.user._id }).sort({ createdAt: -1 });
-    const isSupplier = (req.headers['x-active-role'] || user.role) === 'Supplier';
+    const isSupplier = user.role === 'Supplier';
     const supplierWallet = isSupplier ? await rewardService.computeSupplierWallet(req.user._id) : null;
 
     // user.walletBalance holds credits from direct recharges & order adjustments (for sellers).
@@ -48,7 +49,7 @@ const getRewardWallet = async (req, res) => {
       maxReserveCap: 1000,
       confirmationPipeline: supplierWallet ? supplierWallet.confirmationPipeline : [],
       supplierWallet: supplierWallet || null,
-      bankDetails: user.bankDetails || {},
+      bankDetails: user.bankDetails ? maskBankDetails(user.bankDetails) : {},
       history: history || []
     });
   } catch (error) {

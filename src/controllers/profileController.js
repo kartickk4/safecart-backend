@@ -214,9 +214,7 @@ const updateProfile = async (req, res) => {
     // Update basic fields if provided (SECURITY: Admin privilege cannot be self-assigned)
     if (fullName) user.fullName = fullName.trim();
     if (avatarUrl !== undefined) user.avatarUrl = avatarUrl;
-    if (role && ['Supplier', 'Receiver'].includes(role)) {
-      user.role = role;
-    }
+    // SECURITY: Role switches must go through POST /api/v1/auth/switch-role (dual-account isolation).
     if (req.body.platformType !== undefined) {
       user.platformType = req.body.platformType;
     }
@@ -287,8 +285,8 @@ const updateProfile = async (req, res) => {
         );
 
         if (isPlaceholder) {
-          // Clean up phantom OTP placeholder account
-          await User.deleteOne({ _id: existingPhone._id });
+          // SECURITY: Do not delete an existing Phone-OTP account before caller proves phone ownership via OTP.
+          return res.status(400).json({ error: 'This phone number is already registered with another account.' });
         } else if (existingPhone.email && existingPhone.email.toLowerCase().trim() !== user.email?.toLowerCase().trim()) {
           return res.status(400).json({ error: 'This phone number is already registered with another account.' });
         }
@@ -405,7 +403,11 @@ const updateProfile = async (req, res) => {
 
         let decodedBank;
         try {
-          decodedBank = jwt.verify(bankUpdateToken.trim(), JWT_SECRET);
+          decodedBank = jwt.verify(bankUpdateToken.trim(), JWT_SECRET, {
+            algorithms: ['HS256'],
+            issuer: 'securekaro-api',
+            audience: 'securekaro-app'
+          });
         } catch {
           return res.status(403).json({
             error: 'Expired or invalid bank verification token. Please verify via OTP again.'
@@ -1679,7 +1681,7 @@ const verifyBankVerificationOtp = async (req, res) => {
     const bankUpdateToken = jwt.sign(
       { id: userKey, jti: rawJti, purpose: 'bank_details_update' },
       JWT_SECRET,
-      { expiresIn: '10m' }
+      { expiresIn: '10m', algorithm: 'HS256', issuer: 'securekaro-api', audience: 'securekaro-app' }
     );
 
     return res.json({
@@ -1751,10 +1753,10 @@ const applyReferralCode = async (req, res) => {
       return res.status(400).json({ error: 'You have already applied a referral code to this account.' });
     }
 
-    // Sync to sibling account if exists
-    if (user.email) {
+    // Sync to verified sibling account only when caller's email is verified
+    if (user.isEmailVerified === true && user.email) {
       await User.updateMany(
-        { email: user.email.toLowerCase().trim(), referredBy: null },
+        { email: user.email.toLowerCase().trim(), isEmailVerified: true, referredBy: null },
         { $set: { referredBy: referrer._id } }
       );
     }

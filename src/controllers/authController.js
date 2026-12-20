@@ -740,7 +740,7 @@ const verifyOtp = async (req, res) => {
       return res.status(400).json({ error: 'Invalid verification code purpose. Please request a login/signup code.' });
     }
 
-    const isOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp) || (validOtp.otp === code.trim());
+    const isOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp);
     if (!isOtpMatch) {
       await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
@@ -899,12 +899,8 @@ const verifyOtp = async (req, res) => {
           user.fullName = req.body.fullName.trim();
         }
       }
-      // SECURITY: Do not attach an unverified email during Phone OTP login; email must be verified via Email OTP.
-      // If password provided, update it
-      if (req.body.password && typeof req.body.password === 'string' && req.body.password.trim().length >= 6) {
-        const salt = await bcrypt.genSalt(10);
-        user.passwordHash = await bcrypt.hash(req.body.password.trim(), salt);
-      }
+      // SECURITY: Do not attach an unverified email or silently overwrite password during Phone OTP login.
+      // Password changes must go through authenticated change-password or forgot/reset-password flows.
       await user.save();
     }
 
@@ -1049,7 +1045,7 @@ const verifyEmailOtp = async (req, res) => {
       return res.status(429).json({ error: 'Too many failed attempts. This email verification code has been invalidated. Please request a new code.' });
     }
 
-    const isEmailOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp) || (validOtp.otp === code.trim());
+    const isEmailOtpMatch = await bcrypt.compare(code.trim(), validOtp.otp);
     if (!isEmailOtpMatch) {
       await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
@@ -1096,7 +1092,11 @@ const logout = async (req, res) => {
     const token = bearerToken || req.cookies?.token || req.cookies?.securekaro_token;
     if (token) {
       try {
-        const decoded = jwt.verify(token, JWT_SECRET);
+        const decoded = jwt.verify(token, JWT_SECRET, {
+          algorithms: ['HS256'],
+          issuer: 'securekaro-api',
+          audience: 'securekaro-app'
+        });
         if (decoded && decoded.id) {
           await User.findByIdAndUpdate(decoded.id, { $inc: { tokenVersion: 1 } });
         }
@@ -1291,7 +1291,7 @@ const resetPassword = async (req, res) => {
       return res.status(429).json({ error: 'Too many failed attempts. This password reset code has been invalidated. Please request a new code.' });
     }
 
-    const isResetMatch = await bcrypt.compare(cleanCode, validOtp.otp) || (validOtp.otp === cleanCode);
+    const isResetMatch = await bcrypt.compare(cleanCode, validOtp.otp);
     if (!isResetMatch) {
       await Otp.findOneAndUpdate({ _id: validOtp._id, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } });
       const ipFail = _ipLockout?.recordFailure(req);
@@ -1760,7 +1760,7 @@ const getMe = async (req, res) => {
 };
 
 const DEMO_ACCOUNT_EMAIL = 'demo@securekaro.in';
-const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || 'Demo@SecureKaro2026';
+const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || '';
 
 const ensureDemoAccount = async () => {
   let user = await User.findOne({ email: DEMO_ACCOUNT_EMAIL, role: 'Supplier' }).select('+passwordHash');
@@ -1821,6 +1821,12 @@ const ensureDemoAccount = async () => {
 // @route   POST /api/v1/auth/demo-login
 // @access  Public (rate-limited)
 const demoLogin = async (req, res) => {
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_LOGIN !== 'true') {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  if (!DEMO_ACCOUNT_PASSWORD) {
+    return res.status(503).json({ error: 'Demo login is not configured.' });
+  }
   try {
     const user = await ensureDemoAccount();
 

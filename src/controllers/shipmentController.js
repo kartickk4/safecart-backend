@@ -1639,6 +1639,13 @@ const publicPayShipment = async (req, res) => {
           error: 'Payment has not been confirmed by PhonePe gateway yet. Please complete checkout.'
         });
       }
+      const expectedPaise = Math.round(Number(shipment.amount || 0) * 100);
+      const paidPaise = Number(linkDetails?.data?.amount);
+      if (expectedPaise <= 0 || !Number.isFinite(paidPaise) || Math.abs(paidPaise - expectedPaise) > 10) {
+        return res.status(400).json({
+          error: 'Verified payment amount does not match the shipment amount.'
+        });
+      }
     } catch (cfErr) {
       console.error('[Public Pay] PhonePe status verification error:', cfErr.message);
       return res.status(502).json({
@@ -4287,7 +4294,19 @@ const triggerNdrAlert = async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to trigger NDR alerts for this shipment' });
     }
 
+    if (['Delivered', 'Released', 'Cancelled', 'Returned & Refunded', 'Refunded'].includes(shipment.status)) {
+      return res.status(400).json({ error: `Cannot trigger NDR alert for shipment in '${shipment.status}' state.` });
+    }
+
+    const lastSentMs = shipment.ndrWhatsAppSentAt ? new Date(shipment.ndrWhatsAppSentAt).getTime() : 0;
+    if (lastSentMs && Date.now() - lastSentMs < 30 * 60 * 1000 && !isOwnerAdmin(req.user)) {
+      return res.status(429).json({ error: 'Please wait at least 30 minutes before sending another NDR alert for this shipment.' });
+    }
+
     const attempts = (shipment.ndrAttemptCount || 0) + 1;
+    if (attempts > 3 && !isOwnerAdmin(req.user)) {
+      return res.status(429).json({ error: 'Maximum of 3 NDR alerts already sent for this shipment.' });
+    }
     const statusEnum = attempts === 1 ? 'Failed_Attempt_1' : (attempts === 2 ? 'Failed_Attempt_2' : 'Failed_Attempt_3');
 
     shipment.ndrStatus = statusEnum;
@@ -4343,7 +4362,13 @@ const publicNdrResolve = async (req, res) => {
     const receiverDigits = String(shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
     const suppliedDigits = String(req.body.phone || phoneLast4 || '').replace(/\D/g, '').slice(-10);
     const hasValidPhone = receiverDigits.length === 10 && suppliedDigits.length === 10 && receiverDigits === suppliedDigits;
-    const hasValidToken = token && shipment.inboxQrToken && String(token) === String(shipment.inboxQrToken);
+    let hasValidToken = false;
+    if (token && typeof token === 'string' && shipment.inboxQrToken) {
+      const crypto = require('crypto');
+      const a = crypto.createHash('sha256').update(String(token)).digest();
+      const b = crypto.createHash('sha256').update(String(shipment.inboxQrToken)).digest();
+      hasValidToken = crypto.timingSafeEqual(a, b);
+    }
 
     if (!hasValidPhone && !hasValidToken) {
       return res.status(403).json({ error: 'Verification required: provide the full 10-digit recipient phone number or a valid tracking token.' });
@@ -4353,8 +4378,15 @@ const publicNdrResolve = async (req, res) => {
       return res.status(400).json({ error: `Cannot reschedule NDR for shipment in '${shipment.status}' state.` });
     }
 
+    const ALLOWED_NDR_STATES = ['Failed_Attempt_1', 'Failed_Attempt_2', 'Failed_Attempt_3', 'Buyer_Rescheduled'];
+    if (!ALLOWED_NDR_STATES.includes(shipment.ndrStatus)) {
+      return res.status(400).json({ error: 'This shipment does not currently have an active NDR delivery exception.' });
+    }
+
     const isRtoChoice = choice === 'Refuse_RTO' || choice === 'Cancel_Order';
-    const cleanedNewAddress = newAddress && newAddress.trim().length > 5 ? newAddress.trim() : '';
+    const cleanedNewAddress = (typeof newAddress === 'string' && newAddress.trim().length > 5)
+      ? newAddress.trim().slice(0, 300)
+      : '';
 
     shipment.ndrStatus = isRtoChoice ? 'RTO_Initiated' : 'Buyer_Rescheduled';
     shipment.ndrBuyerActionTaken = choice || (cleanedNewAddress ? 'Update_Address' : 'Reschedule_Delivery');
@@ -4454,8 +4486,13 @@ const sellerNdrAction = async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to manage NDR actions for this shipment' });
     }
 
-    const normalizedAction = action === 'rto' ? 'rto' : (newAddress && newAddress.trim().length > 5 ? 'change_address' : 're-attempt');
-    const cleanedAddress = newAddress && newAddress.trim().length > 5 ? newAddress.trim() : '';
+    if (['Delivered', 'Released', 'Cancelled', 'Returned & Refunded', 'Refunded'].includes(shipment.status)) {
+      return res.status(400).json({ error: `Cannot submit NDR action for shipment in '${shipment.status}' state.` });
+    }
+
+    const safeAddr = typeof newAddress === 'string' ? newAddress.trim().slice(0, 300) : '';
+    const normalizedAction = action === 'rto' ? 'rto' : (safeAddr.length > 5 ? 'change_address' : 're-attempt');
+    const cleanedAddress = safeAddr.length > 5 ? safeAddr : '';
 
     const ndrService = require('../services/ndrService');
     const courierResult = await ndrService.dispatchCourierNdrAction(shipment, {

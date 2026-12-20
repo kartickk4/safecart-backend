@@ -157,7 +157,7 @@ function validateFileBuffer(buffer, originalname, declaredMimetype) {
   }
 
   if (buffer.length > MAX_FILE_SIZE) {
-    return { valid: false, error: `File size (${(buffer.length / (1024 * 1024)).toFixed(1)}MB) exceeds 15MB limit.` };
+    return { valid: false, error: `File size (${(buffer.length / (1024 * 1024)).toFixed(1)}MB) exceeds ${Math.round(MAX_FILE_SIZE / (1024 * 1024))}MB limit.` };
   }
 
   // 1. Filename checks
@@ -187,8 +187,11 @@ function validateFileBuffer(buffer, originalname, declaredMimetype) {
   const isWebpMatch = detected === 'image/webp' && declared === 'image/webp';
   const isPdfMatch = detected === 'application/pdf' && declared === 'application/pdf';
   const isHeicMatch = detected === 'image/heic' && (declared === 'image/heic' || declared === 'image/heif');
+  const isMp4Match = detected === 'video/mp4' && declared === 'video/mp4';
+  const isMovMatch = detected === 'video/quicktime' && declared === 'video/quicktime';
+  const isWebmMatch = detected === 'video/webm' && declared === 'video/webm';
 
-  if (!isJpegMatch && !isPngMatch && !isWebpMatch && !isPdfMatch && !isHeicMatch) {
+  if (!isJpegMatch && !isPngMatch && !isWebpMatch && !isPdfMatch && !isHeicMatch && !isMp4Match && !isMovMatch && !isWebmMatch) {
     return { 
       valid: false, 
       error: `File signature mismatch: header claimed "${declared}" but content binary is "${detected}".` 
@@ -231,7 +234,7 @@ function validateBase64Payload(dataUri) {
   }
 
   if (buffer.length > MAX_FILE_SIZE) {
-    return { valid: false, error: `Base64 image size exceeds maximum 15MB limit.` };
+    return { valid: false, error: `Base64 image size exceeds maximum ${Math.round(MAX_FILE_SIZE / (1024 * 1024))}MB limit.` };
   }
 
   // Binary magic bytes inspection on decoded buffer

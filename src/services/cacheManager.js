@@ -49,11 +49,10 @@ class MemoryLRUStore {
     if (this.map.has(key)) {
       this.map.delete(key);
     } else if (this.map.size >= this.maxEntries) {
-      // Evict least recently used (first item in Map)
+      // Evict least recently used (first item in Map) and continue inserting new key
       const oldestKey = this.map.keys().next().value;
       if (oldestKey) {
         this.delete(oldestKey);
-        return { evicted: true };
       }
     }
 
