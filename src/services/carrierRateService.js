@@ -707,22 +707,15 @@ const getCarrierRatesAsync = async (fromPincode, toPincode, weightKg = 0.5, dime
       ...nonArbitragedShiprocketQuotes
     ];
 
-    // Deduplicate carriers: Keep only the single CHEAPEST/BEST rate per carrier family,
-    // while ALWAYS preserving Direct carrier integrations (Shadowfax Direct, Delhivery Direct) alongside aggregators.
+    // Deduplicate carriers: Keep only the single CHEAPEST rate per carrier family
+    // (arbitrages Direct vs NimbusPost for Delhivery and Shadowfax; Direct wins ties since it appears first in rawQuotes).
     const deduplicatedMap = new Map();
     for (const q of rawQuotes) {
-      const isDirectCarrier = Boolean(
-        q.isDirectShadowfax ||
-        q.isDirectDelhivery ||
-        q.aggregator === 'shadowfax_direct' ||
-        q.aggregator === 'delhivery_direct'
-      );
       const baseFamily = (q.baseSlug || q.slug || '').toLowerCase().replace(/^(nimbus_|direct_|shiprocket_)/, '').split('_')[0];
-      const family = isDirectCarrier ? `${baseFamily}_direct` : baseFamily;
       const cost = Number(q.exactRate || q.price || q.freightCharge || 999);
-      const existing = deduplicatedMap.get(family);
+      const existing = deduplicatedMap.get(baseFamily);
       if (!existing || cost < Number(existing.exactRate || existing.price || existing.freightCharge || 999)) {
-        deduplicatedMap.set(family, q);
+        deduplicatedMap.set(baseFamily, q);
       }
     }
 
