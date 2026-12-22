@@ -131,7 +131,7 @@ const getOffers = async (req, res) => {
         subtitle: 'Auto-Applied Shipping Discount',
         description: 'Enjoy an instant ₹5 discount automatically applied on every eligible live shipping rate across your orders — no coupon code needed.',
         rewardLabel: '₹5 / ORDER',
-        badge: 'Always Active',
+        badge: 'Active',
         status: 'active',
         validity: 'Auto-applied at checkout',
         ctaTab: 'rate-calculator',
