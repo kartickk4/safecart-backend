@@ -19,7 +19,7 @@ function loadMod(type, name) {
   return require(`./${name}`);
 }
 
-const { getRewardWallet, requestWithdrawal } = loadMod('controllers', 'rewardController');
+const { getRewardWallet, requestWithdrawal, getOffers, claimMilestone100 } = loadMod('controllers', 'rewardController');
 const { protect } = loadMod('middleware', 'auth');
 const { withdrawalRateLimiter } = loadMod('middleware', 'walletSecurity');
 
@@ -27,5 +27,7 @@ const router = express.Router();
 
 router.get('/wallet', protect, getRewardWallet);
 router.post('/withdraw', protect, withdrawalRateLimiter, requestWithdrawal);
+router.get('/offers', protect, getOffers);
+router.post('/offers/claim-milestone-100', protect, claimMilestone100);
 
 module.exports = router;
