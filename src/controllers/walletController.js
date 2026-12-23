@@ -414,29 +414,12 @@ const verifyPayment = async (req, res) => {
  */
 const getWalletBalance = async (req, res) => {
   try {
-    const activeRole = (req.headers['x-active-role'] || req.user.role || '').toLowerCase();
-    let targetId = req.user._id;
-    if (
-      activeRole &&
-      req.user.role &&
-      req.user.role.toLowerCase() !== activeRole &&
-      req.user.isEmailVerified === true &&
-      req.user.email
-    ) {
-      const targetRole = activeRole === 'supplier' ? 'Supplier' : 'Receiver';
-      const alt = await User.findOne({
-        email: req.user.email.toLowerCase().trim(),
-        role: targetRole,
-        isEmailVerified: true
-      }).select('_id');
-      if (alt) targetId = alt._id;
-    }
-
-    // Always fetch fresh from database to prevent stale middleware cache on first attempt
-    const user = await User.findById(targetId).select('walletBalance cashbackBalance payoutsFrozen fullName email role');
+    // Strict account isolation: always read the authenticated user's own wallet
+    const user = await User.findById(req.user._id).select('walletBalance cashbackBalance payoutsFrozen fullName email role');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
+    const activeRole = (user.role || '').toLowerCase();
 
     const userMatch = { $or: [{ sellerId: user._id }, { userId: user._id }] };
 
