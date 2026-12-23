@@ -2671,7 +2671,13 @@ const toggleReturnOption = async (req, res) => {
       ['In Transit', 'Reached Destination Hub', 'Out for Delivery', 'Delivered', 'Completed', 'Locked', 'Released', 'Undelivered', 'Return Requested', 'Return In Transit', 'Returned & Refunded'].includes(shipment.status)
     );
 
-    // Disallow disabling returns once picked up or once payment link has been sent to receiver
+    if (shipment.isReverse || shipment.shipmentType === 'reverse') {
+      return res.status(400).json({
+        error: 'Return policy settings do not apply to reverse pickup shipments.'
+      });
+    }
+
+    // Disallow disabling returns once picked up or once the shipment has been booked
     if (!newSetting && shipment.returnAllowed !== false) {
       if (isPickedUpOrBeyond) {
         return res.status(400).json({
@@ -2680,7 +2686,7 @@ const toggleReturnOption = async (req, res) => {
       }
       if (shipment.paymentLink || shipment.paymentLinkSmsText || shipment.status !== 'Draft') {
         return res.status(400).json({
-          error: 'Returns cannot be disabled after the payment link has been sent to the receiver.'
+          error: 'Returns cannot be disabled after the shipment has been booked.'
         });
       }
     }
