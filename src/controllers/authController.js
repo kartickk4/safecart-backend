@@ -1462,10 +1462,13 @@ const googleAuth = async (req, res) => {
     }
     // ────────────────────────────────────────────────────────────────────────
 
-    // Check if user already exists: prefer requestedRole if provided, otherwise find any account with this email
+    // Check if user already exists: prefer requestedRole, then Supplier (seller portal default), then any account
     let user = null;
     if (requestedRole) {
       user = await User.findOne({ email: normalizedEmail, role: requestedRole });
+    }
+    if (!user) {
+      user = await User.findOne({ email: normalizedEmail, role: 'Supplier' });
     }
     if (!user) {
       user = await User.findOne({ email: normalizedEmail });
