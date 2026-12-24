@@ -1322,6 +1322,68 @@ const requestReturnEscrow = async (
  * Approves a return request and assigns reverse courier partner and tracking ID.
  * Notifies the receiver with the reverse courier details.
  */
+/**
+ * Dispatches a return/replacement leg to the actual courier API without mutating
+ * the parent shipment's original forward AWB or order fields.
+ * - isReverse: true  → Reverse pickup (Recipient → Seller)
+ * - isReverse: false → Forward replacement delivery (Seller → Recipient)
+ */
+const dispatchLegWithCarrier = async ({ shipment, carrierSlug, carrierName, isReverse, fallbackAwb }) => {
+  try {
+    const slug = String(carrierSlug || '').toLowerCase();
+    const senderUser = shipment.senderId
+      ? await User.findById(shipment.senderId).catch(() => null)
+      : null;
+
+    const legShipment = {
+      ...shipment.toObject(),
+      carrierSlug: slug,
+      carrier: carrierName,
+      isReverse: Boolean(isReverse),
+      shipmentType: isReverse ? 'reverse' : 'forward',
+      paymentMode: 'prepaid',
+      paymentMethod: 'prepaid',
+      isCod: false,
+      shipmentId: isReverse
+        ? `${shipment.shipmentId}-REV`
+        : `${shipment.shipmentId}-REP`
+    };
+
+    if (slug.includes('delhivery') && !slug.includes('nimbus') && !slug.includes('shiprocket')) {
+      const { createDelhiveryDirectOrder } = require('./delhiveryService');
+      const dlRes = await createDelhiveryDirectOrder(legShipment, senderUser);
+      if (dlRes?.awbCode) {
+        return { awb: dlRes.awbCode, carrierName: carrierName || 'Delhivery Express', liveBooked: true };
+      }
+    } else if (slug.includes('shadowfax') && !slug.includes('nimbus') && !slug.includes('shiprocket')) {
+      const { createShadowfaxDirectOrder } = require('./shadowfaxService');
+      const sfRes = await createShadowfaxDirectOrder(legShipment, senderUser);
+      if (sfRes?.success && sfRes?.awbCode) {
+        return { awb: sfRes.awbCode, carrierName: carrierName || 'Shadowfax Express', liveBooked: true };
+      }
+    } else if (slug.includes('nimbus')) {
+      const { createOrderInNimbusPost } = require('./nimbuspostService');
+      const npRes = await createOrderInNimbusPost(legShipment, senderUser);
+      if (npRes?.awb && !npRes?.isSimulation) {
+        return { awb: npRes.awb, carrierName: npRes.courierName || carrierName, liveBooked: true };
+      }
+    } else {
+      const { createOrderInShiprocket } = require('./shiprocketService');
+      const srPayload = { ...legShipment, save: async () => {} };
+      const srRes = await createOrderInShiprocket(srPayload, senderUser);
+      if (srPayload.awbCode) {
+        return { awb: srPayload.awbCode, carrierName: srPayload.pickupCarrier || carrierName, liveBooked: true };
+      }
+      if (srRes?.dispatch?.awbCode) {
+        return { awb: srRes.dispatch.awbCode, carrierName: srRes.dispatch.courierName || carrierName, liveBooked: true };
+      }
+    }
+  } catch (dispatchErr) {
+    console.warn(`[escrow] ${isReverse ? 'Reverse' : 'Forward replacement'} dispatch notice for ${shipment.shipmentId}:`, dispatchErr.message);
+  }
+  return { awb: fallbackAwb, carrierName, liveBooked: false };
+};
+
 const approveReturnEscrow = async (shipmentId, courierData = {}, supplierId = null) => {
   const shipment = await Shipment.findOne({ shipmentId: shipmentId.toUpperCase() });
 
@@ -1384,7 +1446,16 @@ const approveReturnEscrow = async (shipmentId, courierData = {}, supplierId = nu
 
   if (!trackingId) {
     const prefix = carrierSlug.toUpperCase().substring(0, 3);
-    trackingId = `REV-${prefix}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const fallbackAwb = `REV-${prefix}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const liveLeg = await dispatchLegWithCarrier({
+      shipment,
+      carrierSlug,
+      carrierName,
+      isReverse: true,
+      fallbackAwb
+    });
+    trackingId = liveLeg.awb;
+    carrierName = liveLeg.carrierName || carrierName;
   }
 
   // Calculate scheduled pickup window (Next business day 10:00 AM – 2:00 PM)
@@ -2579,7 +2650,16 @@ const approveReplacement = async (shipmentId, supplierId, courierData = {}) => {
   }
 
   if (!revAwb) {
-    revAwb = `REV-${revSlug.toUpperCase().substring(0, 3)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const fallbackAwb = `REV-${revSlug.toUpperCase().substring(0, 3)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const liveLeg = await dispatchLegWithCarrier({
+      shipment,
+      carrierSlug: revSlug,
+      carrierName: revName,
+      isReverse: true,
+      fallbackAwb
+    });
+    revAwb = liveLeg.awb;
+    revName = liveLeg.carrierName || revName;
   }
 
   // Calculate scheduled pickup window for the reverse leg (next business day)
@@ -2717,7 +2797,16 @@ const dispatchReplacement = async (shipmentId, supplierId, courierData = {}) => 
   }
 
   if (!fwdAwb) {
-    fwdAwb = `REP-${fwdSlug.toUpperCase().substring(0, 3)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const fallbackAwb = `REP-${fwdSlug.toUpperCase().substring(0, 3)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const liveLeg = await dispatchLegWithCarrier({
+      shipment,
+      carrierSlug: fwdSlug,
+      carrierName: fwdName,
+      isReverse: false,
+      fallbackAwb
+    });
+    fwdAwb = liveLeg.awb;
+    fwdName = liveLeg.carrierName || fwdName;
   }
 
   // ── Dispatch on Pickup Scan: Generate fresh In-Box QR Token & 6-digit OTP ──
