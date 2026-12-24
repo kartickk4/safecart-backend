@@ -375,16 +375,18 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
       payload.order_type = 'reverse';
     }
 
-    let selectedCourierId = courierCompanyId;
+    let selectedCourierId = courierCompanyId || shipment.courierCompanyId || null;
     if (!selectedCourierId && shipment.carrierSlug && shipment.carrierSlug.startsWith('nimbus_')) {
       const parts = shipment.carrierSlug.split('_');
       const candidateId = parts[parts.length - 1];
-      if (candidateId && candidateId.length >= 10) {
-        selectedCourierId = candidateId;
+      const knownSlugs = new Set(['std', 'delhivery', 'xpressbees', 'shadowfax', 'ekart', 'dtdc', 'bluedart', 'ecom', 'smartr', 'rev']);
+      if (candidateId && !knownSlugs.has(candidateId.toLowerCase()) && /^[a-z0-9-]+$/i.test(candidateId)) {
+        selectedCourierId = /^\d+$/.test(candidateId) ? candidateId : candidateId;
       }
     }
     if (selectedCourierId) {
-      payload.courier_id = selectedCourierId;
+      payload.courier_id = String(selectedCourierId);
+      payload.auto_ship = 1;
     }
 
     const res = await axios.post('https://api.nimbuspost.com/v1/shipments', payload, {
@@ -392,12 +394,61 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
-      timeout: 10000
+      timeout: 12000
     });
 
+    console.log('[NimbusPost Create Response]', JSON.stringify({
+      orderNumber: payload.order_number,
+      isReverseOrder,
+      sentCourierId: payload.courier_id || null,
+      sentWeight: payload.weight,
+      status: res.data?.status,
+      message: res.data?.message || null,
+      data: res.data?.data ? {
+        order_id: res.data.data.order_id,
+        shipment_id: res.data.data.shipment_id,
+        awb_number: res.data.data.awb_number,
+        courier_name: res.data.data.courier_name,
+        status: res.data.data.status,
+        hasLabel: Boolean(res.data.data.label || res.data.data.label_url)
+      } : null
+    }));
+
     if (res.data?.status && res.data?.data) {
-      const awbNum = res.data.data.awb_number;
+      let awbNum = res.data.data.awb_number || '';
+      let courierName = res.data.data.courier_name || '';
       let labelUrl = res.data.data.label || res.data.data.label_url || '';
+      const shipmentId = res.data.data.shipment_id;
+
+      // If NimbusPost left the order in NEW status without an AWB, try shipping it via /shipments/ship
+      if (!awbNum && shipmentId && selectedCourierId) {
+        try {
+          const shipRes = await axios.post('https://api.nimbuspost.com/v1/shipments/ship', {
+            shipment_id: shipmentId,
+            courier_id: String(selectedCourierId)
+          }, {
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            timeout: 12000
+          });
+          console.log('[NimbusPost Auto-Ship Response]', JSON.stringify({
+            shipmentId,
+            status: shipRes.data?.status,
+            message: shipRes.data?.message || null,
+            data: shipRes.data?.data || null
+          }));
+          if (shipRes.data?.status && shipRes.data?.data) {
+            awbNum = shipRes.data.data.awb_number || awbNum;
+            courierName = shipRes.data.data.courier_name || courierName;
+            labelUrl = shipRes.data.data.label || shipRes.data.data.label_url || labelUrl;
+          }
+        } catch (shipErr) {
+          console.warn('[NimbusPost Auto-Ship Warning]:', shipErr.response?.data || shipErr.message);
+        }
+      }
+
       if (labelUrl && labelUrl.includes('/invoices/')) {
         labelUrl = '';
       }
@@ -412,9 +463,9 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
       return {
         success: true,
         orderId: res.data.data.order_id,
-        shipmentId: res.data.data.shipment_id,
+        shipmentId,
         awb: awbNum,
-        courierName: res.data.data.courier_name,
+        courierName,
         labelUrl
       };
     }
@@ -452,6 +503,16 @@ async function generateNimbusPostLabel(awbNumbers) {
       },
       timeout: 12000
     });
+
+    console.log('[NimbusPost Label Response]', JSON.stringify({
+      awbList,
+      status: res.data?.status,
+      message: res.data?.message || null,
+      dataType: typeof res.data?.data,
+      dataSample: typeof res.data?.data === 'string'
+        ? res.data.data.slice(0, 120)
+        : (res.data?.data || null)
+    }));
 
     if (res.data?.status && res.data?.data) {
       const labelData = res.data.data;
