@@ -453,13 +453,22 @@ const createDelhiveryDirectOrder = async (shipment, senderUser, pickupOptions = 
   const deliveryPhone = String(shipment.receiverPhone || '9876543210').replace(/\D/g, '').slice(-10);
 
   const weightKg = parseFloat(shipment.parcelWeight || shipment.weight || 0.5);
-  const isCod = Boolean(
+  const isReverseOrder = Boolean(
+    shipment.isReverse ||
+    shipment.shipmentType === 'reverse' ||
+    String(shipment.carrierSlug || '').toLowerCase().includes('_rev_')
+  );
+  const isCod = !isReverseOrder && Boolean(
     (shipment.paymentMode || '').toLowerCase() === 'cod' ||
     (shipment.paymentMethod || '').toLowerCase() === 'cod' ||
     shipment.isCod
   );
   const totalAmount = parseFloat(shipment.amount || shipment.codAmount || shipment.escrowAmount || shipment.totalAmount || shipment.itemPrice || 0);
 
+  // Delhivery CMU reverse pickup (payment_mode: 'Pickup'):
+  // - name/add/pin/city/state/phone = RECIPIENT (rider calls & collects from recipient doorstep)
+  // - return_* = SELLER warehouse (parcel is delivered back to seller)
+  // - pickup_location = seller's registered client warehouse
   const shipmentData = {
     shipments: [
       {
@@ -472,7 +481,8 @@ const createDelhiveryDirectOrder = async (shipment, senderUser, pickupOptions = 
         country: 'India',
         phone: deliveryPhone,
         order: shipment.shipmentId || `ORD_${Date.now()}`,
-        payment_mode: isCod ? 'COD' : 'Pre-paid',
+        payment_mode: isReverseOrder ? 'Pickup' : (isCod ? 'COD' : 'Pre-paid'),
+        return_name: pickupName,
         return_pin: pickupPincode,
         return_city: pickupCity,
         return_phone: pickupPhone,
@@ -549,10 +559,14 @@ const createDelhiveryDirectOrder = async (shipment, senderUser, pickupOptions = 
     const pDateStr = pickupOptions.pickupDateStr || `${yyyy}-${mm}-${dd}`;
     const finalPickupTime = pickupOptions.pickupTimeStr || pTimeStr;
 
-    // Run label resolution & First Mile Pickup Request concurrently for speed
+    // Run label resolution & First Mile Pickup Request concurrently for speed.
+    // On reverse pickups (payment_mode: 'Pickup'), DO NOT schedule a forward pickup at the seller's warehouse;
+    // Delhivery automatically dispatches the reverse rider to the recipient's address & phone.
     const [labelSettled, pickupSettled] = await Promise.allSettled([
       fetchDelhiveryPackingSlipUrl(waybill),
-      requestDelhiveryPickup(warehouseName, pDateStr, finalPickupTime, 1)
+      isReverseOrder
+        ? Promise.resolve({ success: true, skipped: true, message: 'Reverse pickup dispatched to recipient doorstep' })
+        : requestDelhiveryPickup(warehouseName, pDateStr, finalPickupTime, 1)
     ]);
 
     const s3LabelUrl = labelSettled.status === 'fulfilled' ? labelSettled.value : null;

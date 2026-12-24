@@ -272,7 +272,12 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
   const deliveryPhone = String(shipment.receiverPhone || '9876543210').replace(/\D/g, '').slice(-10);
   const deliveryCity = (shipment.receiverCity || shipment.city || 'Kolkata').trim();
 
-  const isCod = Boolean(shipment.paymentMode === 'cod' || shipment.paymentMethod === 'cod' || shipment.isCod || shipment.isPrepaid === false);
+  const isReverseOrder = Boolean(
+    shipment.isReverse ||
+    shipment.shipmentType === 'reverse' ||
+    String(shipment.carrierSlug || '').toLowerCase().includes('_rev_')
+  );
+  const isCod = !isReverseOrder && Boolean(shipment.paymentMode === 'cod' || shipment.paymentMethod === 'cod' || shipment.isCod || shipment.isPrepaid === false);
   const totalAmount = parseFloat(shipment.amount || shipment.codAmount || shipment.escrowAmount || shipment.totalAmount || 1000);
   const cleanOrderId = shipment.shipmentId || `SFX_${Date.now()}`;
 
@@ -288,57 +293,101 @@ const createShadowfaxDirectOrder = async (shipment, senderUser) => {
   const productName = (shipment.itemName || shipment.productName || shipment.description || shipment.orderDetails?.itemName || 'Shipment Item').trim();
   const sellerCompanyName = (senderUser?.businessName || senderUser?.fullName || pickupName).trim();
 
-  const payload = {
-    order_details: {
-      client_order_id: cleanOrderId,
-      customer_order_id: cleanOrderId,
-      actual_weight: weightGrams,
-      volumetric_weight: volGrams,
-      product_value: totalAmount,
-      payment_mode: isCod ? 'COD' : 'Prepaid',
-      cod_amount: isCod ? String(totalAmount) : '0',
-      total_amount: totalAmount,
-      order_service: 'Regular'
-    },
-    // Shadowfax v3 API requires product_details array with sku_name field
-    product_details: [
-      {
-        sku_name: productName,
-        quantity: 1,
-        price: totalAmount,
-        seller_name: sellerCompanyName,
-        seller_address: pickupAddress,
-        seller_state: pickupState
-      }
-    ],
-    customer_details: {
-      name: deliveryName,
-      contact: deliveryPhone,
-      address_line_1: deliveryAddress,
-      city: deliveryCity,
-      state: deliveryState,
-      pincode: parseInt(deliveryPincode, 10)
-    },
-    pickup_details: {
-      name: pickupName,
-      contact: pickupPhone,
-      address_line_1: pickupAddress,
-      city: pickupCity,
-      state: pickupState,
-      pincode: parseInt(pickupPincode, 10)
-    },
-    rts_details: {
-      name: pickupName,
-      contact: pickupPhone,
-      address_line_1: pickupAddress,
-      city: pickupCity,
-      state: pickupState,
-      pincode: parseInt(pickupPincode, 10)
-    }
+  const sellerLocation = {
+    name: pickupName,
+    contact: pickupPhone,
+    address_line_1: pickupAddress,
+    city: pickupCity,
+    state: pickupState,
+    pincode: parseInt(pickupPincode, 10)
+  };
+  const receiverLocation = {
+    name: deliveryName,
+    contact: deliveryPhone,
+    address_line_1: deliveryAddress,
+    city: deliveryCity,
+    state: deliveryState,
+    pincode: parseInt(deliveryPincode, 10)
   };
 
+  // On reverse pickups (RVP), Shadowfax collects from the RECIPIENT (address_attributes / customer_details)
+  // and returns the parcel to the SELLER warehouse.
+  const payload = isReverseOrder
+    ? {
+        client_order_id: cleanOrderId,
+        total_amount: totalAmount,
+        product_details: [
+          {
+            sku_name: productName,
+            quantity: 1,
+            price: totalAmount
+          }
+        ],
+        address_attributes: {
+          name: deliveryName,
+          phone_number: deliveryPhone,
+          address_line_1: deliveryAddress,
+          city: deliveryCity,
+          state: deliveryState,
+          pincode: deliveryPincode
+        },
+        return_details: {
+          name: pickupName,
+          contact: pickupPhone,
+          address_line_1: pickupAddress,
+          city: pickupCity,
+          state: pickupState,
+          pincode: parseInt(pickupPincode, 10)
+        },
+        order_details: {
+          client_order_id: cleanOrderId,
+          customer_order_id: cleanOrderId,
+          actual_weight: weightGrams,
+          volumetric_weight: volGrams,
+          product_value: totalAmount,
+          payment_mode: 'Prepaid',
+          cod_amount: '0',
+          total_amount: totalAmount,
+          order_service: 'Reverse'
+        },
+        customer_details: receiverLocation,
+        pickup_details: sellerLocation,
+        rts_details: sellerLocation
+      }
+    : {
+        order_details: {
+          client_order_id: cleanOrderId,
+          customer_order_id: cleanOrderId,
+          actual_weight: weightGrams,
+          volumetric_weight: volGrams,
+          product_value: totalAmount,
+          payment_mode: isCod ? 'COD' : 'Prepaid',
+          cod_amount: isCod ? String(totalAmount) : '0',
+          total_amount: totalAmount,
+          order_service: 'Regular'
+        },
+        // Shadowfax v3 API requires product_details array with sku_name field
+        product_details: [
+          {
+            sku_name: productName,
+            quantity: 1,
+            price: totalAmount,
+            seller_name: sellerCompanyName,
+            seller_address: pickupAddress,
+            seller_state: pickupState
+          }
+        ],
+        customer_details: receiverLocation,
+        pickup_details: sellerLocation,
+        rts_details: sellerLocation
+      };
+
+  const shadowfaxEndpoint = isReverseOrder
+    ? `${BASE_URL}/api/v3/clients/requests/`
+    : `${BASE_URL}/api/v3/clients/orders/`;
+
   try {
-    const res = await axios.post(`${BASE_URL}/api/v3/clients/orders/`, payload, {
+    const res = await axios.post(shadowfaxEndpoint, payload, {
       headers: {
         'Authorization': `Token ${SHADOWFAX_API_KEY}`,
         'Content-Type': 'application/json'

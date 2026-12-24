@@ -512,92 +512,174 @@ const createOrderInShiprocket = async (shipment, senderUser) => {
     const orderAmount = Number(shipment.amount) || 100;
     const itemName = (shipment.description || 'General Merchandise').trim();
     const weightKg = Number(shipment.parcelWeight) || 0.5;
-    const isCod = shipment.paymentMode === 'cod';
+    const isReverseOrder = Boolean(
+      shipment.isReverse ||
+      shipment.shipmentType === 'reverse' ||
+      String(shipment.carrierSlug || '').toLowerCase().includes('_rev_')
+    );
+    const isCod = !isReverseOrder && shipment.paymentMode === 'cod';
 
-    // 2. Build the Shiprocket order payload with seller's pickup location
+    // Seller address details (used as return destination on reverse pickups)
+    const sellerPincode = String(
+      shipment.senderPincode ||
+      senderUser?.pickupAddress?.pincode ||
+      senderUser?.pincode ||
+      '700049'
+    ).replace(/\D/g, '').slice(0, 6);
+    const sellerAddress = (
+      shipment.senderAddress ||
+      senderUser?.pickupAddress?.street ||
+      senderUser?.address ||
+      'Seller Warehouse'
+    ).trim();
+    const sellerName = (
+      shipment.senderName ||
+      senderUser?.businessName ||
+      senderUser?.fullName ||
+      'SecureKaro Seller'
+    ).trim();
+    const sellerPhone = String(
+      shipment.senderPhone ||
+      senderUser?.phone ||
+      '9999999999'
+    ).replace(/\D/g, '').slice(-10);
+    let sellerCity = (shipment.senderCity || senderUser?.pickupAddress?.city || senderUser?.city || '').trim();
+    let sellerState = (shipment.senderState || senderUser?.pickupAddress?.state || senderUser?.state || '').trim();
+    if (isReverseOrder && (!sellerCity || !sellerState)) {
+      const sellerGeo = await resolvePincodeGeo(sellerPincode);
+      if (!sellerCity) sellerCity = sellerGeo.city;
+      if (!sellerState) sellerState = sellerGeo.state;
+    }
+
+    // 2. Build the Shiprocket order payload (return endpoint for reverse, adhoc for forward)
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
 
     // Resolve billing phone:
     // Courier physical label & doorstep delivery will use shipping_phone (real customer phone).
     // Shiprocket notification/WhatsApp marketing bot triggers on billing_phone;
     // to prevent unwanted per-message WhatsApp wallet charges, billing_phone is routed to merchant line or virtual desk.
-    const merchantPhone = (
-      senderUser?.phone || 
-      shipment.senderPhone || 
-      '9999999999'
-    ).toString().replace(/\D/g, '').slice(-10);
+    const merchantPhone = sellerPhone;
     const billingPhone = (process.env.SHIPROCKET_BILLING_PHONE || merchantPhone).slice(-10);
 
-    const orderPayload = {
-      order_id: shipment.shipmentId,
-      order_date: nowStr,
-      pickup_location: pickupLocation,
-      channel_id: '',
-      comment: `SecureKaro Protected Order #${shipment.shipmentId}`,
-
-      // Billing Information (Used for invoices & Shiprocket automated bots)
-      billing_customer_name: receiverName,
-      billing_last_name: '',
-      billing_address: receiverAddress,
-      billing_address_2: '',
-      billing_city: receiverCity,
-      billing_pincode: receiverPincode,
-      billing_state: receiverState,
-      billing_country: 'India',
-      billing_email: `${receiverPhone}@securekaro.in`,
-      billing_phone: billingPhone,
-
-      // Shipping Information (Printed on physical AWB label for courier rider & delivery OTP)
-      shipping_is_billing: false,
-      shipping_customer_name: receiverName,
-      shipping_last_name: '',
-      shipping_address: receiverAddress,
-      shipping_address_2: '',
-      shipping_city: receiverCity,
-      shipping_pincode: receiverPincode,
-      shipping_state: receiverState,
-      shipping_country: 'India',
-      shipping_email: `${receiverPhone}@securekaro.in`,
-      shipping_phone: receiverPhone,
-
-      order_items: [
-        {
-          name: itemName,
-          sku: `SKU-${shipment.shipmentId}`,
-          units: 1,
-          selling_price: orderAmount,
-          discount: 0,
-          tax: 0,
-          hsn: 5407
+    const orderPayload = isReverseOrder
+      ? {
+          order_id: shipment.shipmentId,
+          order_date: nowStr,
+          channel_id: '',
+          // Reverse pickup location = RECIPIENT (rider calls & collects from recipient)
+          pickup_customer_name: receiverName,
+          pickup_last_name: '',
+          pickup_address: receiverAddress,
+          pickup_address_2: '',
+          pickup_city: receiverCity,
+          pickup_state: receiverState,
+          pickup_country: 'India',
+          pickup_pincode: receiverPincode,
+          pickup_email: `${receiverPhone}@securekaro.in`,
+          pickup_phone: receiverPhone,
+          // Return destination = SELLER warehouse
+          shipping_customer_name: sellerName,
+          shipping_last_name: '',
+          shipping_address: sellerAddress,
+          shipping_address_2: '',
+          shipping_city: sellerCity || receiverCity,
+          shipping_country: 'India',
+          shipping_pincode: sellerPincode,
+          shipping_state: sellerState || receiverState,
+          shipping_email: senderUser?.email || `${sellerPhone}@securekaro.in`,
+          shipping_phone: sellerPhone,
+          order_items: [
+            {
+              name: itemName,
+              sku: `SKU-${shipment.shipmentId}`,
+              units: 1,
+              selling_price: orderAmount,
+              discount: 0,
+              qc_enable: false
+            }
+          ],
+          payment_method: 'Prepaid',
+          total_discount: 0,
+          sub_total: orderAmount,
+          length: Number(shipment.parcelLength) || 15,
+          breadth: Number(shipment.parcelWidth) || 10,
+          height: Number(shipment.parcelHeight) || 5,
+          weight: weightKg
         }
-      ],
-      payment_method: isCod ? 'COD' : 'Prepaid',
-      shipping_charges: Number(shipment.deliveryCharge) || 0,
-      giftwrap_charges: 0,
-      transaction_charges: 0,
-      total_discount: 0,
-      sub_total: orderAmount,
-      length: Number(shipment.parcelLength) || 15,
-      breadth: Number(shipment.parcelWidth) || 10,
-      height: Number(shipment.parcelHeight) || 5,
-      weight: weightKg,
+      : {
+          order_id: shipment.shipmentId,
+          order_date: nowStr,
+          pickup_location: pickupLocation,
+          channel_id: '',
+          comment: `SecureKaro Protected Order #${shipment.shipmentId}`,
 
-      // Explicitly disable transit insurance charges (Solution 1)
-      is_insurance_opted: 0,
-      is_insured: 0,
-      insurance: 0,
+          // Billing Information (Used for invoices & Shiprocket automated bots)
+          billing_customer_name: receiverName,
+          billing_last_name: '',
+          billing_address: receiverAddress,
+          billing_address_2: '',
+          billing_city: receiverCity,
+          billing_pincode: receiverPincode,
+          billing_state: receiverState,
+          billing_country: 'India',
+          billing_email: `${receiverPhone}@securekaro.in`,
+          billing_phone: billingPhone,
 
-      // Explicitly disable Shiprocket WhatsApp/SMS/Email automated charges
-      is_whatsapp_opted: 0,
-      buyer_notification: 0,
-      send_sms: 0,
-      send_email: 0,
-      send_notification: 0
-    };
+          // Shipping Information (Printed on physical AWB label for courier rider & delivery OTP)
+          shipping_is_billing: false,
+          shipping_customer_name: receiverName,
+          shipping_last_name: '',
+          shipping_address: receiverAddress,
+          shipping_address_2: '',
+          shipping_city: receiverCity,
+          shipping_pincode: receiverPincode,
+          shipping_state: receiverState,
+          shipping_country: 'India',
+          shipping_email: `${receiverPhone}@securekaro.in`,
+          shipping_phone: receiverPhone,
 
-    console.log(`[SHIPROCKET ORDER SYNC] Creating order ${shipment.shipmentId} (Pickup: ${pickupLocation}, Delivery: ${receiverPincode})...`);
+          order_items: [
+            {
+              name: itemName,
+              sku: `SKU-${shipment.shipmentId}`,
+              units: 1,
+              selling_price: orderAmount,
+              discount: 0,
+              tax: 0,
+              hsn: 5407
+            }
+          ],
+          payment_method: isCod ? 'COD' : 'Prepaid',
+          shipping_charges: Number(shipment.deliveryCharge) || 0,
+          giftwrap_charges: 0,
+          transaction_charges: 0,
+          total_discount: 0,
+          sub_total: orderAmount,
+          length: Number(shipment.parcelLength) || 15,
+          breadth: Number(shipment.parcelWidth) || 10,
+          height: Number(shipment.parcelHeight) || 5,
+          weight: weightKg,
 
-    const response = await axios.post('https://apiv2.shiprocket.in/v1/external/orders/create/adhoc', orderPayload, {
+          // Explicitly disable transit insurance charges (Solution 1)
+          is_insurance_opted: 0,
+          is_insured: 0,
+          insurance: 0,
+
+          // Explicitly disable Shiprocket WhatsApp/SMS/Email automated charges
+          is_whatsapp_opted: 0,
+          buyer_notification: 0,
+          send_sms: 0,
+          send_email: 0,
+          send_notification: 0
+        };
+
+    const shiprocketEndpoint = isReverseOrder
+      ? 'https://apiv2.shiprocket.in/v1/external/orders/create/return'
+      : 'https://apiv2.shiprocket.in/v1/external/orders/create/adhoc';
+
+    console.log(`[SHIPROCKET ORDER SYNC] Creating ${isReverseOrder ? 'REVERSE' : 'FORWARD'} order ${shipment.shipmentId} (${isReverseOrder ? `Pickup: ${receiverPincode} → Return: ${sellerPincode}` : `Pickup: ${pickupLocation} → Delivery: ${receiverPincode}`})...`);
+
+    const response = await axios.post(shiprocketEndpoint, orderPayload, {
       headers: { Authorization: `Bearer ${token}` },
       timeout: 15000
     });
@@ -610,22 +692,15 @@ const createOrderInShiprocket = async (shipment, senderUser) => {
 
       shipment.shiprocketOrderId = srOrderId || null;
       shipment.shiprocketShipmentId = srShipmentId || null;
-      shipment.pickupAggregator = 'Shiprocket Multi-Carrier Network';
+      shipment.pickupAggregator = isReverseOrder ? 'Shiprocket Reverse Network' : 'Shiprocket Multi-Carrier Network';
 
       // 3. AUTOMATIC ZERO-TOUCH DISPATCH: Assign courier, generate live AWB & schedule pickup
-      const senderPincode = (
-        shipment.senderPincode || 
-        senderUser?.pickupAddress?.pincode || 
-        senderUser?.pincode || 
-        '700049'
-      ).toString().replace(/\D/g, '').slice(0, 6);
-
       const dispatchResult = await autoAssignCourierAndPickup({
         shipmentId: shipment.shipmentId,
         srShipmentId,
         chosenCarrierSlug: shipment.carrierSlug || shipment.pickupCarrierSlug || 'auto',
-        pickupPincode: senderPincode,
-        deliveryPincode: receiverPincode,
+        pickupPincode: isReverseOrder ? receiverPincode : sellerPincode,
+        deliveryPincode: isReverseOrder ? sellerPincode : receiverPincode,
         weightKg,
         isCod
       });
