@@ -84,6 +84,11 @@ function streamShippingLabelPdf(shipment, res) {
   const senderPin = shipment.senderPincode || sender.pincode || '700049';
 
   const isCod = shipment.paymentMode === 'cod';
+  const isReverse = Boolean(
+    shipment.isReverse ||
+    shipment.shipmentType === 'reverse' ||
+    String(shipment.carrierSlug || '').toLowerCase().includes('_rev_')
+  );
   const isShadowfax = String(shipment.carrierSlug || '').toLowerCase().includes('shadowfax');
   const carrier = formatCarrierTitle(shipment.carrierSlug || 'delhivery');
   const awb = shipment.awbCode || shipment.trackingId || shipment.shipmentId;
@@ -99,33 +104,53 @@ function streamShippingLabelPdf(shipment, res) {
   drawCode128Barcode(doc, awb, 34, 44, 220, 30);
   doc.fontSize(10).font('Helvetica-Bold').text(awb, 12, 78, { align: 'center', width: 264 });
 
-  // 3. PAYMENT / SERVICE BANNER (SF360 / COD vs PREPAID)
+  // 3. PAYMENT / SERVICE BANNER (REVERSE / SF360 / COD vs PREPAID)
   doc.rect(12, 95, 264, 24).fillAndStroke('#000000', '#000000');
   doc.fillColor('#FFFFFF').fontSize(11).font('Helvetica-Bold');
-  if (isCod) {
+  if (isReverse) {
+    doc.text(`${isShadowfax ? 'SF360  |  ' : ''}REVERSE PICKUP - DO NOT COLLECT CASH`, 12, 102, { align: 'center', width: 264 });
+  } else if (isCod) {
     doc.text(`${isShadowfax ? 'SF360  |  ' : ''}COD: Rs. ${shipment.amount || 0}`, 12, 102, { align: 'center', width: 264 });
   } else {
     doc.text(`${isShadowfax ? 'SF360  |  ' : ''}PREPAID - DO NOT COLLECT CASH`, 12, 102, { align: 'center', width: 264 });
   }
   doc.fillColor('#000000');
 
-  // 4. SHIP TO (BUYER DETAILS)
+  // 4. DELIVER TO (on reverse: Seller warehouse; on forward: Buyer)
   doc.rect(12, 123, 264, 118).stroke('#000000');
-  doc.fontSize(8).font('Helvetica-Bold').text('DELIVER TO (CUSTOMER):', 18, 129);
-  doc.fontSize(11).font('Helvetica-Bold').text(shipment.receiverName || 'Recipient', 18, 141, { width: 250 });
-  doc.fontSize(9).font('Helvetica-Bold').text(`Phone: ${shipment.receiverPhone || ''}`, 18, 156);
-  doc.fontSize(8.5).font('Helvetica').text(shipment.receiverAddress || '', 18, 170, { width: 250, height: 40 });
-  doc.rect(18, 214, 108, 20).stroke('#000000');
-  doc.fontSize(10).font('Helvetica-Bold').text(`PIN: ${shipment.receiverPincode || ''}`, 22, 219);
-
-  // 5. SHIP FROM (RETURN / SELLER)
-  doc.rect(12, 245, 264, 72).stroke('#000000');
-  doc.fontSize(8).font('Helvetica-Bold').text('RETURN TO (SELLER):', 18, 251);
-  doc.fontSize(9.5).font('Helvetica-Bold').text(senderName, 18, 263, { width: 250 });
-  if (senderPhone) {
-    doc.fontSize(8).font('Helvetica').text(`Phone: ${senderPhone}`, 18, 276);
+  if (isReverse) {
+    doc.fontSize(8).font('Helvetica-Bold').text('DELIVER TO (SELLER):', 18, 129);
+    doc.fontSize(11).font('Helvetica-Bold').text(senderName, 18, 141, { width: 250 });
+    doc.fontSize(9).font('Helvetica-Bold').text(`Phone: ${senderPhone}`, 18, 156);
+    doc.fontSize(8.5).font('Helvetica').text(senderAddr, 18, 170, { width: 250, height: 40 });
+    doc.rect(18, 214, 108, 20).stroke('#000000');
+    doc.fontSize(10).font('Helvetica-Bold').text(`PIN: ${senderPin}`, 22, 219);
+  } else {
+    doc.fontSize(8).font('Helvetica-Bold').text('DELIVER TO (CUSTOMER):', 18, 129);
+    doc.fontSize(11).font('Helvetica-Bold').text(shipment.receiverName || 'Recipient', 18, 141, { width: 250 });
+    doc.fontSize(9).font('Helvetica-Bold').text(`Phone: ${shipment.receiverPhone || ''}`, 18, 156);
+    doc.fontSize(8.5).font('Helvetica').text(shipment.receiverAddress || '', 18, 170, { width: 250, height: 40 });
+    doc.rect(18, 214, 108, 20).stroke('#000000');
+    doc.fontSize(10).font('Helvetica-Bold').text(`PIN: ${shipment.receiverPincode || ''}`, 22, 219);
   }
-  doc.fontSize(8).font('Helvetica').text(`${senderAddr} - ${senderPin}`, 18, 288, { width: 250, height: 24 });
+
+  // 5. ORIGIN / RETURN (on reverse: Buyer pickup; on forward: Seller return)
+  doc.rect(12, 245, 264, 72).stroke('#000000');
+  if (isReverse) {
+    doc.fontSize(8).font('Helvetica-Bold').text('PICKUP FROM (BUYER):', 18, 251);
+    doc.fontSize(9.5).font('Helvetica-Bold').text(shipment.receiverName || 'Buyer', 18, 263, { width: 250 });
+    if (shipment.receiverPhone) {
+      doc.fontSize(8).font('Helvetica').text(`Phone: ${shipment.receiverPhone}`, 18, 276);
+    }
+    doc.fontSize(8).font('Helvetica').text(`${shipment.receiverAddress || ''} - ${shipment.receiverPincode || ''}`, 18, 288, { width: 250, height: 24 });
+  } else {
+    doc.fontSize(8).font('Helvetica-Bold').text('RETURN TO (SELLER):', 18, 251);
+    doc.fontSize(9.5).font('Helvetica-Bold').text(senderName, 18, 263, { width: 250 });
+    if (senderPhone) {
+      doc.fontSize(8).font('Helvetica').text(`Phone: ${senderPhone}`, 18, 276);
+    }
+    doc.fontSize(8).font('Helvetica').text(`${senderAddr} - ${senderPin}`, 18, 288, { width: 250, height: 24 });
+  }
 
   // 6. ORDER METADATA & COID BARCODE
   doc.rect(12, 321, 264, 82).stroke('#000000');

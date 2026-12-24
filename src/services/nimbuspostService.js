@@ -397,7 +397,18 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
 
     if (res.data?.status && res.data?.data) {
       const awbNum = res.data.data.awb_number;
-      const labelUrl = res.data.data.label || res.data.data.label_url || '';
+      let labelUrl = res.data.data.label || res.data.data.label_url || '';
+      if (labelUrl && labelUrl.includes('/invoices/')) {
+        labelUrl = '';
+      }
+      if (!labelUrl && awbNum) {
+        try {
+          const fetchedLabel = await generateNimbusPostLabel(awbNum);
+          if (fetchedLabel && !fetchedLabel.includes('/invoices/')) {
+            labelUrl = fetchedLabel;
+          }
+        } catch (_) {}
+      }
       return {
         success: true,
         orderId: res.data.data.order_id,
@@ -444,9 +455,11 @@ async function generateNimbusPostLabel(awbNumbers) {
 
     if (res.data?.status && res.data?.data) {
       const labelData = res.data.data;
-      if (typeof labelData === 'string') return labelData;
-      if (labelData?.label_url) return labelData.label_url;
-      if (Array.isArray(labelData) && labelData[0]?.label) return labelData[0].label;
+      let candidate = null;
+      if (typeof labelData === 'string') candidate = labelData;
+      else if (labelData?.label_url) candidate = labelData.label_url;
+      else if (Array.isArray(labelData) && labelData[0]?.label) candidate = labelData[0].label;
+      if (candidate && !candidate.includes('/invoices/')) return candidate;
     }
   } catch (err) {
     console.warn('[NimbusPost Label Generation Notice]:', err.response?.data?.message || err.message);

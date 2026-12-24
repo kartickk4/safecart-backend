@@ -4647,7 +4647,8 @@ const getPrintableShippingLabel = async (req, res) => {
       shipment.shippingLabelUrl.startsWith('http') &&
       !shipment.shippingLabelUrl.includes('dummy.pdf') &&
       !shipment.shippingLabelUrl.includes('/api/v1/shipments') &&
-      !shipment.shippingLabelUrl.includes('dale.shadowfax.in')
+      !shipment.shippingLabelUrl.includes('dale.shadowfax.in') &&
+      !shipment.shippingLabelUrl.includes('/invoices/')
     ) {
       // Check if it is a pre-signed AWS S3 URL with an expiration timestamp
       let isExpired = false;
@@ -4724,10 +4725,13 @@ const getPrintableShippingLabel = async (req, res) => {
     }
 
     // NimbusPost Official Label PDF
-    if (carrier.includes('nimbus') && awb) {
+    const nimbusAwb = (awb || shipment.nimbusAwb || '').trim();
+    const isNimbusShipment = carrier.includes('nimbus') ||
+      Boolean(shipment.nimbusOrderId || shipment.nimbusAwb || shipment.nimbusShipmentId);
+    if (isNimbusShipment && nimbusAwb) {
       try {
         const { generateNimbusPostLabel } = require('../services/nimbuspostService');
-        const npUrl = await generateNimbusPostLabel(awb);
+        const npUrl = await generateNimbusPostLabel(nimbusAwb);
         if (npUrl) {
           shipment.shippingLabelUrl = npUrl;
           await shipment.save().catch(() => { });
