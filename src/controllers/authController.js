@@ -316,15 +316,6 @@ const signup = async (req, res) => {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
-
-    const cooldownSec = await checkEmailOtpCooldown(`email:${normalizedEmail}:${role}`);
-    if (cooldownSec > 0) {
-      res.setHeader('Retry-After', String(cooldownSec));
-      return res.status(429).json({
-        error: `Please wait ${cooldownSec} seconds before requesting another email OTP.`,
-        retryAfterSec: cooldownSec
-      });
-    }
     const normalizedPhone = phone.trim().replace(/\s+/g, '');
 
     // Check if user account with this exact { email, role } or { phone, role } already exists

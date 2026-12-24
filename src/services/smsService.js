@@ -170,19 +170,17 @@ const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carr
   const formattedAmount = new Intl.NumberFormat('en-IN').format(amount);
 
   let paymentLine;
-  if (linkUrl && linkUrl.trim()) {
-    paymentLine = `🔒 Pay safely with Delivery Protection: ${linkUrl}\n\n`;
-  } else if (paymentMode === 'cod') {
+  if (paymentMode === 'cod') {
     paymentLine = `💵 Mode: Cash on Delivery (COD) — ₹${formattedAmount} payable on delivery.\n\n`;
   } else {
-    paymentLine = `🔒 Pay safely with Delivery Protection: ${baseUrl}/pay/${shipmentId}\n\n`;
+    paymentLine = `📦 Mode: Prepaid Courier Booking — Track live: ${baseUrl}/track/${shipmentId}\n\n`;
   }
 
   const smsText = 
     `SecureKaro: Order #${shipmentId} booked for ₹${formattedAmount} (${description || 'Parcel'}).\n` +
     `🚚 Carrier: ${courier} | Policy: ${returnPolicyText}\n` +
     paymentLine +
-    `📸 Note: Parcel & product photo verification is mandatory before dispatch.`;
+    `📸 Note: Verify your parcel carefully upon delivery.`;
 
   console.log(`[SMS POLICY ENFORCED] SMS suppressed for Order #${shipmentId}. SMS is strictly reserved for: Signup OTP, Forgot Password OTP, Edit Phone OTP, Delivery Sign-off OTP. Routing to WhatsApp.`);
 
@@ -194,9 +192,9 @@ const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carr
           phone: cleanPhone,
           receiverName,
           shipmentId,
-          carrierSlug: courier,
+          carrierName: courier,
           awbCode: 'PENDING_DISPATCH',
-          amount
+          eta: '3-5 Business Days'
         });
       } catch (waErr) {
         console.warn('[WHATSAPP ROUTE Note]:', waErr.message);

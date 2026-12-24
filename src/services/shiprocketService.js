@@ -340,20 +340,22 @@ const autoAssignCourierAndPickup = async ({
   pickupPincode,
   deliveryPincode,
   weightKg,
-  isCod
+  isCod,
+  isReverse = false
 }) => {
   const token = await getAuthToken();
   if (!token || !srShipmentId) return null;
 
   try {
     // 1. Fetch available courier serviceability
-    console.log(`[SHIPROCKET AUTO-DISPATCH] Checking couriers for ${pickupPincode} -> ${deliveryPincode}...`);
+    console.log(`[SHIPROCKET AUTO-DISPATCH] Checking ${isReverse ? 'REVERSE ' : ''}couriers for ${pickupPincode} -> ${deliveryPincode}...`);
     const servRes = await axios.get('https://apiv2.shiprocket.in/v1/external/courier/serviceability/', {
       params: {
         pickup_postcode: pickupPincode,
         delivery_postcode: deliveryPincode,
         weight: weightKg || 0.5,
-        cod: isCod ? 1 : 0
+        cod: isReverse ? 0 : (isCod ? 1 : 0),
+        ...(isReverse ? { is_return: 1 } : {})
       },
       headers: { Authorization: `Bearer ${token}` },
       timeout: 12000
@@ -702,7 +704,8 @@ const createOrderInShiprocket = async (shipment, senderUser) => {
         pickupPincode: isReverseOrder ? receiverPincode : sellerPincode,
         deliveryPincode: isReverseOrder ? sellerPincode : receiverPincode,
         weightKg,
-        isCod
+        isCod,
+        isReverse: isReverseOrder
       });
 
       if (dispatchResult && dispatchResult.awbCode) {

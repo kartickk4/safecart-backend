@@ -826,9 +826,11 @@ const getCheapestPickupCarrier = (fromPincode, toPincode, weightKg = 0.5, dimens
     q.isRecommended = idx === 0;
   });
 
-  const cheapest = allQuotes[0];
-  const highest = allQuotes[allQuotes.length - 1];
-  const savingsAmount = parseFloat((highest.price - cheapest.price).toFixed(2));
+  const cheapest = allQuotes[0] || null;
+  const highest = allQuotes[allQuotes.length - 1] || null;
+  const savingsAmount = cheapest && highest
+    ? parseFloat(((highest.price || 0) - (cheapest.price || 0)).toFixed(2))
+    : 0;
 
   return {
     cheapest,

@@ -2446,7 +2446,8 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
   const discountAmount = Number(shipment.discountOfferedAmount) || 0;
 
   if (accepted) {
-    if (!shipment.receiverPaymentDone || shipment.paymentMode === 'cod' || shipment.paymentMode === 'paid_offline') {
+    const hasFundedEscrow = Boolean(shipment.escrowFundedAt || shipment.paymentId || shipment.receiverPaidAt);
+    if (!shipment.receiverPaymentDone || !hasFundedEscrow || shipment.paymentMode === 'cod' || shipment.paymentMode === 'paid_offline') {
       throw new Error('Cannot credit wallet partial refund for an order without funded online escrow.');
     }
 

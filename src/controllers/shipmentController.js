@@ -2768,12 +2768,10 @@ const getSupplierReturnOrders = async (req, res) => {
       .sort({ updatedAt: -1 })
       .lean();
 
-    const safeReturnOrders = returnShipments.map(s => redactShipmentForReceiver(s));
-
     res.json({
       success: true,
-      count: safeReturnOrders.length,
-      returnOrders: safeReturnOrders
+      count: returnShipments.length,
+      returnOrders: returnShipments
     });
   } catch (error) {
     console.error('Get Supplier Return Orders Error:', error.message);

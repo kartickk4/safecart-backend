@@ -207,6 +207,7 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
     }
 
     // For paid_offline orders (no escrow vault), courier charge is debited atomically from seller wallet
+    let debitedFreightAmount = 0;
     if (shipment.paymentMode === 'paid_offline' && sender && shipment.courierChargeStatus !== 'Deducted') {
       const chargeAmount = parseFloat(Number(assignedRate).toFixed(2));
       if (!Number.isFinite(chargeAmount) || chargeAmount < 0) {
@@ -225,6 +226,7 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
             error: `Insufficient seller wallet balance (₹${chargeAmount.toFixed(2)} required for courier freight).`
           };
         }
+        debitedFreightAmount = chargeAmount;
         const balAfter = parseFloat(Number(updatedSender.walletBalance).toFixed(2));
         const balBefore = parseFloat((balAfter + chargeAmount).toFixed(2));
         sender.walletBalance = balAfter;
@@ -315,7 +317,7 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
       try {
         if (typeof createOrderInNimbusPost === 'function') {
           npRes = await createOrderInNimbusPost(shipment, sender);
-          if (npRes?.orderId) {
+          if (npRes?.orderId && !npRes?.isSimulation) {
             shipment.nimbusOrderId = npRes.orderId;
             shipment.nimbusShipmentId = npRes.shipmentId;
             if (npRes.awb) {
@@ -335,6 +337,9 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
               assignedCarrierName = formatCarrierBrandName(targetCarrierSlug, npRes.courierName);
               shipment.pickupCarrier = assignedCarrierName;
             }
+          } else if (npRes?.isSimulation) {
+            shipment.pickupError = 'NimbusPost live API did not accept this order (simulation skipped).';
+            console.warn(`⚠️ [NimbusPost Dispatch] Skipping simulated order/AWB for ${shipment.shipmentId}`);
           }
         }
       } catch (npErr) {
@@ -357,6 +362,39 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
         }
       } catch (srErr) {
         console.warn('[SHIPROCKET SYNC BACKGROUND NOTICE]:', srErr.message);
+      }
+    }
+
+    // Refund paid_offline seller wallet debit if carrier dispatch produced NO live AWB
+    if (debitedFreightAmount > 0 && !shipment.awbCode && sender?._id) {
+      try {
+        const User = require('../models/User');
+        const refundedSender = await User.findOneAndUpdate(
+          { _id: sender._id },
+          { $inc: { walletBalance: debitedFreightAmount } },
+          { new: true }
+        );
+        if (refundedSender) {
+          const balAfter = parseFloat(Number(refundedSender.walletBalance).toFixed(2));
+          const balBefore = parseFloat((balAfter - debitedFreightAmount).toFixed(2));
+          sender.walletBalance = balAfter;
+          const { recordTransaction } = require('./walletService');
+          await recordTransaction({
+            userId: sender._id,
+            type: 'credit',
+            amount: debitedFreightAmount,
+            source: 'freight_refund_dispatch_failed',
+            description: `Auto-refunded freight for failed carrier dispatch on ${shipment.shipmentId}`,
+            idempotencyKey: `PICKUP_FREIGHT_REFUND_${shipment.shipmentId}`,
+            balanceBefore: balBefore,
+            balanceAfter: balAfter,
+            metadata: { shipmentId: shipment.shipmentId, reason: shipment.pickupError || 'No live AWB issued' }
+          });
+        }
+        shipment.courierChargeDeducted = 0;
+        shipment.courierChargeStatus = 'Refunded';
+      } catch (refundErr) {
+        console.error(`[pickupService] Failed to refund freight for ${shipment.shipmentId}:`, refundErr.message);
       }
     }
 
