@@ -96,7 +96,7 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
       origin: String(fromPincode).trim(),
       destination: String(toPincode).trim(),
       weight: String(Math.round((weightKg || 0.5) * 1000)), // Nimbus expects grams
-      payment_type: isReverse ? 'prepaid' : (isCod ? 'cod' : 'prepaid')
+      payment_type: isReverse ? 'reverse' : (isCod ? 'cod' : 'prepaid')
     };
     if (isReverse) {
       payload.order_type = 'reverse';
@@ -120,6 +120,19 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
       },
       timeout: 8000
     });
+
+    if (isReverse) {
+      console.log('[NimbusPost Reverse Rates]', JSON.stringify({
+        origin: payload.origin,
+        destination: payload.destination,
+        weight: payload.weight,
+        payment_type: payload.payment_type,
+        order_type: payload.order_type,
+        status: res.data?.status,
+        count: Array.isArray(res.data?.data) ? res.data.data.length : 0,
+        message: res.data?.message || null
+      }));
+    }
 
     const data = res.data?.data;
     if (!Array.isArray(data) || data.length === 0) return null;
