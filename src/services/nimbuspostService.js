@@ -341,8 +341,10 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
       state: sellerState
     };
 
-    // On reverse pickups, swap pickup & consignee so the courier calls the RECIPIENT for pickup
-    // and delivers the parcel back to the SELLER's warehouse.
+    // IMPORTANT: On NimbusPost v1 API with order_type='reverse', NimbusPost internally treats:
+    //   - `consignee` as the customer PICKUP address (shown in "Pickup Details")
+    //   - `pickup`    as the seller RETURN/DELIVERY warehouse (shown in "Delivery Address")
+    // So DO NOT manually swap `consignee` and `pickup` for NimbusPost reverse orders.
     const payload = {
       order_number: String(shipment.trackingNumber || shipment.shipmentId || shipment._id),
       payment_type: isReverseOrder
@@ -365,10 +367,11 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
           sku: `SKU_${String(shipment.shipmentId || Date.now()).slice(-8)}`
         }
       ],
-      consignee: isReverseOrder ? sellerDetails : receiverDetails,
-      pickup: isReverseOrder
-        ? { warehouse_name: 'Reverse Pickup', ...receiverDetails }
-        : { warehouse_name: 'Primary', ...sellerDetails }
+      consignee: receiverDetails,
+      pickup: {
+        warehouse_name: 'Primary',
+        ...sellerDetails
+      }
     };
 
     if (isReverseOrder) {
