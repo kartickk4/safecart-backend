@@ -21,6 +21,9 @@ const getRewardWallet = async (req, res) => {
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
+    if (user.role !== 'Supplier' && !user.isAdmin) {
+      return res.status(403).json({ error: 'Wallet & Rewards are available for Seller accounts only.' });
+    }
 
     const history = await Reward.find({ userId: req.user._id }).sort({ createdAt: -1 });
     const isSupplier = user.role === 'Supplier';
@@ -84,6 +87,9 @@ const requestWithdrawal = async (req, res) => {
  */
 const getOffers = async (req, res) => {
   try {
+    if (req.user?.role !== 'Supplier' && !req.user?.isAdmin) {
+      return res.status(403).json({ error: 'Offers & Rewards are available for Seller accounts only.' });
+    }
     const userId = req.user._id;
     const [user, totalShipments, successfulShipments, milestoneTx, cashbackAgg] = await Promise.all([
       User.findById(userId).select('role walletBalance cashbackBalance createdAt').lean(),

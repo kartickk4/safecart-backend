@@ -142,6 +142,10 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ""
   },
+  returnRequested: {
+    type: Boolean,
+    default: false
+  },
   returnRequestedAt: {
     type: Date
   },

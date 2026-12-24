@@ -64,17 +64,14 @@ const findReceiverUser = async (shipment, receiverId = null) => {
     if (user) return user;
   }
   if (!shipment || !shipment.receiverPhone) return null;
-  let receiver = await User.findOne({ phone: shipment.receiverPhone });
+  const sanitized = String(shipment.receiverPhone).replace(/\D/g, '').slice(-10);
+  const phoneFilter = sanitized
+    ? { $or: [{ phone: shipment.receiverPhone }, { phone: sanitized }, { phone: `+91${sanitized}` }, { phone: `91${sanitized}` }] }
+    : { phone: shipment.receiverPhone };
+  // Strict role isolation: prefer the Buyer (Receiver) document when phone is shared across roles
+  let receiver = await User.findOne({ ...phoneFilter, role: 'Receiver' });
   if (!receiver) {
-    const sanitized = shipment.receiverPhone.replace(/\D/g, '').slice(-10);
-    if (sanitized) {
-      receiver = await User.findOne({
-        $or: [
-          { phone: sanitized },
-          { phone: `+91${sanitized}` }
-        ]
-      });
-    }
+    receiver = await User.findOne(phoneFilter);
   }
   return receiver;
 };

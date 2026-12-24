@@ -129,17 +129,14 @@ function redactShipmentForReceiver(doc) {
  */
 const findReceiverUser = async (phone) => {
   if (!phone) return null;
-  let receiver = await User.findOne({ phone });
+  const sanitized = String(phone).replace(/\D/g, '').slice(-10);
+  const phoneFilter = sanitized
+    ? { $or: [{ phone }, { phone: sanitized }, { phone: `+91${sanitized}` }, { phone: `91${sanitized}` }] }
+    : { phone };
+  // Strict role isolation: prefer the Buyer (Receiver) document when phone is shared across roles
+  let receiver = await User.findOne({ ...phoneFilter, role: 'Receiver' });
   if (!receiver) {
-    const sanitized = String(phone).replace(/\D/g, '').slice(-10);
-    if (sanitized) {
-      receiver = await User.findOne({
-        $or: [
-          { phone: sanitized },
-          { phone: `+91${sanitized}` }
-        ]
-      });
-    }
+    receiver = await User.findOne(phoneFilter);
   }
   return receiver;
 };
@@ -4255,7 +4252,7 @@ const getWeightDisputeEvidence = async (req, res) => {
     if (!shipment) return res.status(404).json({ error: 'Shipment not found' });
 
     const isOwner = await isAuthorizedSenderOrSupplier(req.user, shipment);
-    const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
     if (!isOwner && !isReceiver && !isOwnerAdmin(req.user)) {
       return res.status(403).json({ error: 'Not authorized to view weight dispute evidence for this shipment' });
     }
@@ -4629,7 +4626,7 @@ const getPrintableShippingLabel = async (req, res) => {
       ...shipment,
       senderId: shipment.senderId?._id || shipment.senderId
     });
-    const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
     const isAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isAdmin) {
       return res.status(403).send('<h3>Access denied: Unauthorized to view shipping label</h3>');
@@ -5034,7 +5031,7 @@ const getShipmentTaxInvoice = async (req, res) => {
       ...shipment,
       senderId: shipment.senderId?._id || shipment.senderId
     });
-    const isReceiver = shipment.receiverId && shipment.receiverId.toString() === req.user._id.toString();
+    const isReceiver = isAuthorizedReceiver(req.user, shipment);
     const isAdmin = isOwnerAdmin(req.user);
     if (!isSender && !isReceiver && !isAdmin) {
       return res.status(403).json({ error: 'Not authorized to access this tax invoice' });

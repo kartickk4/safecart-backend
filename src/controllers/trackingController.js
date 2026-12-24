@@ -42,17 +42,14 @@ const shouldSyncTrackingOnRead = async (awbKey) => {
  */
 const findReceiverUser = async (phone) => {
   if (!phone) return null;
-  let receiver = await User.findOne({ phone });
+  const sanitized = String(phone).replace(/\D/g, '').slice(-10);
+  const phoneFilter = sanitized
+    ? { $or: [{ phone }, { phone: sanitized }, { phone: `+91${sanitized}` }, { phone: `91${sanitized}` }] }
+    : { phone };
+  // Strict role isolation: prefer the Buyer (Receiver) document when phone is shared across roles
+  let receiver = await User.findOne({ ...phoneFilter, role: 'Receiver' });
   if (!receiver) {
-    const sanitized = String(phone).replace(/\D/g, '').slice(-10);
-    if (sanitized) {
-      receiver = await User.findOne({
-        $or: [
-          { phone: sanitized },
-          { phone: `+91${sanitized}` }
-        ]
-      });
-    }
+    receiver = await User.findOne(phoneFilter);
   }
   return receiver;
 };
