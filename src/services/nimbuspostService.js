@@ -317,10 +317,37 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
     const orderAmount = Number(shipment.itemPrice || shipment.amount || 1000);
     const orderQty = Number(shipment.itemQuantity || 1);
     const itemName = (shipment.description || 'Parcel Item').slice(0, 100);
+    const isReverseOrder = Boolean(
+      shipment.isReverse ||
+      shipment.shipmentType === 'reverse' ||
+      String(shipment.carrierSlug || '').toLowerCase().includes('_rev_')
+    );
 
+    const receiverDetails = {
+      name: shipment.receiverName || 'Recipient',
+      phone: String(shipment.receiverPhone || '9999999999').replace(/\D/g, '').slice(-10),
+      address: shipment.deliveryAddress || shipment.receiverAddress || 'Delivery Address',
+      pincode: String(shipment.receiverPincode || shipment.pincode || '400001').replace(/\D/g, '').slice(0, 6),
+      city: shipment.receiverCity || shipment.city || 'Kolkata',
+      state: shipment.receiverState || shipment.state || 'West Bengal'
+    };
+
+    const sellerDetails = {
+      name: sellerName,
+      phone: sellerPhone,
+      address: sellerAddress,
+      pincode: sellerPincode,
+      city: sellerCity,
+      state: sellerState
+    };
+
+    // On reverse pickups, swap pickup & consignee so the courier calls the RECIPIENT for pickup
+    // and delivers the parcel back to the SELLER's warehouse.
     const payload = {
       order_number: String(shipment.trackingNumber || shipment.shipmentId || shipment._id),
-      payment_type: (shipment.paymentMethod === 'cod' || shipment.paymentMode === 'cod') ? 'cod' : 'prepaid',
+      payment_type: isReverseOrder
+        ? 'reverse'
+        : ((shipment.paymentMethod === 'cod' || shipment.paymentMode === 'cod') ? 'cod' : 'prepaid'),
       package_type: 'box',
       order_amount: orderAmount,
       order_total: orderAmount,
@@ -338,24 +365,15 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
           sku: `SKU_${String(shipment.shipmentId || Date.now()).slice(-8)}`
         }
       ],
-      consignee: {
-        name: shipment.receiverName || 'Recipient',
-        phone: String(shipment.receiverPhone || '9999999999').replace(/\D/g, '').slice(-10),
-        address: shipment.deliveryAddress || shipment.receiverAddress || 'Delivery Address',
-        pincode: String(shipment.receiverPincode || shipment.pincode || '400001').replace(/\D/g, '').slice(0, 6),
-        city: shipment.receiverCity || shipment.city || 'Kolkata',
-        state: shipment.receiverState || shipment.state || 'West Bengal'
-      },
-      pickup: {
-        warehouse_name: 'Primary',
-        name: sellerName,
-        phone: sellerPhone,
-        address: sellerAddress,
-        pincode: sellerPincode,
-        city: sellerCity,
-        state: sellerState
-      }
+      consignee: isReverseOrder ? sellerDetails : receiverDetails,
+      pickup: isReverseOrder
+        ? { warehouse_name: 'Reverse Pickup', ...receiverDetails }
+        : { warehouse_name: 'Primary', ...sellerDetails }
     };
+
+    if (isReverseOrder) {
+      payload.order_type = 'reverse';
+    }
 
     let selectedCourierId = courierCompanyId;
     if (!selectedCourierId && shipment.carrierSlug && shipment.carrierSlug.startsWith('nimbus_')) {
