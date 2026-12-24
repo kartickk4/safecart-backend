@@ -26,7 +26,7 @@ async function getNimbusToken() {
     return nimbusToken;
   }
 
-  const email = process.env.NIMBUS_EMAIL || process.env.SHIPROCKET_EMAIL;
+  const email = process.env.NIMBUS_EMAIL;
   const password = process.env.NIMBUS_PASSWORD;
 
   if (email && password) {

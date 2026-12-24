@@ -118,7 +118,7 @@ const fetchDirectDelhiveryRate = async ({
 
     const gstAmount = data.tax_data 
       ? parseFloat(((data.tax_data.SGST || 0) + (data.tax_data.CGST || 0) + (data.tax_data.IGST || 0)).toFixed(2))
-      : parseFloat((totalDelhiveryCost * 0.18).toFixed(2));
+      : parseFloat(((totalDelhiveryCost * 18) / 118).toFixed(2));
 
     const weightSlabText = `${effectiveKg} K.G`;
 
@@ -150,7 +150,7 @@ const fetchDirectDelhiveryRate = async ({
       breakdown: {
         rawFreight: rawFreight,
         discountedFreight: discountedFreight,
-        discount: 5.00,
+        discount: discountApplied,
         lastMile: lmSurcharge,
         fuelSurcharge: dieselCharge,
         peakSurcharge: peakSurcharge,

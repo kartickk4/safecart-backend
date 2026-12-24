@@ -434,22 +434,6 @@ const releaseEscrow = async (shipmentId, receiverId) => {
         'payment'
       );
     }
-    
-    if (sender.bankDetails && sender.bankDetails.accountNumber) {
-      payoutMsg += ` Funds ready for withdrawal to A/C ending in ...${sender.bankDetails.accountNumber.slice(-4)} via 24/7 IMPS (30–60 min settlement).`;
-    } else if (sender.bankDetails && sender.bankDetails.upiId) {
-      payoutMsg += ` Funds ready for withdrawal to UPI ID ${sender.bankDetails.upiId} (near-instant settlement).`;
-    } else {
-      payoutMsg += ` Add bank payout details to your profile to withdraw via 24/7 IMPS.`;
-    }
-    
-    await createNotification(
-      sender._id,
-      'payments',
-      `Order Payout Released — ${shipment.shipmentId}`,
-      payoutMsg,
-      'payment'
-    );
     // Instant WhatsApp Notification for Merchant Payout
     try {
       const whatsappService = require('./whatsappService');
@@ -1902,6 +1886,7 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
   shipment.returnShippingChargeDeductedAt = new Date();
   await shipment.save();
 
+  let updatedSellerBalance = supplier ? supplier.walletBalance : undefined;
   if (supplier) {
     const supplierBefore = await User.findOneAndUpdate(
       { _id: supplier._id },
@@ -1910,6 +1895,7 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
     );
     const balBefore = supplierBefore ? (Number(supplierBefore.walletBalance) || 0) : 0;
     const balAfter = parseFloat((balBefore - revCourierFreight).toFixed(2));
+    updatedSellerBalance = balAfter;
 
     try {
       const { recordTransaction } = require('./walletService');
@@ -1965,7 +1951,7 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
       daysHeld,
       receiverPrincipalRefund: shipment.amount,
       reverseShippingChargedToSeller: revCourierFreight,
-      sellerWalletBalance: supplier ? supplier.walletBalance : undefined
+      sellerWalletBalance: updatedSellerBalance
     }
   };
 };

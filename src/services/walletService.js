@@ -23,7 +23,7 @@ const recordTransaction = async ({
   metadata = {}
 }) => {
   try {
-    if (!userId || !amount || !type || !source) {
+    if (!userId || amount === undefined || amount === null || Number.isNaN(Number(amount)) || !type || !source) {
       console.warn('[WalletService] Missing required fields for wallet transaction record:', { userId, amount, type, source });
       return null;
     }

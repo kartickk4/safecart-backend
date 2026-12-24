@@ -27,7 +27,7 @@ const syncAllActiveShipments = async () => {
       },
       awbCode: { $exists: true, $nin: ['', 'N/A', null], $not: /^(MOCK|TC-|SIM)/i }
     })
-      .select('shipmentId awbCode carrierSlug aggregator status escrowStage senderId receiverName receiverPhone amount ndrStatus ndrAttemptCount ndrLastAttemptAt ndrReason')
+      .select('shipmentId awbCode carrierSlug aggregator status escrowStage deliveredAt senderId receiverName receiverPhone amount ndrStatus ndrAttemptCount ndrLastAttemptAt ndrReason')
       .limit(300);
 
     console.log(`[TRACKING JOB] Found ${transitShipments.length} active shipments to sync.`);

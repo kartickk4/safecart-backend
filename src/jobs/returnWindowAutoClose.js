@@ -70,7 +70,11 @@ const initReturnWindowCron = () => {
         for (const shipment of expiredShipments) {
           try {
             console.log(`[RETURN WINDOW CRON] Auto-releasing escrow for expired window: ${shipment.shipmentId}`);
-            await releaseEscrow(shipment.shipmentId);
+            const releaseResult = await releaseEscrow(shipment.shipmentId);
+            if (releaseResult && (releaseResult.skipped || releaseResult.success === false)) {
+              console.warn(`[RETURN WINDOW CRON] Skipping window close for ${shipment.shipmentId}: release not completed`);
+              continue;
+            }
             
             shipment.returnWindowClosed = true;
             shipment.returnClosedAt = new Date();

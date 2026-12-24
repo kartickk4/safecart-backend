@@ -507,8 +507,8 @@ const login = async (req, res) => {
       }
 
       // Sync Pro status from verified sibling account under same email if active
-      if (!user.isPro && user.isEmailVerified === true) {
-        const proSibling = await User.findOne({ email: normalizedEmail, isEmailVerified: true, isPro: true });
+      if (!user.isPro && user.isEmailVerified === true && user.email) {
+        const proSibling = await User.findOne({ email: user.email.toLowerCase().trim(), isEmailVerified: true, isPro: true });
         if (proSibling && isProSubscriptionActive(proSibling)) {
           user.isPro = true;
           user.proPlan = proSibling.proPlan || 'Pro';

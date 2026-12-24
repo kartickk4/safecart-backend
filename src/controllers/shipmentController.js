@@ -744,7 +744,7 @@ const createShipment = async (req, res) => {
         codFeePaymentMethod = 'deduct_from_cod';
         codFeePaidAt = null;
         codFeeTransactionRef = '';
-      } else if (totalCodFees === 0 && availableWallet >= totalRequiredForWalletAdjust && availableWallet > 0) {
+      } else if (totalCodFees === 0 && availableWallet >= totalRequiredForWalletAdjust) {
         codFeePaid = true;
         codFeePaymentMethod = 'welcome_offer';
         codFeePaidAt = new Date();
@@ -832,7 +832,7 @@ const createShipment = async (req, res) => {
       const totalRequiredForPrepaid = deliveryCharge + requiredReserve;
 
       if (!isPaidUpfront) {
-        if (deliveryCharge === 0 && availableWallet >= totalRequiredForPrepaid && availableWallet > 0) {
+        if (deliveryCharge === 0 && availableWallet >= totalRequiredForPrepaid) {
           courierChargeDeducted = 0;
           courierChargeStatus = 'Deducted';
           courierChargeDeductedFrom = 'welcome_offer';
