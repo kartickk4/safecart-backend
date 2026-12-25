@@ -259,6 +259,22 @@ const handleWebhook = async (req, res) => {
     const isTerminal = TERMINAL_SHIPMENT_STATES.includes(shipment.status);
 
     const statusStr = String(trackingStatus || '').toLowerCase();
+    const isExternalCancel = !isTerminal && /\bcancel(l?ed|lation)?\b/i.test(statusStr);
+    if (isExternalCancel) {
+      console.log(`[TRACKING WEBHOOK] Carrier reported shipment ${shipment.shipmentId} cancelled (${trackingStatus}) -> triggering auto-cancel & wallet refund.`);
+      try {
+        const escrow = require('../services/escrow');
+        await escrow.cancelEscrow(
+          shipment.shipmentId,
+          null,
+          `Auto-cancelled from carrier dashboard (${trackingStatus})`
+        );
+        return res.json({ status: 'success', action: 'auto_cancelled', shipmentId: shipment.shipmentId });
+      } catch (cancelErr) {
+        console.warn('[TRACKING WEBHOOK AUTO-CANCEL warning]:', cancelErr.message);
+      }
+    }
+
     const ndrService = require('../services/ndrService');
     const failureKind = isTerminal ? null : ndrService.classifyDeliveryFailure(statusStr);
     if (failureKind) {

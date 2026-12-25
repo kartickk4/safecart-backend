@@ -113,6 +113,21 @@ const syncAllActiveShipments = async () => {
         let newStage = shipment.escrowStage;
 
         const statusStr = String(trackData.status || '').toLowerCase();
+        if (/\bcancel(l?ed|lation)?\b/i.test(statusStr)) {
+          console.log(`[TRACKING JOB] Carrier reported shipment ${shipment.shipmentId} cancelled (${trackData.status}) -> triggering auto-cancel & wallet refund.`);
+          try {
+            const escrow = require('../services/escrow');
+            await escrow.cancelEscrow(
+              shipment.shipmentId,
+              null,
+              `Auto-cancelled from carrier dashboard (${trackData.status})`
+            );
+          } catch (cancelErr) {
+            console.warn(`[TRACKING JOB AUTO-CANCEL warning] ${shipment.shipmentId}:`, cancelErr.message);
+          }
+          continue;
+        }
+
         const ndrService = require('../services/ndrService');
         const failureKind = ndrService.classifyDeliveryFailure(statusStr);
         
