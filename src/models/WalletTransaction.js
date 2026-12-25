@@ -39,6 +39,8 @@ const WalletTransactionSchema = new mongoose.Schema({
       'reverse_shipping_fee_deduction',
       'cancelled_shipment_freight_refund',
       'cancelled_shipment_cashback_reversal',
+      'booking_rollback_refund',
+      'freight_refund_dispatch_failed',
       'cod_fee_deduction',
       'refund',
       'admin_adjustment',
