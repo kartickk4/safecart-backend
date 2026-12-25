@@ -365,34 +365,55 @@ const autoScheduleCourierPickup = async (shipment, sender, preferredCarrierSlug)
       }
     }
 
-    // Refund paid_offline seller wallet debit if carrier dispatch produced NO live AWB
-    if (debitedFreightAmount > 0 && !shipment.awbCode && sender?._id) {
+    // Refund seller wallet freight debit (paid_offline, prepaid, or reverse) if carrier dispatch created NO live order/AWB
+    const hasLiveCarrierBooking = Boolean(
+      shipment.awbCode ||
+      shipment.delhiveryWaybill ||
+      shipment.nimbusAwb ||
+      shipment.nimbusOrderId ||
+      shipment.shadowfaxAwb ||
+      shipment.shiprocketShipmentId
+    );
+    const prepaidOrReverseWalletDebit = (
+      debitedFreightAmount <= 0 &&
+      shipment.courierChargeStatus === 'Deducted' &&
+      shipment.courierChargeDeductedFrom === 'seller_wallet' &&
+      Number(shipment.courierChargeDeducted) > 0
+    ) ? parseFloat(Number(shipment.courierChargeDeducted).toFixed(2)) : 0;
+    const totalDispatchRefund = debitedFreightAmount > 0 ? debitedFreightAmount : prepaidOrReverseWalletDebit;
+
+    if (totalDispatchRefund > 0 && !hasLiveCarrierBooking && sender?._id) {
       try {
-        const User = require('../models/User');
-        const refundedSender = await User.findOneAndUpdate(
-          { _id: sender._id },
-          { $inc: { walletBalance: debitedFreightAmount } },
-          { new: true }
-        );
-        if (refundedSender) {
-          const balAfter = parseFloat(Number(refundedSender.walletBalance).toFixed(2));
-          const balBefore = parseFloat((balAfter - debitedFreightAmount).toFixed(2));
-          sender.walletBalance = balAfter;
-          const { recordTransaction } = require('./walletService');
-          await recordTransaction({
-            userId: sender._id,
-            type: 'credit',
-            amount: debitedFreightAmount,
-            source: 'freight_refund_dispatch_failed',
-            description: `Auto-refunded freight for failed carrier dispatch on ${shipment.shipmentId}`,
-            idempotencyKey: `PICKUP_FREIGHT_REFUND_${shipment.shipmentId}`,
-            balanceBefore: balBefore,
-            balanceAfter: balAfter,
-            metadata: { shipmentId: shipment.shipmentId, reason: shipment.pickupError || 'No live AWB issued' }
-          });
+        const WalletTransaction = require('../models/WalletTransaction');
+        const idempotencyKey = `PICKUP_FREIGHT_REFUND_${shipment.shipmentId}`;
+        const existingRefund = await WalletTransaction.findOne({ idempotencyKey }).lean();
+        if (!existingRefund) {
+          const User = require('../models/User');
+          const refundedSender = await User.findOneAndUpdate(
+            { _id: sender._id },
+            { $inc: { walletBalance: totalDispatchRefund } },
+            { new: true }
+          );
+          if (refundedSender) {
+            const balAfter = parseFloat(Number(refundedSender.walletBalance).toFixed(2));
+            const balBefore = parseFloat((balAfter - totalDispatchRefund).toFixed(2));
+            sender.walletBalance = balAfter;
+            const { recordTransaction } = require('./walletService');
+            await recordTransaction({
+              userId: sender._id,
+              type: 'credit',
+              amount: totalDispatchRefund,
+              source: 'freight_refund_dispatch_failed',
+              description: `Auto-refunded freight for failed carrier dispatch on ${shipment.shipmentId}`,
+              idempotencyKey,
+              balanceBefore: balBefore,
+              balanceAfter: balAfter,
+              metadata: { shipmentId: shipment.shipmentId, reason: shipment.pickupError || 'No live AWB issued' }
+            });
+          }
+          shipment.courierChargeDeducted = 0;
+          shipment.courierChargeStatus = 'Refunded';
         }
-        shipment.courierChargeDeducted = 0;
-        shipment.courierChargeStatus = 'Refunded';
       } catch (refundErr) {
         console.error(`[pickupService] Failed to refund freight for ${shipment.shipmentId}:`, refundErr.message);
       }
