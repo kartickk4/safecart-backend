@@ -198,9 +198,30 @@ const handleWebhook = async (req, res) => {
   }
   const { awb, status, current_status, location, activities } = req.body || {};
 
-  // Supports standard fields, Delhivery (Waybill / Status / Scans), and Shiprocket (awb / awb_code / current_status / scans)
-  const awbCode = awb || req.body?.awb_code || req.body?.awbCode || req.body?.Waybill || req.body?.waybill || req.body?.tracking_number;
-  const trackingStatus = status || current_status || req.body?.Status?.Status || req.body?.current_status || 'In Transit';
+  // Supports standard fields, Delhivery Scan-Push default payload (Shipment.AWB / Shipment.Status.*),
+  // Delhivery Tracking API (Waybill / Status / Scans), and Shiprocket (awb / awb_code / current_status / scans)
+  const dlShipment = req.body?.Shipment || null;
+  const dlStatusObj = dlShipment?.Status || req.body?.Status || null;
+  const awbCode = awb ||
+    dlShipment?.AWB ||
+    req.body?.awb_code ||
+    req.body?.awbCode ||
+    req.body?.Waybill ||
+    req.body?.waybill ||
+    req.body?.tracking_number;
+  const trackingStatus = status ||
+    current_status ||
+    dlStatusObj?.Status ||
+    req.body?.current_status ||
+    'In Transit';
+  const resolvedLocation = location ||
+    dlStatusObj?.StatusLocation ||
+    'Sorting Facility';
+  const resolvedDetail = dlStatusObj?.Instructions ||
+    `Status updated via webhook to: ${String(trackingStatus || 'Update')}`;
+  const resolvedScanTime = dlStatusObj?.StatusDateTime
+    ? new Date(dlStatusObj.StatusDateTime)
+    : new Date();
 
   try {
     // Allow Shiprocket / NimbusPost webhook verification & test pings (any payload without AWB) after auth check
@@ -246,9 +267,9 @@ const handleWebhook = async (req, res) => {
     } else {
       journey.milestones.push({
         status: String(trackingStatus || 'In Transit'),
-        location: String(location || req.body?.Status?.Instructions || 'Sorting Facility'),
-        detail: `Status updated via webhook to: ${String(trackingStatus || 'Update')}`,
-        time: new Date()
+        location: String(resolvedLocation),
+        detail: String(resolvedDetail),
+        time: resolvedScanTime
       });
     }
     await journey.save();
