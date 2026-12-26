@@ -604,7 +604,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   else if (!isNuancedQuery && /\b(shipping rate|shipping rates|courier rate|courier rates|freight rate|freight rates|shipping cost|shipping costs|delivery charge|delivery charges|rate card|rates|cost to deliver|delivery cost|price list|courier charges|how much is shipping|cheapest courier|best courier)\b/i.test(msg)) {
     intelligentReply =
       `📊 *SecureKaro Live Courier Rate Card & Pricing Matrix*\n\n` +
-      `All rates start at 0.5 kg (500g) base weight across 29,000+ Indian pincodes with free doorstep pickup:\n\n` +
+      `All rates start at 0.5 kg (500g) base weight across 19,000+ Indian pincodes with free doorstep pickup:\n\n` +
       `📦 *Standard Forward Courier Rates (per 0.5 kg slab):*\n` +
       `• *Within City (Local):* ₹42 – ₹48 (Same day / 24 hrs)\n` +
       `• *Within State (Regional):* ₹52 – ₹58 (1–2 days)\n` +
