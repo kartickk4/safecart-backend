@@ -61,7 +61,8 @@ const logAudit = async (req, action, targetType, targetId, details) => {
   try {
     const adminEmail = req.user?.email || 'admin@securekaro.in';
     const adminId = req.user?._id || null;
-    const ipAddress = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
+    const { getClientIp } = require('../middleware/ipRateLimiter');
+    const ipAddress = getClientIp(req);
 
     await AuditLog.create({
       adminId,
@@ -2423,6 +2424,16 @@ const deleteUser = async (req, res) => {
     }
     if (user.email === 'kartickdas6289@gmail.com') {
       return res.status(403).json({ error: 'Primary Super Administrator cannot be deleted' });
+    }
+    if ((Number(user.walletBalance) || 0) > 0) {
+      return res.status(409).json({ error: `Cannot delete user with remaining wallet balance (₹${user.walletBalance}). Settle or adjust balance first.` });
+    }
+    const activeShipmentCount = await Shipment.countDocuments({
+      $or: [{ senderId: user._id }, { receiverId: user._id }],
+      status: { $nin: ['Released', 'Completed', 'Cancelled', 'Refunded', 'Returned & Refunded'] }
+    });
+    if (activeShipmentCount > 0) {
+      return res.status(409).json({ error: `Cannot delete user with ${activeShipmentCount} active shipment(s).` });
     }
     if ((user.adminRole === 'super_admin' || user.role === 'super_admin') && req.user.email !== 'kartickdas6289@gmail.com') {
       return res.status(403).json({ error: 'Only Primary Super Admin can delete a Super Admin' });

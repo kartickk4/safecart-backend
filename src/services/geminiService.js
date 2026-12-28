@@ -30,10 +30,11 @@ async function callGemini(model, body) {
     const postData = JSON.stringify(body);
     const req = https.request({
       hostname: 'generativelanguage.googleapis.com',
-      path: `/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      path: `/v1beta/models/${model}:generateContent`,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
         'Content-Length': Buffer.byteLength(postData)
       },
       timeout: 8000 // Fast 8s timeout to prevent hanging users
