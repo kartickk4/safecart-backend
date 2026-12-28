@@ -39,8 +39,8 @@
 ---
 
 ## 4. 💳 Payment Gateway & Webhook Security
-- **No Gateway Fallthrough:** In `publicPayShipment`, never assume payment succeeded. Always verify with PhonePe (`getPaymentStatus`). If the status check throws or fails, return `502 / 400`—never fall through to courier booking.
-- **Signature Verification:** Always cryptographically verify incoming PhonePe `X-Verify` signatures before parsing webhook payloads.
+- **No Gateway Fallthrough:** In `publicPayShipment`, never assume payment succeeded. Always verify with Cashfree (`getPaymentStatus`). If the status check throws or fails, return `502 / 400`—never fall through to courier booking.
+- **Signature Verification:** Always cryptographically verify incoming Cashfree `x-webhook-signature` / `x-webhook-timestamp` HMAC-SHA256 signatures before parsing webhook payloads.
 
 ---
 

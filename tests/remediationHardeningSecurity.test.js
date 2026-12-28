@@ -19,13 +19,13 @@ test('1. walletController binds paymentMode & amount to persisted pending order 
   const User = require('../src/models/User');
   const WalletTransaction = require('../src/models/WalletTransaction');
   const Shipment = require('../src/models/Shipment');
-  const phonepeService = require('../src/services/phonepeService');
+  const cashfreeService = require('../src/services/cashfreeService');
 
   const origUserFindById = User.findById;
   const origTxCreate = WalletTransaction.create;
   const origTxFindOne = WalletTransaction.findOne;
   const origShipmentFindOne = Shipment.findOne;
-  const origVerifyGateway = phonepeService.verifyPaymentWithGateway;
+  const origVerifyGateway = cashfreeService.verifyPaymentWithGateway;
 
   let persistedOrder = null;
   let capturedExpectedAmount = null;
@@ -43,7 +43,7 @@ test('1. walletController binds paymentMode & amount to persisted pending order 
     return null;
   };
   Shipment.findOne = () => ({ select: () => ({ lean: async () => null }) });
-  phonepeService.verifyPaymentWithGateway = async ({ expectedAmount }) => {
+  cashfreeService.verifyPaymentWithGateway = async ({ expectedAmount }) => {
     capturedExpectedAmount = expectedAmount;
     return { verified: false, error: 'stop_after_amount_check' };
   };
@@ -90,7 +90,7 @@ test('1. walletController binds paymentMode & amount to persisted pending order 
     WalletTransaction.create = origTxCreate;
     WalletTransaction.findOne = origTxFindOne;
     Shipment.findOne = origShipmentFindOne;
-    phonepeService.verifyPaymentWithGateway = origVerifyGateway;
+    cashfreeService.verifyPaymentWithGateway = origVerifyGateway;
   }
 });
 
@@ -589,37 +589,37 @@ test('15. escrow service enforces caller ownership on offerPartialDiscount and c
   }
 });
 
-test('16. phonepeService.createPaymentLink fails closed in production when API fails', async () => {
+test('16. cashfreeService.createPaymentLink fails closed in production when API fails', async () => {
   const axios = require('axios');
-  const phonepeService = require('../src/services/phonepeService');
+  const cashfreeService = require('../src/services/cashfreeService');
   const origPost = axios.post;
   const origEnv = process.env.NODE_ENV;
-  const origMerchant = process.env.PHONEPE_MERCHANT_ID;
-  const origSalt = process.env.PHONEPE_SALT_KEY;
+  const origAppId = process.env.CASHFREE_APP_ID;
+  const origSecret = process.env.CASHFREE_SECRET_KEY;
 
   process.env.NODE_ENV = 'production';
-  process.env.PHONEPE_MERCHANT_ID = 'M_TEST_PROD';
-  process.env.PHONEPE_SALT_KEY = 'synthetic-salt-key-for-unit-test';
+  process.env.CASHFREE_APP_ID = 'CF_TEST_APP_ID';
+  process.env.CASHFREE_SECRET_KEY = 'synthetic-secret-key-for-unit-test';
   axios.post = async () => {
-    throw new Error('PhonePe gateway timeout');
+    throw new Error('Cashfree gateway timeout');
   };
 
   try {
     await assert.rejects(
-      () => phonepeService.createPaymentLink({
-        shipmentId: 'SK-PROD-1',
+      () => cashfreeService.createPaymentLink({
+        linkId: 'SK_PROD_1',
         amount: 500,
-        receiverPhone: '9876543210'
+        customerPhone: '9876543210'
       }),
-      /PhonePe|unavailable|failed/i
+      /Cashfree|timeout|unavailable|failed/i
     );
   } finally {
     axios.post = origPost;
     process.env.NODE_ENV = origEnv;
-    if (origMerchant !== undefined) process.env.PHONEPE_MERCHANT_ID = origMerchant;
-    else delete process.env.PHONEPE_MERCHANT_ID;
-    if (origSalt !== undefined) process.env.PHONEPE_SALT_KEY = origSalt;
-    else delete process.env.PHONEPE_SALT_KEY;
+    if (origAppId !== undefined) process.env.CASHFREE_APP_ID = origAppId;
+    else delete process.env.CASHFREE_APP_ID;
+    if (origSecret !== undefined) process.env.CASHFREE_SECRET_KEY = origSecret;
+    else delete process.env.CASHFREE_SECRET_KEY;
   }
 });
 

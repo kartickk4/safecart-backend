@@ -130,14 +130,14 @@ test('3. IDOR: User B cannot read User A shipment via getShipmentById', async ()
   }
 });
 
-test('4. Role confusion & payment bypass: Sender cannot self-fund; Receiver cannot fund without PhonePe confirmation', async () => {
+test('4. Role confusion & payment bypass: Sender cannot self-fund; Receiver cannot fund without Cashfree confirmation', async () => {
   const Shipment = require('../src/models/Shipment');
   const User = require('../src/models/User');
-  const phonepeService = require('../src/services/phonepeService');
+  const cashfreeService = require('../src/services/cashfreeService');
 
   const origShipmentFindOne = Shipment.findOne;
   const origUserFind = User.find;
-  const origGetPaymentStatus = phonepeService.getPaymentStatus;
+  const origGetPaymentStatus = cashfreeService.getPaymentStatus;
 
   const userFindRes = {
     select: () => ({ lean: async () => [{ _id: USER_A._id }] }),
@@ -152,9 +152,9 @@ test('4. Role confusion & payment bypass: Sender cannot self-fund; Receiver cann
     receiverPhone: USER_B.phone,
     escrowStage: 1,
     receiverPaymentDone: false,
-    phonepeMerchantTransactionId: 'PP_TX_UNPAID'
+    cashfreeOrderId: 'CF_ORD_UNPAID'
   });
-  phonepeService.getPaymentStatus = async () => ({ success: false, code: 'PAYMENT_PENDING' });
+  cashfreeService.getPaymentStatus = async () => ({ paid: false, status: 'ACTIVE' });
 
   try {
     const { fundShipment } = require('../src/controllers/shipmentController');
@@ -164,14 +164,14 @@ test('4. Role confusion & payment bypass: Sender cannot self-fund; Receiver cann
     await fundShipment({ user: { ...USER_A }, params: { id: 'SPL-FUND-1' }, body: {} }, resSender);
     assert.equal(resSender.statusCode, 403);
 
-    // Receiver tries to fund before PhonePe confirms payment
+    // Receiver tries to fund before Cashfree confirms payment
     const resReceiver = mockRes();
     await fundShipment({ user: { ...USER_B }, params: { id: 'SPL-FUND-1' }, body: {} }, resReceiver);
     assert.equal(resReceiver.statusCode, 400);
   } finally {
     Shipment.findOne = origShipmentFindOne;
     User.find = origUserFind;
-    phonepeService.getPaymentStatus = origGetPaymentStatus;
+    cashfreeService.getPaymentStatus = origGetPaymentStatus;
   }
 });
 

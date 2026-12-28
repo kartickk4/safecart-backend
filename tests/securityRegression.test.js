@@ -27,11 +27,13 @@ test('1. R2 Service has no hardcoded credentials when env vars are unset', () =>
   assert.equal(r2Source.includes('07f17b1d03d298ffdb300c3509e37497'), false);
 });
 
-test('2. PhonePe webhook signature fails closed when PHONEPE_SALT_KEY is empty', () => {
-  delete process.env.PHONEPE_SALT_KEY;
-  delete require.cache[require.resolve('../src/services/phonepeService')];
-  const { verifyPhonePeWebhookSignature } = require('../src/services/phonepeService');
-  assert.equal(verifyPhonePeWebhookSignature('eyJzdGF0ZSI6IlNVQ0NFU1MifQ==', 'fake###1'), false);
+test('2. Cashfree webhook signature fails closed when CASHFREE_WEBHOOK_SECRET and CASHFREE_SECRET_KEY are empty', () => {
+  delete process.env.CASHFREE_WEBHOOK_SECRET;
+  delete process.env.CASHFREE_SECRET_KEY;
+  delete process.env.CASHFREE_CLIENT_SECRET;
+  delete require.cache[require.resolve('../src/services/cashfreeService')];
+  const { verifyCashfreeWebhookSignature } = require('../src/services/cashfreeService');
+  assert.equal(verifyCashfreeWebhookSignature('{"type":"PAYMENT_SUCCESS_WEBHOOK"}', '1700000000', 'fake-sig'), false);
 });
 
 test('3. Admin middleware does not auto-promote unset adminRole to super_admin', () => {

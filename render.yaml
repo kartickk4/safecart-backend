@@ -28,6 +28,8 @@ services:
         sync: false
       - key: CASHFREE_APP_ID
         sync: false
+      - key: CASHFREE_WEBHOOK_SECRET
+        sync: false
       - key: CASHFREE_ENV
         value: "TEST"
 
@@ -71,20 +73,6 @@ services:
       - key: NIMBUS_EMAIL
         sync: false
       - key: NIMBUS_PASSWORD
-        sync: false
-
-      # YouPI-PG Sovereign UPI Payment Gateway
-      - key: YOUPI_PG_BASE_URL
-        sync: false
-      - key: YOUPI_PORTAL_URL
-        sync: false
-      - key: YOUPI_MERCHANT_ID
-        sync: false
-      - key: YOUPI_MERCHANT_KEY
-        sync: false
-      - key: YOUPI_WEBHOOK_SECRET
-        sync: false
-      - key: YOUPI_GATEWAY_IPS
         sync: false
 
       # Cloudflare R2 Object Storage

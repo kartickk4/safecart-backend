@@ -76,7 +76,7 @@ describe('Security Audit Fixes Verification', () => {
       amount: 5000,
       paymentMode: 'prepaid',
       courierChargeDeductedFrom: 'seller_wallet',
-      youpiPaymentId: '',
+      cashfreePaymentId: '',
       escrowStage: 4,
       status: 'Delivered',
       createdAt: new Date()

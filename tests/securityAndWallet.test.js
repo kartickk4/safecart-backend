@@ -3,13 +3,12 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-for-unit-tests-only';
-process.env.PHONEPE_SALT_KEY = process.env.PHONEPE_SALT_KEY || 'test-salt-key-123';
-process.env.PHONEPE_SALT_INDEX = process.env.PHONEPE_SALT_INDEX || '1';
+process.env.CASHFREE_WEBHOOK_SECRET = process.env.CASHFREE_WEBHOOK_SECRET || 'test-webhook-secret-123';
 
 const { isOwnerAdmin, admin } = require('../src/middleware/auth');
 const { checkCoolingPeriod } = require('../src/middleware/walletSecurity');
-delete require.cache[require.resolve('../src/services/phonepeService')];
-const { verifyPhonePeWebhookSignature } = require('../src/services/phonepeService');
+delete require.cache[require.resolve('../src/services/cashfreeService')];
+const { verifyCashfreeWebhookSignature } = require('../src/services/cashfreeService');
 const Otp = require('../src/models/Otp');
 const User = require('../src/models/User');
 
@@ -56,16 +55,15 @@ test('checkCoolingPeriod enforces 2-hour freeze after payoutDetailsUpdatedAt', (
   assert.equal(unlockedResult.locked, false);
 });
 
-test('verifyPhonePeWebhookSignature validates SHA256 checksum with timingSafeEqual', () => {
-  const saltKey = process.env.PHONEPE_SALT_KEY;
-  const saltIndex = process.env.PHONEPE_SALT_INDEX;
+test('verifyCashfreeWebhookSignature validates HMAC-SHA256 base64 signature with timingSafeEqual', () => {
+  const secret = process.env.CASHFREE_WEBHOOK_SECRET;
+  const timestamp = '1700000000';
+  const rawBody = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: 'ORD_1' } } });
+  const validSig = crypto.createHmac('sha256', secret).update(`${timestamp}${rawBody}`).digest('base64');
 
-  const base64Body = Buffer.from(JSON.stringify({ success: true, code: 'PAYMENT_SUCCESS' })).toString('base64');
-  const validHash = crypto.createHash('sha256').update(`${base64Body}${saltKey}`).digest('hex');
-
-  assert.equal(verifyPhonePeWebhookSignature(base64Body, `${validHash}###${saltIndex}`), true);
-  assert.equal(verifyPhonePeWebhookSignature(base64Body, `0000${validHash.slice(4)}###${saltIndex}`), false);
-  assert.equal(verifyPhonePeWebhookSignature(base64Body, `${validHash}###2`), false);
+  assert.equal(verifyCashfreeWebhookSignature(rawBody, timestamp, validSig), true);
+  assert.equal(verifyCashfreeWebhookSignature(rawBody, timestamp, 'AAAA' + validSig.slice(4)), false);
+  assert.equal(verifyCashfreeWebhookSignature(rawBody, '1700000001', validSig), false);
 });
 
 test('Otp and User schemas support password_change_link and hidden token fields', () => {

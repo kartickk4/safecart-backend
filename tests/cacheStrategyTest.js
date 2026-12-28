@@ -107,7 +107,7 @@ async function runTestSuite() {
       '/api/v1/wallet/transactions',
       '/api/v1/claims/dispute',
       '/api/v1/shipments/public/pay/SPL-9872-K',
-      '/api/v1/youpi/create-session'
+      '/api/v1/wallet/recharge'
     ];
 
     let allSensitiveBlocked = true;

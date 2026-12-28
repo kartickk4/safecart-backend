@@ -69,13 +69,13 @@ test('2. profileController.upgradeProPlan enforces atomic isPro!=$ne:true & wall
   }
 });
 
-test('3. paymentWebhookHandler rejects missing transactionId and amount=0 bypass attempts', async () => {
+test('3. paymentWebhookHandler rejects missing payment reference and amount=0 bypass attempts', async () => {
   const Shipment = require('../src/models/Shipment');
-  const phonepeService = require('../src/services/phonepeService');
-  const origVerify = phonepeService.verifyPhonePeWebhookSignature;
+  const cashfreeService = require('../src/services/cashfreeService');
+  const origVerify = cashfreeService.verifyCashfreeWebhookSignature;
   const origShipmentFindOne = Shipment.findOne;
 
-  phonepeService.verifyPhonePeWebhookSignature = () => true;
+  cashfreeService.verifyCashfreeWebhookSignature = () => true;
   Shipment.findOne = async () => ({
     shipmentId: 'SPL-WH-AMT',
     amount: 500,
@@ -85,33 +85,29 @@ test('3. paymentWebhookHandler rejects missing transactionId and amount=0 bypass
   try {
     const { paymentWebhookHandler } = require('../src/controllers/shipmentController');
 
-    // Missing transactionId -> 400
-    const payloadMissingTx = Buffer.from(JSON.stringify({
-      success: true,
-      code: 'PAYMENT_SUCCESS',
-      data: { merchantTransactionId: 'MT_SPL_1', amount: 50000 }
-    })).toString('base64');
+    // Missing payment reference -> 400
     const resMissingTx = mockRes();
     await paymentWebhookHandler({
-      headers: { 'x-verify': 'sig###1' },
-      body: { response: payloadMissingTx }
+      headers: { 'x-webhook-signature': 'sig', 'x-webhook-timestamp': '1700000000' },
+      body: { type: 'PAYMENT_SUCCESS_WEBHOOK', data: {} }
     }, resMissingTx);
     assert.equal(resMissingTx.statusCode, 400);
 
     // amount: 0 bypass -> 400
-    const payloadZeroAmt = Buffer.from(JSON.stringify({
-      success: true,
-      code: 'PAYMENT_SUCCESS',
-      data: { transactionId: 'PP_ZERO_1', merchantTransactionId: 'MT_SPL_1', amount: 0 }
-    })).toString('base64');
     const resZeroAmt = mockRes();
     await paymentWebhookHandler({
-      headers: { 'x-verify': 'sig###1' },
-      body: { response: payloadZeroAmt }
+      headers: { 'x-webhook-signature': 'sig', 'x-webhook-timestamp': '1700000000' },
+      body: {
+        type: 'PAYMENT_SUCCESS_WEBHOOK',
+        data: {
+          order: { order_id: 'CF_ORD_1', order_amount: 0 },
+          payment: { cf_payment_id: 'CF_ZERO_1', payment_amount: 0 }
+        }
+      }
     }, resZeroAmt);
     assert.equal(resZeroAmt.statusCode, 400);
   } finally {
-    phonepeService.verifyPhonePeWebhookSignature = origVerify;
+    cashfreeService.verifyCashfreeWebhookSignature = origVerify;
     Shipment.findOne = origShipmentFindOne;
   }
 });

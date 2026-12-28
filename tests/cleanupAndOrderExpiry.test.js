@@ -2,8 +2,8 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 
-const Shipment = require('../models/Shipment');
-const Notification = require('../models/Notification');
+const Shipment = require('../src/models/Shipment');
+const Notification = require('../src/models/Notification');
 const r2Service = require('../src/services/r2Service');
 const { cleanupCompletedShipmentPhotos } = require('../src/services/mediaCleanupService');
 const { expireAbandonedUnpaidOrders } = require('../src/jobs/abandonedOrderExpiry');
