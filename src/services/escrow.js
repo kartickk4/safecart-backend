@@ -187,11 +187,11 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   const isCod = shipment.paymentMode === 'cod';
   const codFeeAlreadyPaid = Boolean(shipment.codFeePaid);
   const codHandlingFee = (isCod && !codFeeAlreadyPaid) ? (shipment.codHandlingCharge > 0 ? shipment.codHandlingCharge : 30) : 0;
-  const isExpressCod = isCod && shipment.codSettlementSpeed === 'express';
+  const isExpressCod = isCod && shipment.codSettlementSpeed === 'express' && Number(shipment.amount) <= 2000;
   const expressCodFee = isExpressCod
     ? (Number(shipment.expressCodFee) > 0
         ? Number(shipment.expressCodFee)
-        : (Number(shipment.amount) <= 1000 ? 3 : Number(shipment.amount) <= 3000 ? 4 : 5))
+        : (Number(shipment.amount) <= 1000 ? 3 : 4))
     : 0;
   const isPaidOffline = isDirectSellerSettledMode(shipment);
 

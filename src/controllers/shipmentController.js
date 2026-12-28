@@ -722,9 +722,10 @@ const createShipment = async (req, res) => {
 
       const totalRequiredForWalletAdjust = totalCodFees + requiredReserve;
 
-      const normalizedSettlementSpeed = req.body.codSettlementSpeed === 'express' ? 'express' : 'standard';
+      const isExpressCodEligible = Number(amount) <= 2000;
+      const normalizedSettlementSpeed = (req.body.codSettlementSpeed === 'express' && isExpressCodEligible) ? 'express' : 'standard';
       const expressCodFee = normalizedSettlementSpeed === 'express'
-        ? (Number(amount) <= 1000 ? 3 : Number(amount) <= 3000 ? 4 : 5)
+        ? (Number(amount) <= 1000 ? 3 : 4)
         : 0;
 
       if (isDeductFromSettlement) {
@@ -983,9 +984,11 @@ const createShipment = async (req, res) => {
       codFeePaymentMethod: isCod ? codFeePaymentMethod : 'none',
       codFeePaidAt: isCod ? codFeePaidAt : undefined,
       codFeeTransactionRef: isCod ? codFeeTransactionRef : '',
-      codSettlementSpeed: isCod ? (req.body.codSettlementSpeed === 'express' ? 'express' : 'standard') : 'standard',
-      expressCodFee: isCod && req.body.codSettlementSpeed === 'express'
-        ? (Number(amount) <= 1000 ? 3 : Number(amount) <= 3000 ? 4 : 5)
+      codSettlementSpeed: isCod && Number(amount) <= 2000
+        ? (req.body.codSettlementSpeed === 'express' ? 'express' : 'standard')
+        : 'standard',
+      expressCodFee: isCod && req.body.codSettlementSpeed === 'express' && Number(amount) <= 2000
+        ? (Number(amount) <= 1000 ? 3 : 4)
         : 0,
       deductFromSettlement: isCod ? isDeductFromSettlement : false,
       rtoDeductFromSettlement: isCod ? isDeductFromSettlement : false,
