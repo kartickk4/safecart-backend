@@ -425,7 +425,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
   }
 
   // 4. Wallet, Balance & Payouts Query
-  else if (/\b(wallet|balance|payout|withdraw|earnings|payouts|my money|account balance|available balance|cashfree|phonepe)\b/i.test(msg)) {
+  else if (/\b(wallet|balance|payout|withdraw|earnings|payouts|my money|account balance|available balance|cashfree)\b/i.test(msg)) {
     const currentUser = await User.findById(user._id) || user;
     const activeEscrowShipments = await Shipment.find({
       senderId: user._id,
@@ -685,7 +685,7 @@ const resolveIntelligentQuery = async (rawMessage, user, session) => {
       `🤝 *I am here to solve it! What kind of issue are you facing?*\n\n` +
       `1️⃣ 🔄 *Replacement or Returns:* Buyer requested a replacement, exchange, or return?\n` +
       `2️⃣ 🚚 *Courier Delivery or RTO:* Delivery delayed, courier marked rejection, or pickup pending?\n` +
-      `3️⃣ 💰 *Wallet & Order Payout:* Funds not credited, or questions on PhonePe / bank withdrawal?\n` +
+      `3️⃣ 💰 *Wallet & Order Payout:* Funds not credited, or questions on Cashfree / bank withdrawal?\n` +
       `4️⃣ ⚡ *Defect Partial Discount:* Want to offer a 15%–30% discount to avoid return shipping fees?\n` +
       `5️⃣ 🚨 *Buyer Dispute or Fraud:* Wrong item returned or unboxing proof dispute?\n\n` +
       `Please tell me what happened (or provide your tracking ID e.g. *SPL-...*) and I will resolve it with you!`;

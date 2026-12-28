@@ -1842,7 +1842,7 @@ const exportPersonalData = async (req, res) => {
         'Blue Dart Express (Courier & Carriage)',
         'DTDC Express (Courier & Carriage)',
         'Shadowfax Technologies (Courier & Carriage)',
-        'PhonePe Payment Services Pvt. Ltd. (Payment Aggregator)'
+        'Cashfree Payments India Pvt. Ltd. (Payment Aggregator)'
       ],
       shipmentsSummary: {
         totalReturned: shipmentsSummary.length,

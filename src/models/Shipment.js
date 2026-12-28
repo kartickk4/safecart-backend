@@ -75,8 +75,16 @@ const ShipmentSchema = new mongoose.Schema({
     default: ""
   },
 
-  // Payment Gateway Fields (PhonePe PG / Gateway Integration)
+  // Payment Gateway Fields (Cashfree PG)
   paymentLink: {
+    type: String,
+    default: ""
+  },
+  cashfreeOrderId: {
+    type: String,
+    default: ""
+  },
+  cashfreePaymentId: {
     type: String,
     default: ""
   },
@@ -84,16 +92,8 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ""
   },
-  phonepeTransactionId: {
-    type: String,
-    default: ""
-  },
-  phonepeMerchantTransactionId: {
-    type: String,
-    default: ""
-  },
 
-  // YouPI-PG & PhonePe Integration Fields
+  // Payment Confirmation Tracking Fields
   youpiPaymentId: {
     type: String,
     default: null

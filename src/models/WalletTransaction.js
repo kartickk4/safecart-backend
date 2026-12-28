@@ -62,8 +62,8 @@ const WalletTransactionSchema = new mongoose.Schema({
   },
   paymentGateway: {
     type: String,
-    enum: ['phonepe', 'cashfree', 'razorpay', 'upi', 'system', 'admin'],
-    default: 'phonepe'
+    enum: ['cashfree', 'razorpay', 'upi', 'system', 'admin'],
+    default: 'cashfree'
   },
   gatewayOrderId: {
     type: String,

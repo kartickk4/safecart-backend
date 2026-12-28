@@ -4,7 +4,7 @@ const User = require('../models/User');
 const SystemConfig = require('../models/SystemConfig');
 const carrierTracking = require('../services/carrierTracking');
 const escrow = require('../services/escrow');
-const phonepeService = require('../services/phonepeService');
+const cashfreeService = require('../services/cashfreeService');
 const { createNotification } = require('../services/notification');
 const { grantDeliveryConfirmCashback, grantPrepaymentCashback } = require('../services/rewardService');
 const smsService = require('../services/smsService');
@@ -1430,18 +1430,17 @@ const fundShipment = async (req, res) => {
 
     // Verify genuine gateway payment completion for non-admin callers
     if (!isAdmin) {
-      const targetId = shipment.phonepeMerchantTransactionId;
+      const targetId = shipment.cashfreeOrderId || shipment.cashfreeLinkId;
       if (!targetId) {
         return res.status(400).json({ error: 'No active payment session found for this shipment. Please initiate payment.' });
       }
       try {
-        const linkDetails = await phonepeService.getPaymentStatus(targetId);
-        const isSuccess = linkDetails?.success && linkDetails?.code === 'PAYMENT_SUCCESS';
-        if (!isSuccess) {
-          return res.status(400).json({ error: 'Payment has not been confirmed by PhonePe gateway yet.' });
+        const linkDetails = await cashfreeService.getPaymentStatus(targetId);
+        if (!linkDetails?.paid) {
+          return res.status(400).json({ error: 'Payment has not been confirmed by Cashfree gateway yet.' });
         }
       } catch (cfErr) {
-        console.error('[Fund Shipment] PhonePe verification error:', cfErr.message);
+        console.error('[Fund Shipment] Cashfree verification error:', cfErr.message);
         return res.status(502).json({ error: 'Unable to verify payment status with payment gateway.' });
       }
     }
@@ -1624,30 +1623,29 @@ const publicPayShipment = async (req, res) => {
       });
     }
 
-    // Verify with PhonePe that the payment was genuinely completed
-    const targetId = shipment.phonepeMerchantTransactionId;
+    // Verify with Cashfree that the payment was genuinely completed
+    const targetId = shipment.cashfreeOrderId || shipment.cashfreeLinkId;
     if (!targetId) {
       return res.status(400).json({
         error: 'No active payment session found for this shipment. Please initiate payment.'
       });
     }
     try {
-      const linkDetails = await phonepeService.getPaymentStatus(targetId);
-      const isSuccess = linkDetails?.success && linkDetails?.code === 'PAYMENT_SUCCESS';
-      if (!isSuccess) {
+      const linkDetails = await cashfreeService.getPaymentStatus(targetId);
+      if (!linkDetails?.paid) {
         return res.status(400).json({
-          error: 'Payment has not been confirmed by PhonePe gateway yet. Please complete checkout.'
+          error: 'Payment has not been confirmed by Cashfree gateway yet. Please complete checkout.'
         });
       }
-      const expectedPaise = Math.round(Number(shipment.amount || 0) * 100);
-      const paidPaise = Number(linkDetails?.data?.amount);
-      if (expectedPaise <= 0 || !Number.isFinite(paidPaise) || Math.abs(paidPaise - expectedPaise) > 10) {
+      const expectedAmount = parseFloat(Number(shipment.amount || 0).toFixed(2));
+      const paidAmount = parseFloat(Number(linkDetails.amount || 0).toFixed(2));
+      if (expectedAmount <= 0 || !Number.isFinite(paidAmount) || Math.abs(paidAmount - expectedAmount) > 0.1) {
         return res.status(400).json({
           error: 'Verified payment amount does not match the shipment amount.'
         });
       }
     } catch (cfErr) {
-      console.error('[Public Pay] PhonePe status verification error:', cfErr.message);
+      console.error('[Public Pay] Cashfree status verification error:', cfErr.message);
       return res.status(502).json({
         error: 'Unable to verify payment status with payment gateway. Please try again in a few moments.'
       });
@@ -1655,7 +1653,7 @@ const publicPayShipment = async (req, res) => {
 
     const updatedShipment = await executeOrderPaymentAndCourierBooking(shipment, {
       transactionRef: targetId,
-      gateway: 'phonepe',
+      gateway: 'cashfree',
       carrierSlug: shipment.carrierSlug
     });
 
@@ -1678,129 +1676,115 @@ const publicPayShipment = async (req, res) => {
   }
 };
 
-// In-memory idempotency guard for PhonePe payment webhooks (24h TTL)
+// In-memory idempotency guard for Cashfree payment webhooks (24h TTL)
 // C-03: Redis-backed Webhook Idempotency (24h TTL) with memory fallback
-const processedPhonepeEventIds = new Map();
-const PHONEPE_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const processedCashfreeEventIds = new Map();
+const CASHFREE_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
-const isPhonepeEventProcessed = async (eventId) => {
+const isCashfreeEventProcessed = async (eventId) => {
   if (!eventId) return false;
   try {
     const { redisClient } = require('../config/redis');
     if (redisClient && redisClient.status === 'ready') {
-      const exists = await redisClient.get(`webhook:phonepe:${eventId}`);
+      const exists = await redisClient.get(`webhook:cashfree:${eventId}`);
       if (exists) return true;
     }
   } catch (err) {
     console.warn('[Redis Idempotency Check Error]:', err.message);
   }
-  const ts = processedPhonepeEventIds.get(eventId);
+  const ts = processedCashfreeEventIds.get(eventId);
   if (!ts) return false;
-  if (Date.now() - ts > PHONEPE_IDEMPOTENCY_TTL_MS) {
-    processedPhonepeEventIds.delete(eventId);
+  if (Date.now() - ts > CASHFREE_IDEMPOTENCY_TTL_MS) {
+    processedCashfreeEventIds.delete(eventId);
     return false;
   }
   return true;
 };
 
-const markPhonepeEventProcessed = async (eventId) => {
+const markCashfreeEventProcessed = async (eventId) => {
   if (!eventId) return;
   try {
     const { redisClient } = require('../config/redis');
     if (redisClient && redisClient.status === 'ready') {
-      await redisClient.set(`webhook:phonepe:${eventId}`, '1', 'EX', 86400);
+      await redisClient.set(`webhook:cashfree:${eventId}`, '1', 'EX', 86400);
     }
   } catch (err) {
     console.warn('[Redis Idempotency Set Error]:', err.message);
   }
-  processedPhonepeEventIds.set(eventId, Date.now());
-  if (processedPhonepeEventIds.size > 20000) {
-    const cutoff = Date.now() - PHONEPE_IDEMPOTENCY_TTL_MS;
-    for (const [id, ts] of processedPhonepeEventIds.entries()) {
-      if (ts < cutoff) processedPhonepeEventIds.delete(id);
+  processedCashfreeEventIds.set(eventId, Date.now());
+  if (processedCashfreeEventIds.size > 20000) {
+    const cutoff = Date.now() - CASHFREE_IDEMPOTENCY_TTL_MS;
+    for (const [id, ts] of processedCashfreeEventIds.entries()) {
+      if (ts < cutoff) processedCashfreeEventIds.delete(id);
     }
   }
 };
 
 /**
- * @desc    Payment gateway webhook (PhonePe Webhook Callback)
+ * @desc    Payment gateway webhook (Cashfree PG Webhook Callback)
  * @route   POST /api/v1/shipments/webhook/payment
  * @access  Public
  */
 const paymentWebhookHandler = async (req, res) => {
   try {
-    console.log('[Shipment Payment Webhook] Inbound payment event received');
+    console.log('[Shipment Payment Webhook] Inbound Cashfree event received');
 
-    // ── Handle Inbound PhonePe Webhook Format ──────────────────────────────
-    if (req.body && req.body.response) {
-      const base64Response = req.body.response;
-      const xVerify = req.headers['x-verify'];
-
-      // H-05: Always cryptographically verify webhook signatures across all environments
-      if (!phonepeService.verifyPhonePeWebhookSignature(base64Response, xVerify)) {
-        console.warn('[Shipment Webhook Security] Rejected: Invalid PhonePe x-verify signature');
-        return res.status(401).json({ error: 'Invalid PhonePe webhook signature' });
-      }
-
-      let phonepePayload = {};
-      try {
-        phonepePayload = JSON.parse(Buffer.from(base64Response, 'base64').toString('utf8'));
-      } catch {
-        return res.status(400).json({ error: 'Malformed PhonePe payload' });
-      }
-
-      const { success, code, data } = phonepePayload;
-      const merchantTxId = data?.merchantTransactionId;
-      const phonepeTxId = data?.transactionId;
-
-      if (!success || code !== 'PAYMENT_SUCCESS') {
-        console.log(`[PhonePe Webhook] Non-success status acknowledged (${code})`);
-        return res.status(200).json({ status: 'OK', note: 'Non-success acknowledged' });
-      }
-
-      if (!phonepeTxId) {
-        return res.status(400).json({ error: 'Missing gateway transactionId' });
-      }
-      if (await isPhonepeEventProcessed(phonepeTxId)) {
-        console.log(`[PhonePe Webhook] Duplicate transaction ignored (idempotent): ${phonepeTxId}`);
-        return res.status(200).json({ status: 'OK', note: 'Transaction already processed' });
-      }
-
-      const shipment = await Shipment.findOne({
-        $or: [
-          { phonepeMerchantTransactionId: merchantTxId },
-          { shipmentId: merchantTxId?.replace(/^MT_/, '')?.split('_')?.[0] }
-        ]
-      });
-
-      if (shipment) {
-        const paidRupees = Number(data?.amount || 0) / 100;
-        const expected = Number(shipment.amount || shipment.escrowAmount || 0);
-        if (expected > 0 && (paidRupees <= 0 || Math.abs(paidRupees - expected) > 1.0)) {
-          console.warn(`[PhonePe Webhook Security Alert] Amount mismatch for ${shipment.shipmentId}: Paid ₹${paidRupees}, expected ₹${expected}`);
-          return res.status(400).json({ error: 'Payment amount mismatch' });
-        }
-
-        // Mark processed BEFORE executing booking to close concurrent webhook TOCTOU window
-        await markPhonepeEventProcessed(phonepeTxId);
-
-        if (!shipment.receiverPaymentDone) {
-          shipment.phonepeTransactionId = phonepeTxId;
-          shipment.phonepeMerchantTransactionId = merchantTxId || '';
-          await executeOrderPaymentAndCourierBooking(shipment, {
-            transactionRef: phonepeTxId,
-            gateway: 'phonepe_webhook'
-          });
-          console.log(`[Shipment Payment Webhook] PhonePe payment verified and courier booked for ${shipment.shipmentId}`);
-        }
-      } else {
-        await markPhonepeEventProcessed(phonepeTxId);
-      }
-
-      return res.status(200).json({ status: 'OK' });
+    const signature = req.headers['x-webhook-signature'];
+    const timestamp = req.headers['x-webhook-timestamp'];
+    const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
+    if (!signature || !timestamp || !cashfreeService.verifyCashfreeWebhookSignature(rawBody, timestamp, signature)) {
+      console.warn('[Shipment Webhook Security] Rejected: Invalid Cashfree webhook signature');
+      return res.status(401).json({ error: 'Invalid Cashfree webhook signature' });
     }
 
-    return res.status(200).json({ status: 'OK', note: 'No actionable PhonePe payload found' });
+    const event = req.body || {};
+    const eventType = String(event?.type || '').toUpperCase();
+    if (!['PAYMENT_SUCCESS_WEBHOOK', 'PAYMENT_LINK_EVENT'].includes(eventType)) {
+      return res.status(200).json({ status: 'OK', note: `Ignored event ${eventType}` });
+    }
+
+    const orderId = event?.data?.order?.order_id || event?.data?.link?.link_id || '';
+    const cfPaymentId = String(event?.data?.payment?.cf_payment_id || event?.data?.link?.cf_link_id || orderId || '').trim();
+    const paidRupees = parseFloat(Number(event?.data?.payment?.payment_amount || event?.data?.order?.order_amount || event?.data?.link?.link_amount_paid || 0).toFixed(2));
+
+    if (!cfPaymentId) {
+      return res.status(400).json({ error: 'Missing gateway payment reference' });
+    }
+    if (await isCashfreeEventProcessed(cfPaymentId)) {
+      return res.status(200).json({ status: 'OK', note: 'Event already processed' });
+    }
+
+    const shipment = await Shipment.findOne({
+      $or: [
+        { cashfreeOrderId: orderId },
+        { cashfreeLinkId: orderId },
+        { shipmentId: orderId?.replace(/^SK_LINK_/, '')?.split('_')?.[0] }
+      ]
+    });
+
+    if (shipment) {
+      const expected = Number(shipment.amount || shipment.escrowAmount || 0);
+      if (expected > 0 && (paidRupees <= 0 || Math.abs(paidRupees - expected) > 1.0)) {
+        console.warn(`[Cashfree Webhook Security Alert] Amount mismatch for ${shipment.shipmentId}: Paid ₹${paidRupees}, expected ₹${expected}`);
+        return res.status(400).json({ error: 'Payment amount mismatch' });
+      }
+
+      await markCashfreeEventProcessed(cfPaymentId);
+
+      if (!shipment.receiverPaymentDone) {
+        shipment.cashfreePaymentId = cfPaymentId;
+        shipment.cashfreeOrderId = orderId || shipment.cashfreeOrderId;
+        await executeOrderPaymentAndCourierBooking(shipment, {
+          transactionRef: cfPaymentId,
+          gateway: 'cashfree_webhook'
+        });
+        console.log(`[Shipment Payment Webhook] Cashfree payment verified and courier booked for ${shipment.shipmentId}`);
+      }
+    } else {
+      await markCashfreeEventProcessed(cfPaymentId);
+    }
+
+    return res.status(200).json({ status: 'OK' });
   } catch (error) {
     console.error('[Shipment Payment Webhook] Error:', error);
     res.status(200).json({ status: 'OK' });
@@ -2411,7 +2395,7 @@ const confirmReturnReceived = async (req, res) => {
 };
 
 /**
- * @desc    Generate / Get PhonePe Receiver Payment Link
+ * @desc    Generate / Get Cashfree Receiver Payment Link
  * @route   POST /api/v1/shipments/:id/payment-link
  * @access  Private
  */
@@ -2435,16 +2419,17 @@ const generatePaymentLink = async (req, res) => {
     }
 
     if (!shipment.paymentLink) {
-      const ppLink = await phonepeService.createPaymentLink({
-        shipmentId: shipment.shipmentId,
+      const linkId = `SK_LINK_${shipment.shipmentId}_${Date.now()}`;
+      const cfLink = await cashfreeService.createPaymentLink({
+        linkId,
         amount: shipment.amount,
-        receiverName: shipment.receiverName,
-        receiverPhone: shipment.receiverPhone,
-        description: shipment.description
+        customerName: shipment.receiverName,
+        customerPhone: shipment.receiverPhone,
+        purpose: shipment.description || `SecureKaro Parcel ${shipment.shipmentId}`
       });
 
-      shipment.paymentLink = ppLink.linkUrl;
-      shipment.phonepeMerchantTransactionId = ppLink.linkId;
+      shipment.paymentLink = cfLink.paymentUrl;
+      shipment.cashfreeLinkId = cfLink.linkId;
 
       const smsRes = await smsService.sendPaymentLinkSms({
         phone: shipment.receiverPhone,
@@ -2472,7 +2457,7 @@ const generatePaymentLink = async (req, res) => {
     });
   } catch (error) {
     console.error('Generate Payment Link Error:', error);
-    res.status(500).json({ error: 'Failed to generate PhonePe payment link' });
+    res.status(500).json({ error: 'Failed to generate Cashfree payment link' });
   }
 };
 

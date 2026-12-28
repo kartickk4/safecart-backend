@@ -1,7 +1,7 @@
 const UPI_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
-const phonepeService = require('../services/phonepeService');
+const cashfreeService = require('../services/cashfreeService');
 const { getActiveShipmentsCount, calculateSecurityReserve } = require('../utils/securityReserve');
 const {
   checkCoolingPeriod,
@@ -127,7 +127,7 @@ const createRechargeOrder = async (req, res) => {
       amount: numAmount,
       source: 'recharge',
       description: `Pending wallet top-up of ₹${numAmount.toFixed(2)} via ${normalizedMethod.toUpperCase() || 'UPI'}`,
-      paymentGateway: 'phonepe',
+      paymentGateway: 'cashfree',
       gatewayOrderId: orderId,
       idempotencyKey: `RECHARGE_${orderId}`,
       balanceBefore: 0,
@@ -143,10 +143,36 @@ const createRechargeOrder = async (req, res) => {
       }
     });
 
-    // Return order details for checkout
+    // Create live Cashfree PG Order when credentials are configured
+    let cfOrder = null;
+    if (cashfreeService.isCashfreeConfigured()) {
+      try {
+        cfOrder = await cashfreeService.createOrder({
+          orderId,
+          amount: totalPayable,
+          customerId: user._id.toString(),
+          customerName: user.fullName || 'SecureKaro Seller',
+          customerEmail: user.email || 'support@securekaro.in',
+          customerPhone: user.phone || '9876543210',
+          orderNote: `SecureKaro Wallet Recharge ₹${numAmount.toFixed(2)}`
+        });
+      } catch (cfErr) {
+        console.error('[Wallet Controller] Cashfree createOrder error:', cfErr.response?.data || cfErr.message);
+        await WalletTransaction.deleteOne({ gatewayOrderId: orderId, status: 'pending' }).catch(() => {});
+        return res.status(502).json({
+          error: cfErr.response?.data?.message || 'Failed to initiate payment session with Cashfree.'
+        });
+      }
+    }
+
+    // Return order details for Cashfree checkout
     res.json({
       success: true,
       orderId,
+      cfOrderId: cfOrder?.cfOrderId || '',
+      paymentSessionId: cfOrder?.paymentSessionId || '',
+      cashfreeEnv: cfOrder?.environment || (String(process.env.CASHFREE_ENV || '').toLowerCase() === 'sandbox' ? 'sandbox' : 'production'),
+      gateway: 'cashfree',
       amount: numAmount,
       gatewayFee,
       feeRate: isCardOrNetbanking ? '1.9%' : '0%',
@@ -177,7 +203,7 @@ const verifyPayment = async (req, res) => {
       orderId, 
       paymentId, 
       amount, 
-      gateway = 'phonepe',
+      gateway = 'cashfree',
       signature,
       paymentMode = 'UPI'
     } = req.body;
@@ -214,7 +240,11 @@ const verifyPayment = async (req, res) => {
     // Prevent replaying a Shipment escrow transaction into Wallet recharge
     const Shipment = require('../models/Shipment');
     const shipmentTxMatch = await Shipment.findOne({
-      phonepeMerchantTransactionId: { $in: [effectivePaymentId, cleanOrderId].filter(Boolean) }
+      $or: [
+        { cashfreeOrderId: { $in: [effectivePaymentId, cleanOrderId].filter(Boolean) } },
+        { cashfreePaymentId: { $in: [effectivePaymentId, cleanOrderId].filter(Boolean) } },
+        { cashfreeLinkId: { $in: [effectivePaymentId, cleanOrderId].filter(Boolean) } }
+      ]
     }).select('_id').lean();
     if (shipmentTxMatch) {
       return res.status(409).json({ error: 'Shipment payment references cannot be credited to wallet.' });
@@ -261,24 +291,22 @@ const verifyPayment = async (req, res) => {
     const calculatedFee = isCardOrNetbanking ? parseFloat((numAmount * 0.019).toFixed(2)) : 0;
     const calculatedTotal = parseFloat((numAmount + calculatedFee).toFixed(2));
 
-    // 2. Gateway Verification: Never trust client-side claims alone (PhonePe Gateway)
-    const verification = await phonepeService.verifyPaymentWithGateway({
+    // 2. Gateway Verification: Never trust client-side claims alone (Cashfree PG)
+    const verification = await cashfreeService.verifyPaymentWithGateway({
       orderId: orderId || effectivePaymentId,
-      paymentId: effectivePaymentId,
-      expectedAmount: calculatedTotal || numAmount,
-      expectedCurrency: 'INR'
+      expectedAmount: calculatedTotal || numAmount
     });
 
     if (!verification.verified) {
       console.warn(`[Wallet Recharge Security] Payment verification failed for user ${req.user._id}: ${verification.error}`);
       return res.status(400).json({
-        error: verification.error || 'Payment verification failed with PhonePe gateway. Wallet was not credited.'
+        error: verification.error || 'Payment verification failed with Cashfree gateway. Wallet was not credited.'
       });
     }
 
     // 3. Claim pending WalletTransaction atomically (or create unique pending record) BEFORE crediting wallet
     const resolvedOrderId = orderId ? String(orderId).trim() : `ORD_${Date.now()}`;
-    const resolvedGatewayPaymentId = String(verification.payment?.transactionId || effectivePaymentId).trim();
+    const resolvedGatewayPaymentId = String(verification.gatewayPaymentId || effectivePaymentId).trim();
     const rechargeIdempotencyKey = `RECHARGE_${orderId ? resolvedOrderId : resolvedGatewayPaymentId}`;
     let transaction;
     try {
@@ -600,16 +628,56 @@ const withdrawWallet = async (req, res) => {
  */
 const handleWebhook = async (req, res) => {
   try {
-    const xVerify = req.headers['x-verify'];
-    const base64Response = req.body?.response;
-    if (!xVerify || !base64Response || !phonepeService.verifyPhonePeWebhookSignature(base64Response, xVerify)) {
-      console.warn('[Wallet Webhook Security] Missing or invalid signature rejected');
+    const signature = req.headers['x-webhook-signature'];
+    const timestamp = req.headers['x-webhook-timestamp'];
+    const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
+    if (!signature || !timestamp || !cashfreeService.verifyCashfreeWebhookSignature(rawBody, timestamp, signature)) {
+      console.warn('[Wallet Webhook Security] Missing or invalid Cashfree signature rejected');
       return res.status(401).json({ error: 'Invalid webhook signature' });
     }
-    const event = req.body;
-    console.log('[Wallet Webhook] Received gateway notification event:', event?.type || 'payment');
+    const event = req.body || {};
+    const eventType = event?.type || 'PAYMENT_EVENT';
+    console.log('[Wallet Webhook] Verified Cashfree event:', eventType);
 
-    // Return 200 immediately to gateway
+    if (eventType === 'PAYMENT_SUCCESS_WEBHOOK') {
+      const orderId = event?.data?.order?.order_id;
+      const cfPaymentId = event?.data?.payment?.cf_payment_id ? String(event.data.payment.cf_payment_id) : '';
+      const paidAmount = parseFloat(Number(event?.data?.payment?.payment_amount || event?.data?.order?.order_amount || 0).toFixed(2));
+      if (orderId) {
+        const pendingTx = await WalletTransaction.findOne({ gatewayOrderId: orderId, status: 'pending' });
+        if (pendingTx && Number(pendingTx.amount) > 0 && paidAmount >= Number(pendingTx.amount) - 0.05) {
+          const claimed = await WalletTransaction.findOneAndUpdate(
+            { _id: pendingTx._id, status: 'pending' },
+            {
+              $set: {
+                status: 'success',
+                paymentGateway: 'cashfree',
+                gatewayPaymentId: cfPaymentId || `CF_${orderId}`
+              }
+            },
+            { new: true }
+          );
+          if (claimed) {
+            const creditAmt = parseFloat(Number(claimed.amount).toFixed(2));
+            const updatedUser = await User.findOneAndUpdate(
+              { _id: claimed.userId },
+              { $inc: { walletBalance: creditAmt } },
+              { new: true }
+            );
+            if (updatedUser) {
+              const balAfter = parseFloat(Number(updatedUser.walletBalance).toFixed(2));
+              const balBefore = parseFloat((balAfter - creditAmt).toFixed(2));
+              await WalletTransaction.updateOne(
+                { _id: claimed._id },
+                { $set: { balanceBefore: balBefore, balanceAfter: balAfter } }
+              );
+              console.log(`[Wallet Webhook] Credited ₹${creditAmt} to user ${updatedUser._id} for Cashfree order ${orderId}`);
+            }
+          }
+        }
+      }
+    }
+
     res.status(200).json({ status: 'OK' });
   } catch (error) {
     console.error('[Wallet Webhook] Error:', error);
