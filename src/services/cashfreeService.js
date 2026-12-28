@@ -37,6 +37,16 @@ const getHeaders = () => {
   };
 };
 
+const getPrimaryFrontendUrl = () => {
+  const candidates = String(process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((u) => u.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const prodUrl = candidates.find((u) => u.startsWith('https://') && !u.includes('localhost') && !u.includes('127.0.0.1'));
+  if (prodUrl && prodUrl.includes('securekaro.in')) return prodUrl;
+  return 'https://securekaro.in';
+};
+
 const normalizePhone = (phone) => {
   const digits = String(phone || '').replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : '9876543210';
@@ -65,7 +75,7 @@ const createOrder = async ({
     throw new Error('Invalid payment amount.');
   }
 
-  const frontendBase = (process.env.FRONTEND_URL || 'https://securekaro.in').replace(/\/+$/, '');
+  const frontendBase = getPrimaryFrontendUrl();
   const backendBase = (process.env.BACKEND_URL || process.env.API_URL || 'https://api.securekaro.in').replace(/\/+$/, '');
 
   const payload = {
@@ -119,7 +129,7 @@ const createPaymentLink = async ({
   }
 
   const cleanAmount = parseFloat(Number(amount).toFixed(2));
-  const frontendBase = (process.env.FRONTEND_URL || 'https://securekaro.in').replace(/\/+$/, '');
+  const frontendBase = getPrimaryFrontendUrl();
   const backendBase = (process.env.BACKEND_URL || process.env.API_URL || 'https://api.securekaro.in').replace(/\/+$/, '');
 
   const payload = {

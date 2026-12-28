@@ -187,7 +187,7 @@ const ShipmentSchema = new mongoose.Schema({
   },
   returnShippingChargeStatus: {
     type: String,
-    enum: ['Pending', 'Deducted', 'Waived', 'Settled'],
+    enum: ['Pending', 'Deducted', 'Waived', 'Settled', 'Refunded'],
     default: 'Pending'
   },
   returnShippingChargeDeductedFrom: {
