@@ -160,7 +160,7 @@ const fileClaim = async (req, res) => {
 const getClaimByShipmentId = async (req, res) => {
   try {
     const shipmentId = req.params.shipmentId.toUpperCase();
-    const claim = await Claim.findOne({ shipmentId }).populate('filedBy', 'fullName email phone');
+    const claim = await Claim.findOne({ shipmentId }).populate('filedBy', 'fullName role');
 
     if (!claim) {
       return res.status(404).json({ error: 'No dispute claim found for this shipment' });

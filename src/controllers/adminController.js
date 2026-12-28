@@ -395,6 +395,7 @@ const suspendUser = async (req, res) => {
     user.isSuspended = true;
     user.suspendedReason = (reason && reason.trim()) || 'Administrative suspension: Terms violation / Suspicious activity';
     user.suspendedAt = new Date();
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     await logAudit(req, 'SUSPEND_USER', 'User', user._id, {
@@ -654,6 +655,26 @@ const overrideShipmentStatus = async (req, res) => {
       return res.status(404).json({ error: 'Shipment not found' });
     }
 
+    const ALLOWED_OVERRIDE_STATUSES = [
+      'Awaiting Payment',
+      'Pending Pickup',
+      'In Transit',
+      'Out for Delivery',
+      'Delivered',
+      'Undelivered',
+      'Return Requested',
+      'Cancelled',
+      'Refunded',
+      'Released'
+    ];
+    if (!ALLOWED_OVERRIDE_STATUSES.includes(newStatus)) {
+      return res.status(400).json({ error: `Invalid shipment status: ${newStatus}` });
+    }
+    const TERMINAL_STATUSES = ['Released', 'Refunded', 'Returned & Refunded', 'Cancelled'];
+    if (TERMINAL_STATUSES.includes(shipment.status)) {
+      return res.status(409).json({ error: `Cannot override a terminal shipment in '${shipment.status}' status.` });
+    }
+
     const oldStatus = shipment.status;
     shipment.status = newStatus;
 
@@ -668,9 +689,7 @@ const overrideShipmentStatus = async (req, res) => {
     } else if (newStatus === 'In Transit') {
       shipment.escrowStage = Math.max(shipment.escrowStage, 3);
     } else if (newStatus === 'Released') {
-      shipment.escrowStage = 6;
-      shipment.principalDisbursedToSupplier = shipment.amount;
-      shipment.confirmationWindowClosed = true;
+      return res.status(400).json({ error: 'Use Force Release Escrow endpoint to release funds so wallet & ledger stay in sync.' });
     } else if (newStatus === 'Refunded' || newStatus === 'Cancelled') {
       shipment.escrowStage = -2;
     }
@@ -731,6 +750,16 @@ const forceReleaseEscrow = async (req, res) => {
     }
     if (['Refunded', 'Returned & Refunded', 'Cancelled'].includes(shipment.status) || shipment.escrowStage === -2) {
       return res.status(400).json({ error: `Cannot release escrow for shipment in '${shipment.status}' status.` });
+    }
+
+    // Guard against force-releasing paid_offline / unpaid prepaid orders BEFORE mutating shipment state
+    const modeLower = String(shipment.paymentMode || '').toLowerCase();
+    const isDirectOffline = modeLower === 'paid_offline';
+    const hasOnlinePayment = Boolean(shipment.receiverPaymentDone || shipment.cashfreePaymentId || shipment.cashfreeOrderId);
+    if (isDirectOffline || (modeLower !== 'cod' && !hasOnlinePayment)) {
+      return res.status(400).json({
+        error: 'Cannot force-release escrow for a direct offline or unfunded online shipment.'
+      });
     }
 
     const principal = Number(shipment.amount) || 0;
@@ -1636,7 +1665,7 @@ const convertToCSV = (items, fields) => {
       if (val instanceof Date) val = val.toISOString();
       if (typeof val === 'object') val = JSON.stringify(val);
       let strVal = String(val);
-      if (/^[=+\-@\t\r]/.test(strVal)) {
+      if (/^\s*[=+\-@]|[\t\r\n]/.test(strVal)) {
         strVal = `'${strVal}`;
       }
       val = strVal.replace(/"/g, '""');
@@ -3825,10 +3854,6 @@ const getSupportTickets = async (req, res) => {
   try {
     if (!requireAdminSubRole(req, res, ['super_admin', 'operations_admin', 'support_admin'])) return;
 
-    if (!mongoose.isValidObjectId(req.params.id)) {
-      return res.status(400).json({ error: 'Invalid ticket ID' });
-    }
-
     const { status } = req.query;
     const filter = {};
     if (status && status !== 'all' && ['Open', 'In Progress', 'Resolved', 'Closed'].includes(status)) {
@@ -3921,14 +3946,20 @@ const updateSupportTicket = async (req, res) => {
 
 const getBankRefundPayouts = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'])) return;
     const statusFilter = req.query.status || 'all';
     const query = { walletType: 'bank_refund_payout' };
     if (statusFilter !== 'all') query.status = statusFilter;
-    const payouts = await WalletTransaction.find(query)
+    const rawPayouts = await WalletTransaction.find(query)
       .populate('userId', 'fullName phone bankDetails')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
+    const payouts = rawPayouts.map((p) => (
+      p.userId?.bankDetails
+        ? { ...p, userId: { ...p.userId, bankDetails: maskBankDetails(p.userId.bankDetails) } }
+        : p
+    ));
     res.json({ payouts });
   } catch (err) {
     console.error('[Admin getBankRefundPayouts]:', err);
@@ -3938,6 +3969,7 @@ const getBankRefundPayouts = async (req, res) => {
 
 const processBankRefundPayout = async (req, res) => {
   try {
+    if (!requireAdminSubRole(req, res, ['super_admin', 'finance_admin'])) return;
     const { id } = req.params;
     const { action, utrNumber, notes } = req.body || {};
     if (!['approve', 'fail'].includes(action)) {

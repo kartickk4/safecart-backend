@@ -262,15 +262,16 @@ const ensurePickupLocation = async (senderUser, shipment) => {
           return best.pickup_location;
         }
 
-        // No matching seller address found — log a clear warning instead of silently using owner's address
-        console.error(`[SHIPROCKET PICKUP FALLBACK] ⚠️ No seller match found for pincode=${fbPincode}, phone=${fbPhone}. Available locations: ${fallbackAddresses.map(a => `${a.pickup_location}(${a.pin_code})`).join(', ')}. Registration error: ${errMsg}`);
-        // Last resort: return owner's first location (may be wrong — will surface in logs)
-        return fallbackAddresses[0].pickup_location || 'Home';
+        // Never silently fall back to the platform owner's pickup address — abort so courier doesn't go to the wrong warehouse
+        const available = fallbackAddresses.map(a => `${a.pickup_location}(${a.pin_code})`).join(', ');
+        console.error(`[SHIPROCKET PICKUP FALLBACK] ⚠️ No seller match found for pincode=${fbPincode}, phone=${fbPhone}. Available locations: ${available}. Registration error: ${errMsg}`);
+        throw new Error(`Could not register or match seller pickup address (pincode ${fbPincode}) in Shiprocket: ${errMsg}`);
       }
     } catch (innerErr) {
-      console.error('[SHIPROCKET PICKUP FALLBACK] Could not fetch pickup locations:', innerErr.message);
+      console.error('[SHIPROCKET PICKUP FALLBACK] Error:', innerErr.message);
+      throw innerErr;
     }
-    return 'Home';
+    throw new Error(`Could not register seller pickup address in Shiprocket: ${errMsg}`);
   }
 };
 

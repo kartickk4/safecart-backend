@@ -522,12 +522,14 @@ const createShipment = async (req, res) => {
       serverMatchedCodCharge = Number(matchedQuote?.codCharge) || 0;
       // Always prefer server-calculated quote rate; enforce minimum floor so client cannot tamper fees down to ₹1
       const MIN_SERVER_RATE = 35;
-      const clientRate = Number(req.body.deliveryCharge) || Number(req.body.freightCharge) || 0;
+      if (!matchedQuote && allCarrierQuotes.length === 0) {
+        return res.status(400).json({
+          error: 'Could not calculate a verified shipping rate for this route. Please check pickup/delivery pincodes and parcel weight.'
+        });
+      }
       selectedCarrierRate = matchedQuote
         ? Math.max(MIN_SERVER_RATE, Number(matchedQuote.exactRate ?? matchedQuote.price) || MIN_SERVER_RATE)
-        : allCarrierQuotes.length > 0
-          ? Math.max(MIN_SERVER_RATE, Number(allCarrierQuotes[0].exactRate ?? allCarrierQuotes[0].price) || MIN_SERVER_RATE, clientRate || 0)
-          : Math.max(MIN_SERVER_RATE, clientRate || 40);
+        : Math.max(MIN_SERVER_RATE, Number(allCarrierQuotes[0].exactRate ?? allCarrierQuotes[0].price) || MIN_SERVER_RATE);
       console.log(`[CARRIER] Manual selection (server-verified): ${assignedCarrierSlug} (${assignedCarrierName}) @ ₹${selectedCarrierRate}`);
     } else if (senderPincodeForRate && receiverPincodeForRate) {
       if (allCarrierQuotes.length > 0) {
@@ -1359,9 +1361,9 @@ const quoteCodFees = async (req, res) => {
     }
 
     const isShadowfax = /shadowfax/i.test(matchedCarrier?.name || matchedCarrier?.slug || carrierSlug || '');
-    const codCharge = (bodyCodCharge !== undefined && !isNaN(Number(bodyCodCharge)) && Number(bodyCodCharge) >= 0)
-      ? Number(bodyCodCharge)
-      : (matchedCarrier && matchedCarrier.codCharge !== undefined ? Number(matchedCarrier.codCharge) : (isShadowfax ? 0 : 45));
+    const codCharge = (matchedCarrier && matchedCarrier.codCharge !== undefined)
+      ? Number(matchedCarrier.codCharge)
+      : (isShadowfax ? 0 : 45);
 
     const totalCharge = matchedCarrier ? Math.round(matchedCarrier.price) : Math.round(deliveryCharge + codCharge);
     deliveryCharge = matchedCarrier?.freightCharge !== undefined
@@ -1438,6 +1440,11 @@ const fundShipment = async (req, res) => {
         const linkDetails = await cashfreeService.getPaymentStatus(targetId);
         if (!linkDetails?.paid) {
           return res.status(400).json({ error: 'Payment has not been confirmed by Cashfree gateway yet.' });
+        }
+        const expectedAmt = parseFloat(Number(shipment.amount || shipment.escrowAmount || 0).toFixed(2));
+        const paidAmt = parseFloat(Number(linkDetails.amount || 0).toFixed(2));
+        if (expectedAmt > 0 && (paidAmt <= 0 || Math.abs(paidAmt - expectedAmt) > 0.1)) {
+          return res.status(400).json({ error: 'Paid amount does not match shipment order amount.' });
         }
       } catch (cfErr) {
         console.error('[Fund Shipment] Cashfree verification error:', cfErr.message);
@@ -1681,6 +1688,31 @@ const publicPayShipment = async (req, res) => {
 const processedCashfreeEventIds = new Map();
 const CASHFREE_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
+const claimCashfreeEvent = async (eventId) => {
+  if (!eventId) return false;
+  try {
+    const { redisClient } = require('../config/redis');
+    if (redisClient && redisClient.status === 'ready') {
+      const ok = await redisClient.set(`webhook:cashfree:${eventId}`, '1', 'EX', 86400, 'NX');
+      if (ok !== 'OK') return false;
+    }
+  } catch (err) {
+    console.warn('[Redis Idempotency Claim Error]:', err.message);
+  }
+  const ts = processedCashfreeEventIds.get(eventId);
+  if (ts && Date.now() - ts <= CASHFREE_IDEMPOTENCY_TTL_MS) {
+    return false;
+  }
+  processedCashfreeEventIds.set(eventId, Date.now());
+  if (processedCashfreeEventIds.size > 20000) {
+    const cutoff = Date.now() - CASHFREE_IDEMPOTENCY_TTL_MS;
+    for (const [id, entryTs] of processedCashfreeEventIds.entries()) {
+      if (entryTs < cutoff) processedCashfreeEventIds.delete(id);
+    }
+  }
+  return true;
+};
+
 const isCashfreeEventProcessed = async (eventId) => {
   if (!eventId) return false;
   try {
@@ -1742,6 +1774,18 @@ const paymentWebhookHandler = async (req, res) => {
     if (!['PAYMENT_SUCCESS_WEBHOOK', 'PAYMENT_LINK_EVENT'].includes(eventType)) {
       return res.status(200).json({ status: 'OK', note: `Ignored event ${eventType}` });
     }
+    if (eventType === 'PAYMENT_LINK_EVENT') {
+      const linkStatus = String(event?.data?.link?.link_status || '').toUpperCase();
+      if (linkStatus !== 'PAID') {
+        return res.status(200).json({ status: 'OK', note: `Ignored link status ${linkStatus}` });
+      }
+    }
+    if (eventType === 'PAYMENT_SUCCESS_WEBHOOK') {
+      const payStatus = String(event?.data?.payment?.payment_status || '').toUpperCase();
+      if (payStatus && payStatus !== 'SUCCESS') {
+        return res.status(200).json({ status: 'OK', note: `Ignored payment status ${payStatus}` });
+      }
+    }
 
     const orderId = event?.data?.order?.order_id || event?.data?.link?.link_id || '';
     const cfPaymentId = String(event?.data?.payment?.cf_payment_id || event?.data?.link?.cf_link_id || orderId || '').trim();
@@ -1769,7 +1813,10 @@ const paymentWebhookHandler = async (req, res) => {
         return res.status(400).json({ error: 'Payment amount mismatch' });
       }
 
-      await markCashfreeEventProcessed(cfPaymentId);
+      const claimed = await claimCashfreeEvent(cfPaymentId);
+      if (!claimed) {
+        return res.status(200).json({ status: 'OK', note: 'Event already claimed' });
+      }
 
       if (!shipment.receiverPaymentDone) {
         shipment.cashfreePaymentId = cfPaymentId;
@@ -1787,7 +1834,7 @@ const paymentWebhookHandler = async (req, res) => {
     return res.status(200).json({ status: 'OK' });
   } catch (error) {
     console.error('[Shipment Payment Webhook] Error:', error);
-    res.status(200).json({ status: 'OK' });
+    return res.status(500).json({ error: 'Webhook processing failed' });
   }
 };
 
@@ -1843,13 +1890,24 @@ const dispatchShipment = async (req, res) => {
     shipment.trackingSubmitted = true;
     shipment.trackingSubmittedAt = new Date();
 
+    // Check if receiver payment is done BEFORE mutating status or escrowStage
+    const isPaymentDone =
+      shipment.paymentMode === 'paid_offline' ||
+      shipment.paymentMode === 'cod' ||
+      Boolean(shipment.receiverPaymentDone) ||
+      shipment.escrowStage >= 2;
+
+    if (!isPaymentDone && shipment.status === 'Awaiting Payment') {
+      return res.status(400).json({
+        error: 'Cannot dispatch an unpaid online-escrow shipment before receiver payment is confirmed.'
+      });
+    }
+
     if (shipment.status === 'Pending Pickup' || shipment.status === 'Awaiting Payment') {
       shipment.status = 'In Transit';
       shipment.escrowStage = 4;
     }
 
-    // Check if receiver payment is done
-    const isPaymentDone = shipment.escrowStage >= 2 || shipment.status !== 'Awaiting Payment' || shipment.receiverPaymentDone;
     if (isPaymentDone) {
       shipment.receiverPaymentDone = true;
       if (!shipment.receiverPaidAt) shipment.receiverPaidAt = new Date();

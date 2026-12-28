@@ -879,13 +879,11 @@ const verifyPhoneOtp = async (req, res) => {
     }
 
     const inputOtp = String(otp).trim();
-    let isMatch = (validOtp.otp === inputOtp);
-    if (!isMatch) {
-      try {
-        isMatch = await bcrypt.compare(inputOtp, validOtp.otp);
-      } catch (_) {
-        isMatch = false;
-      }
+    let isMatch = false;
+    try {
+      isMatch = await bcrypt.compare(inputOtp, validOtp.otp);
+    } catch (_) {
+      isMatch = false;
     }
 
     if (!isMatch) {
@@ -904,7 +902,7 @@ const verifyPhoneOtp = async (req, res) => {
       const oldPhoneToken = jwt.sign(
         { id: req.user._id.toString(), purpose: 'old_phone_verified' },
         JWT_SECRET,
-        { expiresIn: '10m' }
+        { expiresIn: '10m', algorithm: 'HS256', issuer: 'securekaro-api', audience: 'securekaro-app' }
       );
       return res.json({
         message: 'Current mobile number verified! Please proceed to enter and verify your new mobile number.',
@@ -919,7 +917,11 @@ const verifyPhoneOtp = async (req, res) => {
       const { oldPhoneToken } = req.body;
       if (oldPhoneToken) {
         try {
-          const decodedStep1 = jwt.verify(String(oldPhoneToken), JWT_SECRET);
+          const decodedStep1 = jwt.verify(String(oldPhoneToken), JWT_SECRET, {
+            algorithms: ['HS256'],
+            issuer: 'securekaro-api',
+            audience: 'securekaro-app'
+          });
           if (decodedStep1.id !== req.user._id.toString() || decodedStep1.purpose !== 'old_phone_verified') {
             return res.status(403).json({ error: 'Invalid old phone verification token.' });
           }
@@ -1132,13 +1134,11 @@ const verifyEmailOtp = async (req, res) => {
     }
 
     const inputOtp = String(otp).trim();
-    let isMatch = (validOtp.otp === inputOtp);
-    if (!isMatch) {
-      try {
-        isMatch = await bcrypt.compare(inputOtp, validOtp.otp);
-      } catch (_) {
-        isMatch = false;
-      }
+    let isMatch = false;
+    try {
+      isMatch = await bcrypt.compare(inputOtp, validOtp.otp);
+    } catch (_) {
+      isMatch = false;
     }
 
     if (!isMatch) {
@@ -1533,6 +1533,7 @@ const confirmPasswordChange = async (req, res) => {
     }
 
     res.clearCookie('securekaro_token');
+    res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'none' });
     return res.json({
       success: true,
       message: 'Password updated successfully! All previous sessions have been signed out for security. Please sign in with your new password.'

@@ -162,7 +162,7 @@ const getTrackingByAwb = async (req, res) => {
  */
 function isAuthorizedCarrierWebhook(req, { billing = false } = {}) {
   const configuredSecret = billing
-    ? (process.env.CARRIER_BILLING_WEBHOOK_SECRET || process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN)
+    ? process.env.CARRIER_BILLING_WEBHOOK_SECRET
     : (process.env.CARRIER_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_TOKEN);
   if (!configuredSecret) return false;
   const authHeader = String(req.headers.authorization || '').trim();
@@ -328,11 +328,37 @@ const handleWebhook = async (req, res) => {
       const extraDebit = parseFloat(Number(rawBillingAmount).toFixed(2));
       const reportedWeight = parseFloat(req.body?.applied_weight || req.body?.billed_weight || req.body?.actual_weight || 0);
       const externalTxnId = req.body?.transaction_id || req.body?.txn_id || req.body?.invoice_id || `WH_TRACK_${awbCode}_${extraDebit}`;
-      const existingTx = await WalletTransaction.findOne({
-        gatewayPaymentId: externalTxnId,
-        status: 'success'
-      });
-      if (!existingTx) {
+      const idempotencyKey = `carrier_debit_${externalTxnId}`;
+      let claimedTx = null;
+      try {
+        claimedTx = await WalletTransaction.create({
+          userId: shipment.senderId,
+          type: 'debit',
+          amount: extraDebit,
+          source: 'weight_discrepancy',
+          description: `Courier weight adjustment debit for AWB ${awbCode} (${shipment.shipmentId})`,
+          paymentGateway: 'system',
+          gatewayPaymentId: externalTxnId,
+          idempotencyKey,
+          balanceBefore: 0,
+          balanceAfter: 0,
+          status: 'processing',
+          metadata: {
+            shipmentId: shipment.shipmentId,
+            awbCode,
+            extraDebit,
+            reportedWeight,
+            declaredWeight: shipment.parcelWeight
+          }
+        });
+      } catch (dupErr) {
+        if (dupErr?.code === 11000) {
+          claimedTx = null;
+        } else {
+          throw dupErr;
+        }
+      }
+      if (claimedTx) {
         const updatedSeller = await User.findOneAndUpdate(
           { _id: shipment.senderId },
           { $inc: { walletBalance: -extraDebit } },
@@ -341,25 +367,10 @@ const handleWebhook = async (req, res) => {
         if (updatedSeller) {
           const balAfter = parseFloat((Number(updatedSeller.walletBalance) || 0).toFixed(2));
           const balBefore = parseFloat((balAfter + extraDebit).toFixed(2));
-
-          await recordTransaction({
-            userId: updatedSeller._id,
-            type: 'debit',
-            amount: extraDebit,
-            source: 'weight_discrepancy',
-            description: `Courier weight adjustment debit for AWB ${awbCode} (${shipment.shipmentId})`,
-            paymentGateway: 'system',
-            gatewayPaymentId: externalTxnId,
-            balanceBefore: balBefore,
-            balanceAfter: balAfter,
-            metadata: {
-              shipmentId: shipment.shipmentId,
-              awbCode,
-              extraDebit,
-              reportedWeight,
-              declaredWeight: shipment.parcelWeight
-            }
-          });
+          await WalletTransaction.updateOne(
+            { _id: claimedTx._id },
+            { $set: { balanceBefore: balBefore, balanceAfter: balAfter, status: 'success' } }
+          );
 
           shipment.weightDiscrepancyCharge = parseFloat(((shipment.weightDiscrepancyCharge || 0) + extraDebit).toFixed(2));
           if (reportedWeight > 0) shipment.courierReportedWeightKg = reportedWeight;
@@ -480,14 +491,38 @@ const handleBillingWebhook = async (req, res) => {
       return res.status(404).json({ error: 'Seller not found for this shipment' });
     }
 
-    // Idempotency: check if this exact transaction was already debited
+    // Atomic idempotency claim BEFORE wallet debit so concurrent deliveries cannot double-debit
     const externalTxnId = req.body?.transaction_id || req.body?.txn_id || req.body?.invoice_id || `${awbCode}_${source}_${exactAmount}`;
-    const existingTx = await WalletTransaction.findOne({
-      gatewayPaymentId: externalTxnId,
-      status: 'success'
-    });
-    if (existingTx) {
-      return res.status(200).json({ message: 'Acknowledged: billing debit already processed', alreadyProcessed: true });
+    const idempotencyKey = `carrier_debit_${externalTxnId}`;
+    let claimedTx;
+    try {
+      claimedTx = await WalletTransaction.create({
+        userId: seller._id,
+        type: 'debit',
+        amount: exactAmount,
+        source,
+        description: `${source === 'weight_discrepancy' ? 'Weight discrepancy charge' : source === 'rto_freight' ? 'RTO return freight' : 'Courier billing adjustment'} for AWB ${awbCode} (${shipment.shipmentId})`,
+        paymentGateway: 'system',
+        gatewayPaymentId: externalTxnId,
+        idempotencyKey,
+        balanceBefore: 0,
+        balanceAfter: 0,
+        status: 'processing',
+        metadata: {
+          shipmentId: shipment.shipmentId,
+          awbCode,
+          carrier: req.params.carrier || shipment.carrierSlug,
+          chargedAmount: exactAmount,
+          reportedWeight,
+          declaredWeight: shipment.parcelWeight,
+          timestamp: new Date().toISOString()
+        }
+      });
+    } catch (dupErr) {
+      if (dupErr?.code === 11000) {
+        return res.status(200).json({ message: 'Acknowledged: billing debit already processed', alreadyProcessed: true });
+      }
+      throw dupErr;
     }
 
     // Atomic debit from seller's wallet
@@ -499,27 +534,10 @@ const handleBillingWebhook = async (req, res) => {
     const balAfter = parseFloat((Number(updatedSeller?.walletBalance) || 0).toFixed(2));
     const balBefore = parseFloat((balAfter + exactAmount).toFixed(2));
 
-    // Record audited ledger transaction
-    await recordTransaction({
-      userId: seller._id,
-      type: 'debit',
-      amount: exactAmount,
-      source,
-      description: `${source === 'weight_discrepancy' ? 'Weight discrepancy charge' : source === 'rto_freight' ? 'RTO return freight' : 'Courier billing adjustment'} for AWB ${awbCode} (${shipment.shipmentId})`,
-      paymentGateway: 'system',
-      gatewayPaymentId: externalTxnId,
-      balanceBefore: balBefore,
-      balanceAfter: balAfter,
-      metadata: {
-        shipmentId: shipment.shipmentId,
-        awbCode,
-        carrier: req.params.carrier || shipment.carrierSlug,
-        chargedAmount: exactAmount,
-        reportedWeight,
-        declaredWeight: shipment.parcelWeight,
-        timestamp: new Date().toISOString()
-      }
-    });
+    await WalletTransaction.updateOne(
+      { _id: claimedTx._id },
+      { $set: { balanceBefore: balBefore, balanceAfter: balAfter, status: 'success' } }
+    );
 
     // Update shipment model
     if (source === 'weight_discrepancy') {

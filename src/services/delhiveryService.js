@@ -289,10 +289,15 @@ const ensureDelhiveryWarehouse = async (senderUser, shipment) => {
     registeredWarehouses.add(warehouseName);
     console.log(`✅ [Delhivery Warehouse]: Registered seller pickup warehouse in Delhivery HQ: ${warehouseName} (${sellerAddress}, Pin: ${sellerPincode})`);
     return warehouseName;
-  } catch {
-    // If warehouse already exists, Delhivery returns 400 with 'already exists' - reuse it
-    registeredWarehouses.add(warehouseName);
-    return warehouseName;
+  } catch (err) {
+    // Only reuse/cache when Delhivery explicitly reports the warehouse already exists
+    const errText = JSON.stringify(err?.response?.data || err?.message || '').toLowerCase();
+    if (err?.response?.status === 400 && errText.includes('already exist')) {
+      registeredWarehouses.add(warehouseName);
+      return warehouseName;
+    }
+    console.warn(`⚠️ [Delhivery Warehouse]: Registration failed for ${warehouseName}:`, err?.response?.data || err?.message);
+    throw err;
   }
 };
 

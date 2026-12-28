@@ -486,10 +486,24 @@ async function createOrderInNimbusPost(shipment, senderUser = null, courierCompa
       };
     }
   } catch (err) {
-    console.warn('[NimbusPost Order Creation Error]:', err.response?.data?.message || err.message);
+    const errMsg = err.response?.data?.message || err.message;
+    console.warn('[NimbusPost Order Creation Error]:', errMsg);
+    if (process.env.NODE_ENV === 'production' || process.env.ENABLE_NIMBUS_SIMULATION !== 'true') {
+      return {
+        success: false,
+        error: errMsg || 'NimbusPost order creation failed'
+      };
+    }
   }
 
-  // Graceful fallback
+  if (process.env.NODE_ENV === 'production' || process.env.ENABLE_NIMBUS_SIMULATION !== 'true') {
+    return {
+      success: false,
+      error: 'NimbusPost order creation failed without an order response.'
+    };
+  }
+
+  // Explicit opt-in simulation fallback (non-production only)
   return {
     success: true,
     isSimulation: true,

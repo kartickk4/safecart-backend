@@ -68,7 +68,7 @@ app.use(compression());
 // 0. Request Correlation ID Middleware (X-Request-ID)
 app.use((req, res, next) => {
   const incomingId = req.headers['x-request-id'];
-  const requestId = (typeof incomingId === 'string' && incomingId.trim().length > 0)
+  const requestId = (typeof incomingId === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(incomingId.trim()))
     ? incomingId.trim()
     : (crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex'));
   
@@ -244,6 +244,7 @@ app.use((req, res, next) => {
   const p = req.path || '';
   if (
     p === '/api/v1/shipments/webhook/payment' ||
+    p === '/api/v1/wallet/webhook' ||
     p.startsWith('/api/v1/whatsapp/webhook') ||
     p.startsWith('/api/v1/webhooks')
   ) {
@@ -281,6 +282,7 @@ app.use((req, res, next) => {
     p === '/health' ||
     p === '/api/v1/health' ||
     p === '/api/v1/shipments/webhook/payment' ||
+    p === '/api/v1/wallet/webhook' ||
     p.startsWith('/api/v1/whatsapp/webhook')
   ) {
     return next();
@@ -316,6 +318,7 @@ const shouldSkipRateLimit = (req) => {
     p === '/api/v1/health' ||
     p === '/api/v1/network-info' ||
     p === '/api/v1/shipments/webhook/payment' ||
+    p === '/api/v1/wallet/webhook' ||
     p.startsWith('/api/v1/whatsapp/webhook')
   ) {
     return true;

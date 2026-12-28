@@ -645,7 +645,8 @@ const handleWebhook = async (req, res) => {
       const paidAmount = parseFloat(Number(event?.data?.payment?.payment_amount || event?.data?.order?.order_amount || 0).toFixed(2));
       if (orderId) {
         const pendingTx = await WalletTransaction.findOne({ gatewayOrderId: orderId, status: 'pending' });
-        if (pendingTx && Number(pendingTx.amount) > 0 && paidAmount >= Number(pendingTx.amount) - 0.05) {
+        const expectedPaid = Number(pendingTx?.metadata?.totalPaid || pendingTx?.amount || 0);
+        if (pendingTx && Number(pendingTx.amount) > 0 && expectedPaid > 0 && paidAmount >= expectedPaid - 0.05) {
           const claimed = await WalletTransaction.findOneAndUpdate(
             { _id: pendingTx._id, status: 'pending' },
             {

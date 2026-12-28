@@ -167,6 +167,16 @@ const releaseEscrow = async (shipmentId, receiverId) => {
     throw new Error('Order payment is locked due to an active dispute claim');
   }
 
+  const isDeliveredOrWindowOpen = shipment.status === 'Delivered' || Number(shipment.escrowStage) >= 5;
+  if (!isDeliveredOrWindowOpen) {
+    throw new Error('Order payment can only be released after delivery is confirmed');
+  }
+
+  const isDirectMode = isDirectSellerSettledMode(shipment);
+  if (!isDirectMode && shipment.paymentMode !== 'cod' && !shipment.receiverPaymentDone) {
+    throw new Error('Cannot release escrow before buyer payment is confirmed');
+  }
+
   // Calculate days held
   const createdDate = shipment.createdAt ? new Date(shipment.createdAt) : new Date();
   const daysHeld = Math.max(1, Math.ceil((Date.now() - createdDate.getTime()) / (1000 * 60 * 60 * 24)));
@@ -271,12 +281,18 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   const withdrawableDate = (isCod && shipment.codSettlementSpeed !== 'express')
     ? new Date(releasedAt.getTime() + 5 * 24 * 60 * 60 * 1000)
     : releasedAt;
+  const releaseFilter = {
+    _id: shipment._id,
+    escrowStage: { $nin: [6, -1, -2] },
+    status: { $nin: ['Released', 'Cancelled', 'Refunded', 'Returned & Refunded'] },
+    $or: [{ status: 'Delivered' }, { escrowStage: { $gte: 5 } }]
+  };
+  if (!isPaidOffline && !isCod) {
+    releaseFilter.receiverPaymentDone = true;
+  }
+
   const atomicReleased = await Shipment.findOneAndUpdate(
-    {
-      _id: shipment._id,
-      escrowStage: { $nin: [6, -1, -2] },
-      status: { $nin: ['Released', 'Cancelled', 'Refunded', 'Returned & Refunded'] }
-    },
+    releaseFilter,
     {
       $set: {
         status: 'Released',
@@ -303,6 +319,19 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   );
 
   if (!atomicReleased) {
+    // Roll back any pending RTO claims so debt is never lost on a concurrent/failed release
+    if (recoveredRtoShipments.length > 0) {
+      await Shipment.updateMany(
+        {
+          shipmentId: { $in: recoveredRtoShipments.map((r) => r.shipmentId) },
+          rtoSettlementRecoveredInShipmentId: shipment.shipmentId
+        },
+        {
+          $set: { rtoSettlementPending: true, courierChargeStatus: 'Pending' },
+          $unset: { rtoSettlementDeductedAt: '', rtoSettlementRecoveredInShipmentId: '' }
+        }
+      ).catch((rbErr) => console.error('[RTO ROLLBACK ERROR]:', rbErr.message));
+    }
     throw new Error('Order payment has already been released or locked.');
   }
   shipment.status = atomicReleased.status;
@@ -1569,6 +1598,9 @@ const confirmReturnReceivedEscrow = async (shipmentId, callerId = null) => {
   // the old defective item back. The buyer DOES NOT get refunded — the sale is complete
   // and the escrow payment is released to the SUPPLIER.
   if (shipment.returnType === 'replacement') {
+    if (!shipment.replacementItemDispatched) {
+      throw new Error('Cannot release replacement escrow before the replacement item has been dispatched.');
+    }
     const feeCalc = calculateServiceFee(shipment.amount); // fee = 0, escrow is free
     const serviceFee = feeCalc.fee; // 0
     const netPayout = Math.max(0, parseFloat((shipment.amount - serviceFee).toFixed(2))); // full amount
@@ -2362,8 +2394,6 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
   if (shipment.status !== 'Return Requested') {
     throw new Error(`Cannot respond to discount offer when shipment is in '${shipment.status}' state.`);
   }
-  shipment.returnType = 'partial_discount';
-
   if (!shipment.discountOfferedAmount || shipment.discountOfferedAmount <= 0) {
     throw new Error('No discount offer found to respond to');
   }
@@ -2378,14 +2408,14 @@ const respondToDiscount = async (shipmentId, responderId, accepted, isSupplier =
   // Identity Verification:
   if (!isSupplier) {
     if (responderId) {
+      const { isOwnerAdmin } = require('../middleware/auth');
       const responder = await User.findById(responderId);
-      const userPhone = responder ? (responder.phone || '').replace(/\D/g, '').slice(-10) : '';
+      const userPhone = responder?.isPhoneVerified ? (responder.phone || '').replace(/\D/g, '').slice(-10) : '';
       const shipmentReceiverPhone = (shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
       const isAuthorizedBuyer = responder && (
-        responder.role === 'Admin' ||
+        isOwnerAdmin(responder) ||
         (shipment.receiverId && String(shipment.receiverId) === String(responder._id)) ||
-        (userPhone && shipmentReceiverPhone && userPhone === shipmentReceiverPhone) ||
-        (shipment.receiverPhone && responder.phone && shipment.receiverPhone === responder.phone)
+        (userPhone && shipmentReceiverPhone && userPhone === shipmentReceiverPhone)
       );
 
       if (!isAuthorizedBuyer) {

@@ -264,6 +264,12 @@ const verifyCashfreeWebhookSignature = (rawBody, timestamp, signature) => {
   const { webhookSecret } = getCredentials();
   if (!webhookSecret || !timestamp || !signature) return false;
 
+  // Enforce timestamp freshness window (10 min skew) to block stale replays
+  const tsNum = Number(timestamp);
+  if (!Number.isFinite(tsNum) || tsNum <= 0) return false;
+  const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
+  if (Math.abs(Date.now() - tsMs) > 10 * 60 * 1000) return false;
+
   const payload = `${timestamp}${typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody)}`;
   const expected = crypto
     .createHmac('sha256', webhookSecret)

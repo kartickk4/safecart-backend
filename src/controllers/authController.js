@@ -428,10 +428,11 @@ const login = async (req, res) => {
       });
     }
 
-    // Demo account shortcut: ensure dedicated non-admin demo user exists with its fixed evaluator password
+    // Demo account shortcut: strictly gated by ENABLE_DEMO_LOGIN=true and non-empty DEMO_ACCOUNT_PASSWORD
     const DEMO_ACCOUNT_EMAIL = 'demo@securekaro.in';
-    const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || 'Demo@SecureKaro2026';
-    if (!isPhone && normalizedEmail === DEMO_ACCOUNT_EMAIL && password === DEMO_ACCOUNT_PASSWORD) {
+    const DEMO_LOGIN_ENABLED = process.env.ENABLE_DEMO_LOGIN === 'true';
+    const envDemoPassword = String(process.env.DEMO_ACCOUNT_PASSWORD || '');
+    if (DEMO_LOGIN_ENABLED && envDemoPassword.length >= 8 && !isPhone && normalizedEmail === DEMO_ACCOUNT_EMAIL && password === envDemoPassword) {
       const demoUser = await ensureDemoAccount();
       _ipLockout?.recordSuccess(req);
       const accessToken = generateAccessToken(demoUser);
@@ -1757,6 +1758,9 @@ const DEMO_ACCOUNT_EMAIL = 'demo@securekaro.in';
 const DEMO_ACCOUNT_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || '';
 
 const ensureDemoAccount = async () => {
+  if (process.env.ENABLE_DEMO_LOGIN !== 'true' || !DEMO_ACCOUNT_PASSWORD || DEMO_ACCOUNT_PASSWORD.length < 8) {
+    throw new Error('Demo login is disabled or DEMO_ACCOUNT_PASSWORD is not securely configured.');
+  }
   let user = await User.findOne({ email: DEMO_ACCOUNT_EMAIL, role: 'Supplier' }).select('+passwordHash');
   const expectedHash = await bcrypt.hash(DEMO_ACCOUNT_PASSWORD, 10);
 

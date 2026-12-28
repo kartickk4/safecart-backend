@@ -55,15 +55,18 @@ test('checkCoolingPeriod enforces 2-hour freeze after payoutDetailsUpdatedAt', (
   assert.equal(unlockedResult.locked, false);
 });
 
-test('verifyCashfreeWebhookSignature validates HMAC-SHA256 base64 signature with timingSafeEqual', () => {
+test('verifyCashfreeWebhookSignature validates HMAC-SHA256 base64 signature with timingSafeEqual and freshness', () => {
   const secret = process.env.CASHFREE_WEBHOOK_SECRET;
-  const timestamp = '1700000000';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const staleTimestamp = '1700000000';
   const rawBody = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: 'ORD_1' } } });
   const validSig = crypto.createHmac('sha256', secret).update(`${timestamp}${rawBody}`).digest('base64');
+  const staleSig = crypto.createHmac('sha256', secret).update(`${staleTimestamp}${rawBody}`).digest('base64');
 
   assert.equal(verifyCashfreeWebhookSignature(rawBody, timestamp, validSig), true);
   assert.equal(verifyCashfreeWebhookSignature(rawBody, timestamp, 'AAAA' + validSig.slice(4)), false);
-  assert.equal(verifyCashfreeWebhookSignature(rawBody, '1700000001', validSig), false);
+  assert.equal(verifyCashfreeWebhookSignature(rawBody, String(Number(timestamp) + 1), validSig), false);
+  assert.equal(verifyCashfreeWebhookSignature(rawBody, staleTimestamp, staleSig), false);
 });
 
 test('Otp and User schemas support password_change_link and hidden token fields', () => {
