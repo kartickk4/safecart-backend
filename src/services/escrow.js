@@ -142,7 +142,7 @@ const isDirectSellerSettledMode = (shipment) => {
   if (!shipment) return true;
   if (shipment.paymentMode === 'paid_offline') return true;
   if (shipment.paymentMode === 'cod') return false;
-  const hasGatewayPayment = Boolean(shipment.youpiPaymentId) || shipment.courierChargeDeductedFrom === 'escrow_settlement';
+  const hasGatewayPayment = Boolean(shipment.cashfreePaymentId || shipment.cashfreeOrderId) || shipment.courierChargeDeductedFrom === 'escrow_settlement';
   return !hasGatewayPayment;
 };
 

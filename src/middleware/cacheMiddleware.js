@@ -22,8 +22,6 @@ const STRICT_NO_CACHE_PATTERNS = [
   /\/wallet\//,
   /\/api\/v[0-9]+\/claims/,
   /\/claims\//,
-  /\/api\/v[0-9]+\/youpi/,
-  /\/youpi\//,
   /\/webhook\//,
   /\/pay\//,
   /\/fund/,

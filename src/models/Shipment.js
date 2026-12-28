@@ -93,19 +93,6 @@ const ShipmentSchema = new mongoose.Schema({
     default: ""
   },
 
-  // Payment Confirmation Tracking Fields
-  youpiPaymentId: {
-    type: String,
-    default: null
-  },
-  youpiPaymentConfirmed: {
-    type: Boolean,
-    default: false
-  },
-  youpiConfirmedAt: {
-    type: Date,
-    default: null
-  },
   payoutTransferMode: {
     type: String,
     enum: ['IMPS', 'UPI', 'NEFT', 'RTGS', ''],
@@ -944,9 +931,9 @@ ShipmentSchema.index({ inboxQrToken: 1 }, { sparse: true });
 // Covers: Shipment.find({ senderId, status: 'Undelivered', rtoSettlementPending: true })
 ShipmentSchema.index({ senderId: 1, status: 1, rtoSettlementPending: 1 });
 
-// SPARSE — YouPI payment ID for payment gateway webhooks.
-// Covers: Shipment.findOne({ youpiPaymentId })
-ShipmentSchema.index({ youpiPaymentId: 1 }, { sparse: true });
+// SPARSE — Cashfree payment ID for payment gateway webhooks.
+// Covers: Shipment.findOne({ cashfreePaymentId })
+ShipmentSchema.index({ cashfreePaymentId: 1 }, { sparse: true });
 
 // COMPOSITE — Background tracking poll (runs every 30 minutes).
 // Covers: Shipment.find({ escrowStage: 4, awbCode: { $ne: "" } })
