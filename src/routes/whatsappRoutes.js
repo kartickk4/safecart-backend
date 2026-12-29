@@ -501,34 +501,383 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       return;
     }
 
-    // 3. Keyword: Confirm or Delivered (always links to Buyer Portal!)
-    if (lower === 'confirm' || lower === 'received' || lower === 'delivered') {
-      let confirmLink = `${buyerPortalUrl}/delivery-confirm`;
-      let orderLine = '';
-      if (Shipment && raw10Digits.length === 10) {
-        const buyerMatches = await Shipment.find({
-          receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
-          status: { $in: ['Delivered', 'Out for Delivery', 'In Transit'] }
-        })
-          .sort({ deliveredAt: -1, updatedAt: -1 })
-          .limit(3);
+    // 3A. Keyword: VERIFY <6-digit OTP> [CLOSE] (completes WhatsApp CONFIRM)
+    const verifyMatch = lower.match(/^verify\s+(\d{6})(?:\s+(close|immediate))?\b/);
+    if (verifyMatch) {
+      if (!Shipment || raw10Digits.length !== 10) {
+        await sendWhatsAppReply(from, `⚠️ Could not verify your phone number. Please try again or use ${buyerPortalUrl}/delivery-confirm`);
+        return;
+      }
+      const otpInput = verifyMatch[1];
+      const closeImmediately = Boolean(verifyMatch[2]);
+      const pendingConfirm = await Shipment.findOne({
+        receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+        waPendingAction: 'confirm'
+      }).sort({ waOtpLastSentAt: -1, updatedAt: -1 });
 
-        if (buyerMatches.length === 1) {
-          confirmLink = `${buyerPortalUrl}/delivery-confirm?id=${buyerMatches[0].shipmentId}`;
-          orderLine = `Order: *${buyerMatches[0].shipmentId}*\n\n`;
-        } else if (buyerMatches.length > 1) {
-          orderLine = `Your active orders:\n` +
-            buyerMatches.map(s => `• *${s.shipmentId}* — ${s.status}`).join('\n') + `\n\n`;
-        }
+      if (!pendingConfirm) {
+        await sendWhatsAppReply(
+          from,
+          `ℹ️ No pending delivery confirmation OTP found on +${raw10Digits}.\n\nReply *CONFIRM* first to request a fresh OTP.`
+        );
+        return;
       }
 
-      const reply =
-        `✅ *Delivery Verification*\n\n` +
-        orderLine +
-        `To confirm delivery and inspect your parcel safely, open your buyer portal link or scan the secure QR label inside your package box:\n\n` +
-        `🔗 ${confirmLink}\n\n` +
-        `Once confirmed, delivery is verified and the order payout is released to the seller.`;
-      await sendWhatsAppReply(from, reply);
+      const waActionSvc = require('../services/whatsappActionService');
+      const vRes = await waActionSvc.verifyActionOtp(pendingConfirm, {
+        action: 'confirm',
+        otp: otpInput,
+        phone: from
+      });
+
+      if (!vRes.valid) {
+        await sendWhatsAppReply(from, `❌ ${vRes.message}`);
+        return;
+      }
+
+      try {
+        const escrow = require('../services/escrow');
+        const choice = closeImmediately ? 'confirm_and_close' : 'keep_open_24h';
+        await escrow.confirmDelivery(
+          pendingConfirm.shipmentId,
+          pendingConfirm.receiverId || null,
+          { choice }
+        );
+        const windowNote = closeImmediately
+          ? 'The return window is now closed and the order payout has been released to the seller.'
+          : 'Your 24-hour return window remains open in case you find any issue with the parcel.';
+        await sendWhatsAppReply(
+          from,
+          `✅ *Delivery Confirmed — ${pendingConfirm.shipmentId}*\n\n` +
+          `${windowNote}\n\n` +
+          `🔗 View order:\n${buyerPortalUrl}/delivery-confirm?id=${pendingConfirm.shipmentId}`
+        );
+      } catch (confirmErr) {
+        console.warn(`[WhatsApp Confirm Error] ${pendingConfirm.shipmentId}:`, confirmErr.message);
+        await sendWhatsAppReply(
+          from,
+          `⚠️ Delivery OTP verified, but we could not complete confirmation (${confirmErr.message}).\n\nPlease open:\n${buyerPortalUrl}/delivery-confirm?id=${pendingConfirm.shipmentId}`
+        );
+      }
+      return;
+    }
+
+    // 3B. Keyword: RETURNOTP <6-digit OTP> (completes WhatsApp RETURN)
+    const returnOtpMatch = lower.match(/^returnotp\s+(\d{6})\b/);
+    if (returnOtpMatch) {
+      if (!Shipment || raw10Digits.length !== 10) {
+        await sendWhatsAppReply(from, `⚠️ Could not verify your phone number. Please try again or use ${buyerPortalUrl}/delivery-confirm`);
+        return;
+      }
+      const otpInput = returnOtpMatch[1];
+      const pendingReturn = await Shipment.findOne({
+        receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+        waPendingAction: 'return'
+      }).sort({ waOtpLastSentAt: -1, updatedAt: -1 });
+
+      if (!pendingReturn) {
+        await sendWhatsAppReply(
+          from,
+          `ℹ️ No pending return OTP found on +${raw10Digits}.\n\nReply *RETURN* first to start a return request.`
+        );
+        return;
+      }
+
+      const waActionSvc = require('../services/whatsappActionService');
+      const vRes = await waActionSvc.verifyActionOtp(pendingReturn, {
+        action: 'return',
+        otp: otpInput,
+        phone: from
+      });
+
+      if (!vRes.valid) {
+        await sendWhatsAppReply(from, `❌ ${vRes.message}`);
+        return;
+      }
+
+      try {
+        const escrow = require('../services/escrow');
+        const returnType = vRes.returnType || 'full_refund';
+        const returnReason = vRes.returnReason || 'Return requested via WhatsApp';
+        await escrow.requestReturnEscrow(
+          pendingReturn.shipmentId,
+          pendingReturn.receiverId || null,
+          returnReason,
+          returnType
+        );
+        const typeLabel = returnType === 'replacement' ? 'Replacement' : 'Full Refund';
+        const nextStep = returnType === 'full_refund'
+          ? `Please add your bank/UPI refund details securely on the Buyer Portal:\n${buyerPortalUrl}/delivery-confirm?id=${pendingReturn.shipmentId}`
+          : `Track your replacement & pickup status on the Buyer Portal:\n${buyerPortalUrl}/track?id=${pendingReturn.shipmentId}`;
+        await sendWhatsAppReply(
+          from,
+          `↩️ *Return Request Submitted — ${pendingReturn.shipmentId}*\n\n` +
+          `• *Type:* ${typeLabel}\n` +
+          `• *Reason:* ${returnReason}\n\n` +
+          `${nextStep}`
+        );
+      } catch (retErr) {
+        console.warn(`[WhatsApp Return Error] ${pendingReturn.shipmentId}:`, retErr.message);
+        await sendWhatsAppReply(
+          from,
+          `⚠️ Return OTP verified, but we could not submit the return (${retErr.message}).\n\nPlease contact support@securekaro.in or open:\n${buyerPortalUrl}/delivery-confirm?id=${pendingReturn.shipmentId}`
+        );
+      }
+      return;
+    }
+
+    // 3C. Keyword: Confirm or Delivered (OTP-verified buyer delivery confirmation)
+    if (lower === 'confirm' || lower === 'received' || lower === 'delivered' || lower.startsWith('confirm ')) {
+      if (!Shipment || raw10Digits.length !== 10) {
+        await sendWhatsAppReply(
+          from,
+          `✅ *Delivery Verification*\n\nOpen your buyer portal to confirm delivery:\n🔗 ${buyerPortalUrl}/delivery-confirm`
+        );
+        return;
+      }
+
+      const explicitId = extractOrderToken(text, /^(confirm|received|delivered)\s*[:,-]?\s*/i);
+      let candidates = [];
+      if (explicitId) {
+        const match = await Shipment.findOne({
+          receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+          shipmentId: explicitId
+        });
+        if (match) candidates = [match];
+      } else {
+        candidates = await Shipment.find({
+          receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+          status: 'Delivered',
+          deliveryConfirmed: { $ne: true },
+          escrowStage: { $ne: -1 }
+        })
+          .sort({ deliveredAt: -1, updatedAt: -1 })
+          .limit(5);
+      }
+
+      if (candidates.length === 0) {
+        await sendWhatsAppReply(
+          from,
+          explicitId
+            ? `🔍 Order *${explicitId}* was not found as a buyer order on +${raw10Digits}.\n\nOnly the buyer's mobile number on an order can confirm delivery.`
+            : `ℹ️ No delivered order is currently awaiting confirmation on +${raw10Digits}.\n\n` +
+              `If you already have a parcel link or QR code, confirm anytime on the Buyer Portal:\n🔗 ${buyerPortalUrl}/delivery-confirm`
+        );
+        return;
+      }
+
+      if (candidates.length > 1) {
+        const listLines = candidates
+          .map(s => `• *${s.shipmentId}* — ${s.status}`)
+          .join('\n');
+        await sendWhatsAppReply(
+          from,
+          `📦 Multiple delivered orders awaiting confirmation:\n\n${listLines}\n\nPlease reply with the Order ID, e.g.:\n*CONFIRM ${candidates[0].shipmentId}*`
+        );
+        return;
+      }
+
+      const target = candidates[0];
+      if (target.deliveryConfirmed || target.status === 'Released') {
+        await sendWhatsAppReply(
+          from,
+          `✅ Order *${target.shipmentId}* is already confirmed.\n\n🔗 ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+        return;
+      }
+      if (target.status !== 'Delivered') {
+        await sendWhatsAppReply(
+          from,
+          `ℹ️ Order *${target.shipmentId}* is currently *${target.status}* and has not been delivered yet.\n\nOnce delivered, reply *CONFIRM ${target.shipmentId}* to verify with OTP.`
+        );
+        return;
+      }
+
+      const waActionSvc = require('../services/whatsappActionService');
+      const otpRes = await waActionSvc.sendActionOtp(target, {
+        action: 'confirm',
+        phone: from
+      });
+
+      if (!otpRes.success) {
+        await sendWhatsAppReply(
+          from,
+          `⚠️ ${otpRes.message}\n\nBuyer Portal: ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+        return;
+      }
+
+      if (otpRes.smsSent) {
+        await sendWhatsAppReply(
+          from,
+          `🔐 *Confirm Delivery — ${target.shipmentId}*\n\n` +
+          `We sent a 6-digit OTP via SMS to *${otpRes.maskedPhone}* (valid for 5 mins).\n\n` +
+          `Reply with:\n` +
+          `• *VERIFY <OTP>* — Confirm & keep 24h return window open\n` +
+          `• *VERIFY <OTP> CLOSE* — Confirm & release payout immediately\n\n` +
+          `Or confirm on the Buyer Portal:\n🔗 ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+      } else {
+        await sendWhatsAppReply(
+          from,
+          `✅ *Confirm Delivery — ${target.shipmentId}*\n\n` +
+          `SMS OTP is temporarily unavailable. Please confirm securely on the Buyer Portal or scan the QR label inside your box:\n\n` +
+          `🔗 ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+      }
+      return;
+    }
+
+    // 3D. Keyword: RETURN [ORDER_ID] or RETURN <1|2|3> <reason> (OTP-verified return flow)
+    const isReturnCmd = /^(return|apply return|return order)\b/.test(lower);
+    if (isReturnCmd) {
+      if (!Shipment || raw10Digits.length !== 10) {
+        await sendWhatsAppReply(
+          from,
+          `↩️ *Return Request*\n\nPlease apply on the Buyer Portal:\n🔗 ${buyerPortalUrl}/delivery-confirm`
+        );
+        return;
+      }
+
+      // Check if buyer provided option number & reason: e.g. "RETURN 1 Damaged item"
+      const choiceMatch = text.match(/^(?:return|apply return|return order)\s+([123])(?:\s+([\s\S]+))?$/i);
+      const selectedChoice = choiceMatch ? choiceMatch[1] : null;
+      const reasonInput = choiceMatch && choiceMatch[2] ? choiceMatch[2].trim().slice(0, 250) : '';
+      const explicitId = !selectedChoice
+        ? extractOrderToken(text, /^(apply return|return order|return)\s*[:,-]?\s*/i)
+        : '';
+
+      let candidates = [];
+      if (explicitId) {
+        const match = await Shipment.findOne({
+          receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+          shipmentId: explicitId
+        });
+        if (match) candidates = [match];
+      } else {
+        candidates = await Shipment.find({
+          receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+          status: 'Delivered',
+          returnAllowed: { $ne: false },
+          returnWindowClosed: { $ne: true },
+          returnRequested: { $ne: true }
+        })
+          .sort({ deliveredAt: -1, updatedAt: -1 })
+          .limit(5);
+      }
+
+      // Filter out orders whose return window has already expired
+      const nowMs = Date.now();
+      const eligible = candidates.filter(s => {
+        if (s.status !== 'Delivered') return false;
+        if (s.returnAllowed === false) return false;
+        if (s.returnWindowClosed === true || s.returnRequested === true) return false;
+        if (s.returnWindowExpiresAt && new Date(s.returnWindowExpiresAt).getTime() <= nowMs) return false;
+        return true;
+      });
+
+      if (eligible.length === 0) {
+        const first = candidates[0];
+        let why = `No delivered order is currently eligible for return on +${raw10Digits}.`;
+        if (first) {
+          if (first.returnAllowed === false) {
+            why = `Returns are disabled by the seller for order *${first.shipmentId}*.`;
+          } else if (first.returnRequested || first.status === 'Return Requested') {
+            why = `A return request is already active for order *${first.shipmentId}*.`;
+          } else if (first.returnWindowClosed || (first.returnWindowExpiresAt && new Date(first.returnWindowExpiresAt).getTime() <= nowMs)) {
+            why = `The 24-hour return window for order *${first.shipmentId}* has already closed.`;
+          } else if (first.status !== 'Delivered') {
+            why = `Order *${first.shipmentId}* is currently *${first.status}*. Returns can only be requested after delivery.`;
+          }
+        }
+        await sendWhatsAppReply(
+          from,
+          `ℹ️ *Cannot Start Return*\n\n${why}\n\nFor help, email support@securekaro.in or reply *HELP*.`
+        );
+        return;
+      }
+
+      if (eligible.length > 1) {
+        const listLines = eligible
+          .map(s => `• *${s.shipmentId}* — Delivered`)
+          .join('\n');
+        await sendWhatsAppReply(
+          from,
+          `📦 Multiple orders eligible for return:\n\n${listLines}\n\nPlease reply with the Order ID, e.g.:\n*RETURN ${eligible[0].shipmentId}*`
+        );
+        return;
+      }
+
+      const target = eligible[0];
+
+      // Option 3 (partial discount) requires defect photo -> send Buyer Portal link directly
+      if (selectedChoice === '3') {
+        await sendWhatsAppReply(
+          from,
+          `📸 *Partial Discount Request — ${target.shipmentId}*\n\n` +
+          `Partial discount requires uploading a clear photo of the product defect.\n\n` +
+          `Please submit securely on the Buyer Portal:\n🔗 ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+        return;
+      }
+
+      // No option chosen yet -> show 3 options clearly
+      if (!selectedChoice) {
+        await sendWhatsAppReply(
+          from,
+          `↩️ *Start Return — ${target.shipmentId}*\n\n` +
+          `Choose your return option and include a short reason:\n\n` +
+          `• *RETURN 1 <reason>* — Full Refund\n` +
+          `  _(e.g. RETURN 1 Damaged item)_\n` +
+          `• *RETURN 2 <reason>* — Replacement\n` +
+          `  _(e.g. RETURN 2 Wrong size)_\n` +
+          `• *RETURN 3* — Partial Discount _(upload photo on portal)_`
+        );
+        return;
+      }
+
+      if (reasonInput.length < 3) {
+        await sendWhatsAppReply(
+          from,
+          `Please include a short reason with your return option, e.g.:\n*RETURN ${selectedChoice} Damaged item*`
+        );
+        return;
+      }
+
+      const returnType = selectedChoice === '2' ? 'replacement' : 'full_refund';
+      const waActionSvc = require('../services/whatsappActionService');
+      const otpRes = await waActionSvc.sendActionOtp(target, {
+        action: 'return',
+        phone: from,
+        returnType,
+        returnReason: reasonInput
+      });
+
+      if (!otpRes.success) {
+        await sendWhatsAppReply(
+          from,
+          `⚠️ ${otpRes.message}\n\nBuyer Portal: ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+        return;
+      }
+
+      if (otpRes.smsSent) {
+        await sendWhatsAppReply(
+          from,
+          `🔐 *Verify Return — ${target.shipmentId}*\n\n` +
+          `• *Type:* ${returnType === 'replacement' ? 'Replacement' : 'Full Refund'}\n` +
+          `• *Reason:* ${reasonInput}\n\n` +
+          `We sent a 6-digit OTP via SMS to *${otpRes.maskedPhone}* (valid for 5 mins).\n\n` +
+          `Reply with:\n*RETURNOTP <6-digit OTP>*`
+        );
+      } else {
+        await sendWhatsAppReply(
+          from,
+          `↩️ *Apply for Return — ${target.shipmentId}*\n\n` +
+          `SMS OTP is temporarily unavailable. Please submit your return securely on the Buyer Portal:\n\n` +
+          `🔗 ${buyerPortalUrl}/delivery-confirm?id=${target.shipmentId}`
+        );
+      }
       return;
     }
 
@@ -542,7 +891,8 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       `📍 Send *ADDRESS <new address>* — Update delivery address\n` +
       `🚨 Send *FAKE* — Report rider didn't call\n` +
       `↩️ Send *CANCEL* — Cancel order (before pickup only)\n` +
-      `✅ Send *CONFIRM* — Sign off delivery & release payment\n` +
+      `✅ Send *CONFIRM* — Confirm delivery (with OTP)\n` +
+      `🔁 Send *RETURN* — Apply for return (with OTP)\n` +
       `💬 Send *HELP* — Customer care & dispute assistance\n\n` +
       `🌐 Buyer Portal: ${buyerPortalUrl}`;
 
