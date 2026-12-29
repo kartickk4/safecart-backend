@@ -166,6 +166,20 @@ const fetchShiprocketTracking = async (awbCode) => {
   }
 };
 
+// Suppress repeated polling & red-log spam for invalid/expired Shadowfax AWBs (24h TTL)
+const INVALID_AWB_TTL_MS = 24 * 60 * 60 * 1000;
+const invalidShadowfaxAwbs = new Map();
+
+const isKnownInvalidShadowfaxAwb = (awbCode) => {
+  const expiresAt = invalidShadowfaxAwbs.get(awbCode);
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    invalidShadowfaxAwbs.delete(awbCode);
+    return false;
+  }
+  return true;
+};
+
 /**
  * Fetch live tracking details from Shadowfax Dale API
  */
@@ -174,8 +188,11 @@ const fetchShadowfaxTracking = async (awbCode) => {
   const baseUrl = process.env.SHADOWFAX_BASE_URL || 'https://dale.shadowfax.in';
   if (!token || !awbCode) return null;
 
+  const cleanAwb = String(awbCode).trim();
+  if (isKnownInvalidShadowfaxAwb(cleanAwb)) return null;
+
   try {
-    const res = await axios.get(`${baseUrl}/api/v3/clients/orders/${encodeURIComponent(awbCode)}/track/`, {
+    const res = await axios.get(`${baseUrl}/api/v3/clients/orders/${encodeURIComponent(cleanAwb)}/track/`, {
       headers: {
         'Authorization': `Token ${token}`,
         'Content-Type': 'application/json'
@@ -208,7 +225,7 @@ const fetchShadowfaxTracking = async (awbCode) => {
     }));
 
     return {
-      awb: awbCode,
+      awb: cleanAwb,
       courier: 'shadowfax_direct',
       courierName: 'Shadowfax Direct',
       status: mappedStatus,
@@ -216,8 +233,17 @@ const fetchShadowfaxTracking = async (awbCode) => {
       activities
     };
   } catch (err) {
+    const msg = String(err.response?.data?.message || '');
+    if (/invalid awb/i.test(msg)) {
+      if (invalidShadowfaxAwbs.size >= 1000) {
+        invalidShadowfaxAwbs.clear();
+      }
+      invalidShadowfaxAwbs.set(cleanAwb, Date.now() + INVALID_AWB_TTL_MS);
+      console.log(`[SHADOWFAX TRACKING] Skipping invalid/expired AWB ${cleanAwb} for 24h.`);
+      return null;
+    }
     const detail = err.response?.data ? JSON.stringify(err.response.data) : err.message;
-    console.warn(`[SHADOWFAX TRACKING] Error for AWB ${awbCode}:`, detail);
+    console.warn(`[SHADOWFAX TRACKING] Error for AWB ${cleanAwb}:`, detail);
     return null;
   }
 };
