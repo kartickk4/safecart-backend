@@ -209,6 +209,19 @@ const syncAllActiveShipments = async () => {
         console.error(`[TRACKING JOB] Error polling shipment ${shipment.shipmentId}:`, shipmentErr.message);
       }
     }
+
+    // Run T+30m SMS reminder & T+4h seller escalation sweep for unanswered NDRs
+    try {
+      const ndrService = require('../services/ndrService');
+      if (ndrService.runNdrEscalationSweep) {
+        const esc = await ndrService.runNdrEscalationSweep();
+        if (esc.smsReminders > 0 || esc.sellerEscalations > 0) {
+          console.log(`[NDR ESCALATION] Sent ${esc.smsReminders} SMS reminder(s), ${esc.sellerEscalations} seller escalation(s).`);
+        }
+      }
+    } catch (escErr) {
+      console.warn('[NDR ESCALATION Note]:', escErr.message);
+    }
   } catch (error) {
     console.error('[TRACKING JOB] Cron iteration failed with error:', error);
   }

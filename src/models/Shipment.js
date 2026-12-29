@@ -444,6 +444,12 @@ const ShipmentSchema = new mongoose.Schema({
   ndrWhatsAppSentAt: {
     type: Date
   },
+  ndrSmsReminderSentAt: {
+    type: Date
+  },
+  ndrSellerEscalatedAt: {
+    type: Date
+  },
   ndrBuyerChosenSlot: {
     type: String,
     default: ''

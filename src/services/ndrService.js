@@ -191,6 +191,8 @@ async function handleTrackingFailureEvent(shipmentDoc, rawStatus) {
   shipment.ndrAttemptCount = nextAttempt;
   shipment.ndrLastAttemptAt = new Date();
   shipment.ndrWhatsAppSentAt = new Date();
+  shipment.ndrSmsReminderSentAt = null;
+  shipment.ndrSellerEscalatedAt = null;
   await shipment.save();
 
   const resolutionUrl = buildNdrResolutionUrl(shipment.shipmentId);
@@ -229,39 +231,169 @@ async function handleTrackingFailureEvent(shipmentDoc, rawStatus) {
 }
 
 /**
+ * Classify a raw courier NDR reason into one of 4 actionable buckets.
+ * @param {string} reasonStr
+ * @returns {'CUSTOMER_UNAVAILABLE'|'WRONG_ADDRESS'|'REFUSED_OR_CANCEL'|'COURIER_FAKE_ATTEMPT'|'OTHER'}
+ */
+function classifyNdrReasonBucket(reasonStr) {
+  const s = String(reasonStr || '').toLowerCase();
+  if (!s) return 'OTHER';
+  if (s.includes('fake') || s.includes('no call') || s.includes("didn't call") || s.includes('did not call') || s.includes('late night')) {
+    return 'COURIER_FAKE_ATTEMPT';
+  }
+  if (s.includes('refus') || s.includes('cancel') || s.includes('not ordered') || s.includes('no cash') || s.includes('denied')) {
+    return 'REFUSED_OR_CANCEL';
+  }
+  if (s.includes('address') || s.includes('incomplete') || s.includes('landmark') || s.includes('unlocat') || s.includes('wrong pin')) {
+    return 'WRONG_ADDRESS';
+  }
+  if (s.includes('unavailable') || s.includes('not available') || s.includes('door lock') || s.includes('switched off') || s.includes('not reachable') || s.includes('unreach') || s.includes('busy')) {
+    return 'CUSTOMER_UNAVAILABLE';
+  }
+  return 'OTHER';
+}
+
+/**
  * Return an instant smart recommendation for an active NDR shipment.
  * @param {object} shipment
- * @returns {{action: 're-attempt'|'rto', label: string, reason: string}}
+ * @returns {{action: 're-attempt'|'rto', bucket: string, label: string, reason: string}}
  */
 function getSmartNdrRecommendation(shipment) {
   const attempts = Number(shipment?.ndrAttemptCount) || 0;
-  const reason = String(shipment?.ndrReason || '').toLowerCase();
-  const isRefusal = reason.includes('refus') || reason.includes('cancel') || reason.includes('fake') || reason.includes('not ordered');
+  const bucket = classifyNdrReasonBucket(shipment?.ndrReason);
 
   if (shipment?.ndrStatus === 'RTO_Initiated') {
-    return { action: 'rto', label: 'RTO Requested', reason: 'Return to origin already initiated.' };
+    return { action: 'rto', bucket, label: 'RTO Requested', reason: 'Return to origin already initiated.' };
   }
-  if (isRefusal) {
-    return { action: 'rto', label: 'Suggest: Approve RTO', reason: 'Buyer refused/cancelled — reattempting adds risk.' };
+  if (bucket === 'REFUSED_OR_CANCEL') {
+    return { action: 'rto', bucket, label: 'Suggest: Approve RTO', reason: 'Buyer refused/cancelled — reattempting adds risk.' };
+  }
+  if (bucket === 'COURIER_FAKE_ATTEMPT') {
+    return { action: 're-attempt', bucket, label: 'Escalate: Fake Attempt', reason: 'Rider likely skipped call — push urgent reattempt with hub note.' };
+  }
+  if (bucket === 'WRONG_ADDRESS') {
+    return { action: 're-attempt', bucket, label: 'Request Address Fix', reason: 'Ask buyer to share complete address & landmark before reattempt.' };
   }
   if (attempts >= 3) {
-    return { action: 'rto', label: 'Suggest: Approve RTO', reason: 'All 3 delivery attempts reached.' };
+    return { action: 'rto', bucket, label: 'Suggest: Approve RTO', reason: 'All 3 delivery attempts reached.' };
   }
   if (shipment?.ndrStatus === 'Buyer_Rescheduled') {
-    return { action: 're-attempt', label: 'Buyer Rescheduled', reason: 'Wait for courier reattempt slot.' };
+    return { action: 're-attempt', bucket, label: 'Buyer Rescheduled', reason: 'Wait for courier reattempt slot.' };
   }
   return {
     action: 're-attempt',
+    bucket,
     label: 'Suggest: Reattempt',
     reason: attempts <= 1 ? 'First soft failure — high chance of delivery on reattempt.' : 'Send NDR link & try one more confirmed slot.'
   };
 }
 
+/**
+ * Automated escalation ladder for unanswered active NDR shipments:
+ * - T+30m: Send SMS follow-up reminder once per NDR attempt
+ * - T+4h:  Escalate urgently to the seller so they can call the buyer before attempt 2/3
+ */
+async function runNdrEscalationSweep() {
+  const now = Date.now();
+  const thirtyMinAgo = new Date(now - 30 * 60 * 1000);
+  const fourHoursAgo = new Date(now - 4 * 60 * 60 * 1000);
+  const activeStates = ['Failed_Attempt_1', 'Failed_Attempt_2', 'Failed_Attempt_3'];
+  const terminalStates = ['Delivered', 'Released', 'Cancelled', 'Refunded', 'Returned & Refunded'];
+
+  const summary = { smsReminders: 0, sellerEscalations: 0 };
+
+  try {
+    // 1. T+30m SMS reminder (atomic claim prevents duplicates across overlapping runs)
+    const smsCandidates = await Shipment.find({
+      ndrStatus: { $in: activeStates },
+      status: { $nin: terminalStates },
+      ndrLastAttemptAt: { $lte: thirtyMinAgo },
+      $or: [
+        { ndrSmsReminderSentAt: { $exists: false } },
+        { ndrSmsReminderSentAt: null }
+      ]
+    }).limit(25);
+
+    for (const s of smsCandidates) {
+      const claimed = await Shipment.findOneAndUpdate(
+        {
+          _id: s._id,
+          ndrStatus: { $in: activeStates },
+          $or: [{ ndrSmsReminderSentAt: { $exists: false } }, { ndrSmsReminderSentAt: null }]
+        },
+        { $set: { ndrSmsReminderSentAt: new Date() } },
+        { new: true }
+      );
+      if (!claimed) continue;
+
+      try {
+        await smsService.sendNdrAlertSms({
+          phone: claimed.receiverPhone,
+          receiverName: claimed.receiverName,
+          shipmentId: claimed.shipmentId,
+          carrierName: claimed.carrierSlug?.toUpperCase() || 'Courier Partner',
+          awbCode: claimed.awbCode,
+          ndrReason: claimed.ndrReason || 'Delivery attempt pending confirmation',
+          resolutionUrl: buildNdrResolutionUrl(claimed.shipmentId)
+        });
+        summary.smsReminders += 1;
+      } catch (err) {
+        console.warn(`[NDR T+30m SMS Warning] ${claimed.shipmentId}:`, err.message);
+      }
+    }
+
+    // 2. T+4h Seller escalation (no buyer response after WhatsApp + SMS)
+    const sellerCandidates = await Shipment.find({
+      ndrStatus: { $in: activeStates },
+      status: { $nin: terminalStates },
+      ndrLastAttemptAt: { $lte: fourHoursAgo },
+      $or: [
+        { ndrSellerEscalatedAt: { $exists: false } },
+        { ndrSellerEscalatedAt: null }
+      ]
+    }).limit(25);
+
+    for (const s of sellerCandidates) {
+      const claimed = await Shipment.findOneAndUpdate(
+        {
+          _id: s._id,
+          ndrStatus: { $in: activeStates },
+          $or: [{ ndrSellerEscalatedAt: { $exists: false } }, { ndrSellerEscalatedAt: null }]
+        },
+        { $set: { ndrSellerEscalatedAt: new Date() } },
+        { new: true }
+      );
+      if (!claimed || !claimed.senderId) continue;
+
+      const rec = getSmartNdrRecommendation(claimed);
+      try {
+        await createNotification(
+          claimed.senderId,
+          'warning',
+          `Call Buyer Required — NDR ${claimed.shipmentId}`,
+          `No buyer response after 4h (Attempt ${claimed.ndrAttemptCount || 1}, ${rec.bucket.replace(/_/g, ' ')}). ${rec.reason}`,
+          'shipping',
+          claimed.shipmentId
+        );
+        summary.sellerEscalations += 1;
+      } catch (err) {
+        console.warn(`[NDR T+4h Escalation Warning] ${claimed.shipmentId}:`, err.message);
+      }
+    }
+  } catch (err) {
+    console.warn('[NDR Escalation Sweep Warning]:', err.message);
+  }
+
+  return summary;
+}
+
 module.exports = {
   classifyDeliveryFailure,
+  classifyNdrReasonBucket,
   buildNdrResolutionUrl,
   resolveNdrProvider,
   getSmartNdrRecommendation,
   dispatchCourierNdrAction,
-  handleTrackingFailureEvent
+  handleTrackingFailureEvent,
+  runNdrEscalationSweep
 };
