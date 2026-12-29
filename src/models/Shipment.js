@@ -668,6 +668,32 @@ const ShipmentSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  waPendingAction: {
+    type: String,
+    enum: ['', 'confirm', 'return'],
+    default: ''
+  },
+  waPendingReturnType: {
+    type: String,
+    enum: ['', 'full_refund', 'replacement', 'partial_discount'],
+    default: ''
+  },
+  waPendingReturnReason: {
+    type: String,
+    default: ''
+  },
+  waOtpLastSentAt: {
+    type: Date,
+    default: null
+  },
+  waOtpWindowStart: {
+    type: Date,
+    default: null
+  },
+  waOtpSendCount: {
+    type: Number,
+    default: 0
+  },
 
   // Smart RTO & Undelivered Protection
   rtoProtectionEnabled: {
