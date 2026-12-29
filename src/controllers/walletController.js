@@ -143,6 +143,15 @@ const createRechargeOrder = async (req, res) => {
       }
     });
 
+    // Lock Cashfree checkout payment methods to match the selected fee tier
+    // Prevents choosing UPI (0% fee) then switching to Card/NB (1.9% fee) inside Cashfree popup
+    const cashfreePaymentMethods =
+      normalizedMethod === 'card' || normalizedMethod === 'debit'
+        ? 'cc,dc'
+        : normalizedMethod === 'netbanking'
+          ? 'nb'
+          : 'upi';
+
     // Create live Cashfree PG Order when credentials are configured
     let cfOrder = null;
     if (cashfreeService.isCashfreeConfigured()) {
@@ -154,6 +163,7 @@ const createRechargeOrder = async (req, res) => {
           customerName: user.fullName || 'SecureKaro Seller',
           customerEmail: user.email || 'support@securekaro.in',
           customerPhone: user.phone || '9876543210',
+          paymentMethods: cashfreePaymentMethods,
           orderNote: `SecureKaro Wallet Recharge ₹${numAmount.toFixed(2)}`
         });
       } catch (cfErr) {

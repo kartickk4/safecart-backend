@@ -64,6 +64,7 @@ const createOrder = async ({
   customerPhone,
   returnUrl,
   notifyUrl,
+  paymentMethods,
   orderNote = 'SecureKaro Wallet Recharge'
 }) => {
   if (!isCashfreeConfigured()) {
@@ -78,6 +79,14 @@ const createOrder = async ({
   const frontendBase = getPrimaryFrontendUrl();
   const backendBase = (process.env.BACKEND_URL || process.env.API_URL || 'https://api.securekaro.in').replace(/\/+$/, '');
 
+  const orderMeta = {
+    return_url: returnUrl || `${frontendBase}/?cf_order_id={order_id}`,
+    notify_url: notifyUrl || `${backendBase}/api/v1/wallet/webhook`
+  };
+  if (paymentMethods && typeof paymentMethods === 'string') {
+    orderMeta.payment_methods = paymentMethods;
+  }
+
   const payload = {
     order_id: String(orderId),
     order_amount: cleanAmount,
@@ -88,10 +97,7 @@ const createOrder = async ({
       customer_email: String(customerEmail || 'support@securekaro.in'),
       customer_phone: normalizePhone(customerPhone)
     },
-    order_meta: {
-      return_url: returnUrl || `${frontendBase}/?cf_order_id={order_id}`,
-      notify_url: notifyUrl || `${backendBase}/api/v1/wallet/webhook`
-    },
+    order_meta: orderMeta,
     order_note: String(orderNote).slice(0, 200)
   };
 
