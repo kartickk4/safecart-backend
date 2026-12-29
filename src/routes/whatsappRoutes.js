@@ -157,11 +157,144 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     if (!message || isDuplicateWaMessage(message.id)) return;
 
     const from = message.from; // e.g. "916289817321"
-    const text = (message.text?.body || '').trim();
+    const text = (
+      message.text?.body ||
+      message.button?.payload ||
+      message.button?.text ||
+      message.interactive?.button_reply?.id ||
+      message.interactive?.button_reply?.title ||
+      ''
+    ).trim();
     const lower = text.toLowerCase();
     const raw10Digits = from.replace(/\D/g, '').slice(-10);
 
     console.log(`[WhatsApp Incoming] From +${from}: "${text}"`);
+
+    // 0. In-chat NDR Resolution (strictly matched to verified buyer phone + active NDR state)
+    const isReattemptCmd = /^(reattempt|re-attempt|reschedule|retry|reattempt tomorrow|1)\b/.test(lower);
+    const isFakeAttemptCmd = /^(fake|no call|didn'?t call|did not call|rider didn'?t call|2)\b/.test(lower);
+    const isAddressCmd = /^(address|update address)\b/.test(lower);
+    const isRtoCmd = /^(cancel|rto|refuse|cancel order|return|3)\b/.test(lower);
+
+    if (Shipment && raw10Digits.length === 10 && (isReattemptCmd || isFakeAttemptCmd || isAddressCmd || isRtoCmd)) {
+      const sanitizedDigits = raw10Digits.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const ACTIVE_NDR_STATES = ['Failed_Attempt_1', 'Failed_Attempt_2', 'Failed_Attempt_3', 'Buyer_Rescheduled'];
+      const TERMINAL_STATES = ['Delivered', 'Released', 'Cancelled', 'Returned & Refunded', 'Refunded'];
+
+      const ndrShipment = await Shipment.findOne({
+        receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+        ndrStatus: { $in: ACTIVE_NDR_STATES },
+        status: { $nin: TERMINAL_STATES }
+      }).sort({ ndrLastAttemptAt: -1, updatedAt: -1 });
+
+      if (ndrShipment) {
+        // Address keyword without new address text -> guide buyer
+        const addressPayload = text.replace(/^(address|update address)\s*[:,-]?\s*/i, '').trim().slice(0, 300);
+        if (isAddressCmd && addressPayload.length < 6) {
+          await sendWhatsAppReply(
+            from,
+            `📍 *Update Delivery Address — ${ndrShipment.shipmentId}*\n\n` +
+            `Please reply in one message like:\n` +
+            `*ADDRESS Flat 12B, Near City Mall, Landmark...*\n\n` +
+            `Or tap to update directly:\nhttps://securekaro.in/tracking?awb=${ndrShipment.shipmentId}&ndr=true`
+          );
+          return;
+        }
+
+        const isRtoChoice = isRtoCmd;
+        const isFakeChoice = isFakeAttemptCmd;
+        const chosenSlot = isRtoChoice
+          ? 'Buyer requested RTO / Return'
+          : (isFakeChoice ? 'Urgent Reattempt (Buyer reported no rider call)' : 'Tomorrow, 10:00 AM - 2:00 PM');
+
+        ndrShipment.ndrStatus = isRtoChoice ? 'RTO_Initiated' : 'Buyer_Rescheduled';
+        ndrShipment.ndrBuyerActionTaken = isRtoChoice
+          ? 'Refuse_RTO'
+          : isFakeChoice
+            ? 'Fake_Attempt_Reported'
+            : isAddressCmd
+              ? 'Update_Address'
+              : 'Reschedule_Delivery';
+        ndrShipment.ndrBuyerChosenSlot = chosenSlot;
+        if (isAddressCmd && addressPayload.length >= 6) {
+          ndrShipment.ndrBuyerUpdatedAddress = addressPayload;
+        }
+        ndrShipment.ndrResolutionLoggedAt = new Date();
+        await ndrShipment.save();
+
+        // Dispatch instruction to live courier partner
+        try {
+          const ndrService = require('../services/ndrService');
+          await ndrService.dispatchCourierNdrAction(ndrShipment, {
+            action: isRtoChoice ? 'rto' : (isAddressCmd ? 'change_address' : 're-attempt'),
+            newAddress: isAddressCmd ? addressPayload : '',
+            phone: ndrShipment.receiverPhone,
+            comments: isRtoChoice
+              ? 'Buyer requested cancellation / RTO via WhatsApp'
+              : isFakeChoice
+                ? 'Urgent: buyer was available, reported courier did not call'
+                : `Buyer rescheduled via WhatsApp for ${chosenSlot}`
+          });
+        } catch (dispatchErr) {
+          console.warn('[WhatsApp NDR Dispatch Warning]:', dispatchErr.message);
+        }
+
+        // Notify seller in dashboard
+        try {
+          const { createNotification } = require('../services/notification');
+          if (ndrShipment.senderId) {
+            await createNotification(
+              ndrShipment.senderId,
+              isRtoChoice ? 'cancel' : 'truck',
+              isRtoChoice
+                ? `NDR: Buyer Requested RTO — ${ndrShipment.shipmentId}`
+                : isFakeChoice
+                  ? `URGENT: Fake Attempt Reported — ${ndrShipment.shipmentId}`
+                  : `NDR Resolved via WhatsApp — ${ndrShipment.shipmentId}`,
+              isRtoChoice
+                ? `Buyer replied on WhatsApp requesting return/cancellation for order #${ndrShipment.shipmentId}.`
+                : isFakeChoice
+                  ? `Buyer reported they were available and rider didn't call for #${ndrShipment.shipmentId}. Urgent reattempt pushed.`
+                  : isAddressCmd
+                    ? `Buyer updated delivery address on WhatsApp: "${addressPayload}" for #${ndrShipment.shipmentId}.`
+                    : `Buyer requested delivery reattempt tomorrow via WhatsApp for #${ndrShipment.shipmentId}.`,
+              'shipping',
+              ndrShipment.shipmentId
+            );
+          }
+        } catch (_) {}
+
+        // Reply confirmation to buyer
+        if (isRtoChoice) {
+          await sendWhatsAppReply(
+            from,
+            `↩️ *Return / Cancellation Logged*\n\n` +
+            `Order *${ndrShipment.shipmentId}* has been marked for Return to Origin (RTO). We've notified the seller and courier partner.`
+          );
+        } else if (isFakeChoice) {
+          await sendWhatsAppReply(
+            from,
+            `🚨 *Thank You — Escalated for Urgent Reattempt*\n\n` +
+            `We've flagged order *${ndrShipment.shipmentId}* as *"no rider call received"* and pushed an urgent reattempt request to the courier hub.`
+          );
+        } else if (isAddressCmd) {
+          await sendWhatsAppReply(
+            from,
+            `📍 *Address Updated — ${ndrShipment.shipmentId}*\n\n` +
+            `New address saved: _${addressPayload}_\n\n` +
+            `We've updated the seller and requested a reattempt with the courier partner.`
+          );
+        } else {
+          await sendWhatsAppReply(
+            from,
+            `✅ *Reattempt Scheduled — ${ndrShipment.shipmentId}*\n\n` +
+            `Slot: *${chosenSlot}*\n\n` +
+            `Please keep your phone reachable. Track live:\nhttps://securekaro.in/track?id=${ndrShipment.shipmentId}`
+          );
+        }
+        return;
+      }
+    }
 
     // 1. Keyword: Track or Status
     if (lower === 'track' || lower === 'status' || lower.startsWith('track ')) {
@@ -228,6 +361,10 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       `_India's Premier Logistics & Delivery Protection Platform_\n\n` +
       `How can we assist you today?\n\n` +
       `📦 Send *TRACK* — Check live parcel location & courier AWB\n` +
+      `🔁 Send *REATTEMPT* — Reschedule a missed delivery\n` +
+      `📍 Send *ADDRESS <new address>* — Update delivery address\n` +
+      `🚨 Send *FAKE* — Report rider didn't call\n` +
+      `↩️ Send *CANCEL* — Decline parcel & request RTO\n` +
       `✅ Send *CONFIRM* — Sign off delivery & release payment\n` +
       `💬 Send *HELP* — Customer care & dispute assistance\n\n` +
       `🌐 Visit portal: https://securekaro.in`;
