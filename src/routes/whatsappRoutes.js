@@ -881,6 +881,57 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       return;
     }
 
+    // 3E. Explicit end-of-chat commands (clears any active OTP session & closes politely)
+    const isExplicitEndCmd = /^(end|exit|bye|goodbye|close|close chat|end chat|stop chat|done)[!.\s]*$/.test(lower);
+    if (isExplicitEndCmd) {
+      let clearedSession = false;
+      if (Shipment && raw10Digits.length === 10) {
+        try {
+          const result = await Shipment.updateMany(
+            {
+              receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+              waPendingAction: { $in: ['confirm', 'return'] }
+            },
+            {
+              $set: {
+                waPendingAction: '',
+                waPendingReturnType: '',
+                waPendingReturnReason: '',
+                deliveryOtpHash: '',
+                deliveryOtpUsed: true,
+                returnOtpHash: '',
+                returnOtpUsed: true
+              }
+            }
+          );
+          clearedSession = Boolean(result && result.modifiedCount > 0);
+        } catch (clearErr) {
+          console.warn('[WhatsApp End Chat Cleanup Warning]:', clearErr.message);
+        }
+      }
+
+      const sessionNote = clearedSession
+        ? `\n\nAny pending OTP verification has been cancelled for your security.`
+        : '';
+      await sendWhatsAppReply(
+        from,
+        `👋 *Chat Closed — Thank You!*\n\n` +
+        `Thanks for using SecureKaro.${sessionNote}\n\n` +
+        `Send *HI* or *MENU* anytime you need help again.`
+      );
+      return;
+    }
+
+    // 3F. Polite acknowledgements (never repeat the menu; keep any active OTP intact)
+    const isCourtesyReply = /^(thanks|thank you|thankyou|thx|ty|ok|okay|great|cool|got it|perfect)[!.\s]*$/.test(lower);
+    if (isCourtesyReply) {
+      await sendWhatsAppReply(
+        from,
+        `🙏 You're welcome! Send *MENU* anytime if you need help with an order, or *END* to close.`
+      );
+      return;
+    }
+
     // 4. Default / Menu Greeting
     const defaultGreeting =
       `👋 *Hello from SecureKaro!*\n` +
@@ -893,7 +944,8 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       `↩️ Send *CANCEL* — Cancel order (before pickup only)\n` +
       `✅ Send *CONFIRM* — Confirm delivery (with OTP)\n` +
       `🔁 Send *RETURN* — Apply for return (with OTP)\n` +
-      `💬 Send *HELP* — Customer care & dispute assistance\n\n` +
+      `💬 Send *HELP* — Customer care & dispute assistance\n` +
+      `👋 Send *END* — Close this chat\n\n` +
       `🌐 Buyer Portal: ${buyerPortalUrl}`;
 
     await sendWhatsAppReply(from, defaultGreeting);
