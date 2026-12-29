@@ -92,14 +92,28 @@ async function dispatchCourierNdrAction(shipment, { action = 're-attempt', newAd
     return { success: false, message: 'No AWB assigned to shipment yet' };
   }
 
+  const TERMINAL_STATES = ['Delivered', 'Released', 'Cancelled', 'Refunded', 'Returned & Refunded'];
+  if (TERMINAL_STATES.includes(shipment.status)) {
+    return { success: false, message: `Cannot push NDR action for shipment in '${shipment.status}' status.` };
+  }
+
+  const normalizedAction = action === 'rto' ? 'rto' : (action === 'change_address' ? 'change_address' : 're-attempt');
+  if (normalizedAction !== 'rto' && (Number(shipment.ndrAttemptCount) || 0) >= 3) {
+    return { success: false, message: 'Maximum 3 delivery attempts reached — only RTO action is allowed.' };
+  }
+
   const provider = resolveNdrProvider(shipment);
-  const targetPhone = phone || shipment.receiverPhone;
+  const cleanAddress = (typeof newAddress === 'string' && newAddress.trim().length > 5)
+    ? newAddress.trim().slice(0, 300)
+    : undefined;
+  const rawPhoneDigits = String(phone || shipment.receiverPhone || '').replace(/\D/g, '').slice(-10);
+  const targetPhone = rawPhoneDigits.length === 10 ? rawPhoneDigits : undefined;
 
   if (provider === 'nimbuspost') {
     return nimbuspostService.submitNimbusNdrAction({
       awbCode: shipment.awbCode,
-      action,
-      address: newAddress,
+      action: normalizedAction,
+      address: cleanAddress,
       phone: targetPhone
     });
   }
@@ -107,8 +121,8 @@ async function dispatchCourierNdrAction(shipment, { action = 're-attempt', newAd
   if (provider === 'shadowfax_direct') {
     return shadowfaxService.submitShadowfaxNdrAction({
       awbCode: shipment.awbCode,
-      action,
-      address: newAddress,
+      action: normalizedAction,
+      address: cleanAddress,
       phone: targetPhone,
       comments
     });
@@ -117,16 +131,16 @@ async function dispatchCourierNdrAction(shipment, { action = 're-attempt', newAd
   if (provider === 'delhivery_direct') {
     return delhiveryService.submitDelhiveryNdrAction({
       waybill: shipment.awbCode,
-      action,
-      address: newAddress,
+      action: normalizedAction,
+      address: cleanAddress,
       phone: targetPhone
     });
   }
 
   return shiprocketService.submitShiprocketNdrAction({
     awbCode: shipment.awbCode,
-    action: action === 'rto' ? 'return' : 're-attempt',
-    address: newAddress,
+    action: normalizedAction === 'rto' ? 'return' : 're-attempt',
+    address: cleanAddress,
     phone: targetPhone,
     comments
   });
