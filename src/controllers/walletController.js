@@ -569,7 +569,10 @@ const getTransactions = async (req, res) => {
     const type = req.query.type; // 'credit' | 'debit'
     const walletType = req.query.walletType; // 'seller' | 'buyer_cashback'
 
-    const query = { $or: [{ sellerId: req.user._id }, { userId: req.user._id }] };
+    const query = {
+      $or: [{ sellerId: req.user._id }, { userId: req.user._id }],
+      $nor: [{ source: 'recharge', status: 'pending' }]
+    };
     if (type && ['credit', 'debit'].includes(type)) {
       query.type = type;
     }
