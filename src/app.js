@@ -54,6 +54,7 @@ const whatsappRoutes = loadModule('routes/whatsappRoutes.js', 'whatsappRoutes.js
 const uploadRoutes = loadModule('routes/uploadRoutes.js', 'uploadRoutes.js');
 const supportRoutes = loadModule('routes/supportRoutes.js', 'supportRoutes.js');
 const { enforcePrivacyHeaders } = loadModule('middleware/cacheMiddleware.js', 'middleware/cacheMiddleware.js');
+const { createHoneypotGuard } = loadModule('middleware/honeypotGuard.js', 'middleware/honeypotGuard.js');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 
@@ -229,6 +230,9 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+
+// Defensive Honeypot / Canary Probe Guard (blocks exploit/secret scanners for 1h, safe for users & webhooks)
+app.use(createHoneypotGuard({ redisClient }));
 
 // CSRF Origin Guard for cookie-authenticated mutations when sameSite: 'none' cookies are used without Bearer token
 app.use((req, res, next) => {
