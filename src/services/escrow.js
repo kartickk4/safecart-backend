@@ -701,6 +701,11 @@ const cancelEscrow = async (shipmentId, userId, reason = 'Cancelled by user') =>
         pickupStatus: 'Cancelled',
         cancelledAt: new Date(),
         cancelReason: reason || 'Cancelled by user',
+        returnStatus: 'None',
+        returnRequested: false,
+        returnAwbCode: '',
+        returnCarrierName: '',
+        returnCarrierSlug: '',
         ...(wasFunded ? { principalRefundedToReceiver: shipment.amount } : {})
       }
     },
