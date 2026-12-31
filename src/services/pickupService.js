@@ -510,12 +510,16 @@ const cancelCarrierShipment = async (shipment) => {
   let cancelResult = { success: false, message: 'No provider matched' };
 
   // 1. NimbusPost
-  if (carrierSlug.startsWith('nimbus_') || shipment.nimbusOrderId || shipment.nimbusAwb || (shipment.pickupAggregator && shipment.pickupAggregator.includes('NimbusPost'))) {
+  if (carrierSlug.startsWith('nimbus_') || shipment.nimbusOrderId || shipment.nimbusShipmentId || shipment.nimbusAwb || (shipment.pickupAggregator && shipment.pickupAggregator.includes('NimbusPost'))) {
     try {
       const { cancelNimbusPostOrder } = require('./nimbuspostService');
-      cancelResult = await cancelNimbusPostOrder(awb);
+      cancelResult = await cancelNimbusPostOrder(awb, {
+        orderId: shipment.nimbusOrderId,
+        shipmentId: shipment.nimbusShipmentId
+      });
     } catch (npErr) {
       console.warn('[CARRIER CANCEL] NimbusPost cancel error:', npErr.message);
+      cancelResult = { success: false, message: npErr.message };
     }
   } 
   // 2. Delhivery Direct

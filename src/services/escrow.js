@@ -884,11 +884,17 @@ const cancelEscrow = async (shipmentId, userId, reason = 'Cancelled by user') =>
   const formattedAmount = `₹${new Intl.NumberFormat('en-IN').format(shipment.amount)}`;
   setImmediate(() => {
     (async () => {
+      let carrierCancelResult = { success: false, message: 'Not attempted' };
       try {
         const { cancelCarrierShipment } = require('./pickupService');
-        await cancelCarrierShipment(shipmentSnapshot);
+        carrierCancelResult = (await cancelCarrierShipment(shipmentSnapshot)) || carrierCancelResult;
       } catch (carrierErr) {
+        carrierCancelResult = { success: false, message: carrierErr.message };
         console.warn(`[CARRIER DISPATCH CANCEL WARNING] Could not cancel carrier for ${shipmentId}:`, carrierErr.message);
+      }
+
+      if (!carrierCancelResult.success) {
+        console.error(`[CARRIER CANCEL ACTION REQUIRED] ${shipmentSnapshot.shipmentId} was cancelled on SecureKaro, but carrier API cancel did not confirm: ${carrierCancelResult.message}`);
       }
 
       try {
@@ -898,7 +904,9 @@ const cancelEscrow = async (shipmentId, userId, reason = 'Cancelled by user') =>
           journey.milestones.push({
             status: 'Cancelled',
             location: shipmentSnapshot.city || 'Origin Location',
-            detail: `Shipment cancelled before courier pickup (${reason || 'Cancelled by user'}). Master account courier booking cancelled.`,
+            detail: carrierCancelResult.success
+              ? `Shipment cancelled before courier pickup (${reason || 'Cancelled by user'}). Master account courier booking cancelled.`
+              : `Shipment cancelled before courier pickup (${reason || 'Cancelled by user'}). Carrier API cancel unconfirmed (${carrierCancelResult.message}) — please verify/cancel in courier panel.`,
             time: new Date()
           });
           await journey.save();

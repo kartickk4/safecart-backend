@@ -559,32 +559,87 @@ async function generateNimbusPostLabel(awbNumbers) {
 }
 
 /**
- * Cancel shipment order in NimbusPost API
+ * Cancel shipment or unshipped NEW order in NimbusPost API.
+ * - If an AWB exists, calls POST /v1/shipments/cancel with { awb }.
+ * - If no AWB exists (order still sitting in NEW status) or shipment cancel fails,
+ *   attempts POST /v1/orders/cancel using the NimbusPost order_id / shipment_id.
  * @param {string} awbCode
+ * @param {object} [opts]
+ * @param {string|number} [opts.orderId]
+ * @param {string|number} [opts.shipmentId]
  * @returns {Promise<{success: boolean, message: string}>}
  */
-async function cancelNimbusPostOrder(awbCode) {
-  if (!awbCode) return { success: false, message: 'No AWB provided' };
+async function cancelNimbusPostOrder(awbCode, opts = {}) {
+  const cleanAwb = awbCode ? String(awbCode).trim() : '';
+  const orderId = opts?.orderId ? String(opts.orderId).trim() : '';
+  const shipmentId = opts?.shipmentId ? String(opts.shipmentId).trim() : '';
+
+  if (!cleanAwb && !orderId && !shipmentId) {
+    return { success: false, message: 'No AWB, orderId, or shipmentId provided' };
+  }
+
   try {
     const token = await getNimbusToken();
     if (!token) {
-      console.log('[NimbusPost] Simulating order cancellation for AWB:', awbCode);
+      console.log('[NimbusPost] Simulating order cancellation:', { cleanAwb, orderId, shipmentId });
       return { success: true, message: 'Simulated cancellation' };
     }
-    const cleanAwb = String(awbCode).trim();
-    const res = await axios.post('https://api.nimbuspost.com/v1/shipments/cancel', {
-      awb: cleanAwb
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      timeout: 10000
-    });
-    console.log(`[NimbusPost Cancel] Response for AWB ${cleanAwb}:`, res.data);
+
+    const headers = {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    };
+
+    // 1. Shipped order (has AWB) → /v1/shipments/cancel
+    if (cleanAwb) {
+      try {
+        const res = await axios.post('https://api.nimbuspost.com/v1/shipments/cancel', {
+          awb: cleanAwb
+        }, { headers, timeout: 10000 });
+        console.log(`[NimbusPost Cancel] Shipment cancel response for AWB ${cleanAwb}:`, res.data);
+        if (res.data?.status) {
+          return {
+            success: true,
+            message: res.data?.message || 'NimbusPost shipment cancelled'
+          };
+        }
+      } catch (shipErr) {
+        console.warn('[NimbusPost Shipment Cancel Error]:', shipErr.response?.data || shipErr.message);
+      }
+    }
+
+    // 2. Unshipped NEW order (no AWB yet) or fallback → /v1/orders/cancel
+    if (orderId || shipmentId) {
+      const payload = orderId ? { order_id: orderId } : { shipment_id: shipmentId };
+      try {
+        const orderRes = await axios.post('https://api.nimbuspost.com/v1/orders/cancel', payload, {
+          headers,
+          timeout: 10000
+        });
+        console.log('[NimbusPost Cancel] Order cancel response:', payload, orderRes.data);
+        if (orderRes.data?.status) {
+          return {
+            success: true,
+            message: orderRes.data?.message || 'NimbusPost order cancelled'
+          };
+        }
+        return {
+          success: false,
+          message: orderRes.data?.message || 'NimbusPost did not confirm order cancellation — please cancel manually in NimbusPost dashboard'
+        };
+      } catch (orderErr) {
+        const msg = orderErr.response?.data?.message || orderErr.message;
+        console.warn('[NimbusPost Order Cancel Error]:', orderErr.response?.data || msg);
+        return {
+          success: false,
+          message: `NimbusPost order cancel failed (${msg}) — please cancel manually in NimbusPost dashboard`
+        };
+      }
+    }
+
     return {
-      success: Boolean(res.data?.status),
-      message: res.data?.message || 'NimbusPost shipment cancel requested'
+      success: false,
+      message: 'NimbusPost shipment cancel failed and no orderId was stored — please cancel manually in NimbusPost dashboard'
     };
   } catch (err) {
     console.warn('[NimbusPost Cancel Error]:', err.response?.data?.message || err.message);
