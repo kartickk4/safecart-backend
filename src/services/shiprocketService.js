@@ -741,23 +741,61 @@ const createOrderInShiprocket = async (shipment, senderUser) => {
  * @returns {Promise<{success: boolean, message: string}>}
  */
 const cancelShiprocketOrder = async (orderId, awbCode) => {
+  const cleanOrderId = orderId ? String(orderId).trim() : '';
+  const cleanAwb = awbCode ? String(awbCode).trim() : '';
+  if (!cleanOrderId && !cleanAwb) {
+    return { success: false, message: 'No Shiprocket orderId or AWB provided' };
+  }
+
   try {
     const token = await getAuthToken();
     if (!token) return { success: false, message: 'Shiprocket not authenticated' };
-    const payload = {};
-    if (orderId) payload.ids = [orderId];
-    if (awbCode) payload.awbs = [awbCode];
-    const res = await axios.post('https://apiv2.shiprocket.in/v1/external/orders/cancel', payload, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      timeout: 10000
-    });
-    console.log(`[Shiprocket Cancel] Response for order ${orderId}:`, res.data);
+
+    const headers = {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    };
+
+    // 1. If an AWB is already assigned, cancel the shipment AWB via the dedicated endpoint
+    if (cleanAwb) {
+      try {
+        const awbRes = await axios.post(
+          'https://apiv2.shiprocket.in/v1/external/orders/cancel/shipment/awbs',
+          { awbs: [cleanAwb] },
+          { headers, timeout: 10000 }
+        );
+        console.log(`[Shiprocket AWB Cancel] Response for AWB ${cleanAwb}:`, awbRes.data);
+        const awbOk = awbRes.status === 200 && awbRes.data?.status_code !== 400 && !awbRes.data?.errors;
+        if (awbOk) {
+          return {
+            success: true,
+            message: awbRes.data?.message || 'Shiprocket shipment AWB cancelled'
+          };
+        }
+      } catch (awbErr) {
+        console.warn('[Shiprocket AWB Cancel Warning]:', awbErr.response?.data || awbErr.message);
+      }
+    }
+
+    // 2. Unshipped order (or AWB cancel fallback) → /orders/cancel with { ids: [orderId] }
+    if (cleanOrderId) {
+      const idVal = /^\d+$/.test(cleanOrderId) ? Number(cleanOrderId) : cleanOrderId;
+      const res = await axios.post(
+        'https://apiv2.shiprocket.in/v1/external/orders/cancel',
+        { ids: [idVal] },
+        { headers, timeout: 10000 }
+      );
+      console.log(`[Shiprocket Cancel] Response for order ${cleanOrderId}:`, res.data);
+      const ok = res.data?.status_code === 200 || (res.status === 200 && !res.data?.errors);
+      return {
+        success: ok,
+        message: res.data?.message || (ok ? 'Shiprocket order cancelled' : 'Shiprocket order cancel failed')
+      };
+    }
+
     return {
-      success: res.data?.status_code === 200 || res.status === 200,
-      message: res.data?.message || 'Shiprocket order cancellation requested'
+      success: false,
+      message: 'Shiprocket AWB cancel failed and no orderId was available'
     };
   } catch (err) {
     console.warn('[Shiprocket Cancel Error]:', err.response?.data?.message || err.message);

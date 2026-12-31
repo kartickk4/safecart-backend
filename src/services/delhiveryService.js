@@ -621,9 +621,10 @@ const cancelDelhiveryDirectOrder = async (waybill) => {
       timeout: 10000
     });
     console.log(`[Delhivery Direct Cancel] Response for waybill ${cleanWaybill}:`, res.data);
+    const hasExplicitFailure = res.data?.status === false || Boolean(res.data?.error);
     return {
-      success: true,
-      message: res.data?.message || 'Delhivery shipment cancellation requested'
+      success: !hasExplicitFailure,
+      message: res.data?.message || res.data?.rmk || res.data?.error || (hasExplicitFailure ? 'Delhivery rejected cancellation' : 'Delhivery shipment cancellation requested')
     };
   } catch (err) {
     console.warn('[Delhivery Direct Cancel Error]:', err.response?.data || err.message);
