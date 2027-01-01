@@ -590,7 +590,13 @@ async function cancelNimbusPostOrder(awbCode, opts = {}) {
       'Content-Type': 'application/json'
     };
 
+    let awbCancelled = false;
+    let awbCancelMsg = '';
+
     // 1. Shipped order (has AWB) → /v1/shipments/cancel
+    // Note: On NimbusPost, cancelling the AWB moves the order from "Pickups" back to "New".
+    // Do NOT return early here when we also have an orderId/shipmentId — proceed to Step 2
+    // so the unshipped order itself is also cancelled out of the "New" tab.
     if (cleanAwb) {
       try {
         const res = await axios.post('https://api.nimbuspost.com/v1/shipments/cancel', {
@@ -598,17 +604,18 @@ async function cancelNimbusPostOrder(awbCode, opts = {}) {
         }, { headers, timeout: 10000 });
         console.log(`[NimbusPost Cancel] Shipment cancel response for AWB ${cleanAwb}:`, res.data);
         if (res.data?.status) {
-          return {
-            success: true,
-            message: res.data?.message || 'NimbusPost shipment cancelled'
-          };
+          awbCancelled = true;
+          awbCancelMsg = res.data?.message || 'NimbusPost AWB/pickup cancelled';
+        } else {
+          awbCancelMsg = res.data?.message || 'NimbusPost AWB cancel returned false';
         }
       } catch (shipErr) {
-        console.warn('[NimbusPost Shipment Cancel Error]:', shipErr.response?.data || shipErr.message);
+        awbCancelMsg = shipErr.response?.data?.message || shipErr.message;
+        console.warn('[NimbusPost Shipment Cancel Error]:', shipErr.response?.data || awbCancelMsg);
       }
     }
 
-    // 2. Unshipped NEW order (no AWB yet) or fallback → /v1/orders/cancel
+    // 2. Always attempt to cancel the order itself out of NimbusPost's "New" tab
     if (orderId || shipmentId) {
       const payload = orderId ? { order_id: orderId } : { shipment_id: shipmentId };
       try {
@@ -620,26 +627,39 @@ async function cancelNimbusPostOrder(awbCode, opts = {}) {
         if (orderRes.data?.status) {
           return {
             success: true,
-            message: orderRes.data?.message || 'NimbusPost order cancelled'
+            message: awbCancelled
+              ? `${awbCancelMsg}; order removed from New`
+              : (orderRes.data?.message || 'NimbusPost order cancelled')
           };
         }
         return {
-          success: false,
-          message: orderRes.data?.message || 'NimbusPost did not confirm order cancellation — please cancel manually in NimbusPost dashboard'
+          success: awbCancelled,
+          message: awbCancelled
+            ? `${awbCancelMsg} (moved to New; order cancel API did not confirm: ${orderRes.data?.message || 'unknown'})`
+            : (orderRes.data?.message || 'NimbusPost did not confirm order cancellation — please cancel manually in NimbusPost dashboard')
         };
       } catch (orderErr) {
         const msg = orderErr.response?.data?.message || orderErr.message;
-        console.warn('[NimbusPost Order Cancel Error]:', orderErr.response?.data || msg);
+        console.warn('[NimbusPost Order Cancel Error]:', orderErr.response?.status, orderErr.response?.data || msg);
         return {
-          success: false,
-          message: `NimbusPost order cancel failed (${msg}) — please cancel manually in NimbusPost dashboard`
+          success: awbCancelled,
+          message: awbCancelled
+            ? `${awbCancelMsg} (moved to New; order cancel endpoint returned ${orderErr.response?.status || msg} — cancel manually from New tab if needed)`
+            : `NimbusPost order cancel failed (${msg}) — please cancel manually in NimbusPost dashboard`
         };
       }
     }
 
+    if (awbCancelled) {
+      return {
+        success: true,
+        message: `${awbCancelMsg} (no orderId stored to cancel from New tab)`
+      };
+    }
+
     return {
       success: false,
-      message: 'NimbusPost shipment cancel failed and no orderId was stored — please cancel manually in NimbusPost dashboard'
+      message: awbCancelMsg || 'NimbusPost shipment cancel failed and no orderId was stored — please cancel manually in NimbusPost dashboard'
     };
   } catch (err) {
     console.warn('[NimbusPost Cancel Error]:', err.response?.data?.message || err.message);
