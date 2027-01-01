@@ -453,7 +453,7 @@ const verifyPayment = async (req, res) => {
 const getWalletBalance = async (req, res) => {
   try {
     // Strict account isolation: always read the authenticated user's own wallet
-    const user = await User.findById(req.user._id).select('walletBalance cashbackBalance payoutsFrozen fullName email role');
+    const user = await User.findById(req.user._id).select('walletBalance cashbackBalance totalCashbackEarned payoutsFrozen fullName email role');
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -482,6 +482,7 @@ const getWalletBalance = async (req, res) => {
 
     const currentBalance = parseFloat((Number(user.walletBalance) || 0).toFixed(2));
     const cashback = parseFloat((Number(user.cashbackBalance) || 0).toFixed(2));
+    const totalCashbackEarned = parseFloat((Number(user.totalCashbackEarned) || 0).toFixed(2));
     const [activeShipmentsCount, ledgerCheck, dailyCashback] = await Promise.all([
       getActiveShipmentsCount(user._id),
       verifyUserWithdrawableLedger(user._id),
@@ -523,6 +524,7 @@ const getWalletBalance = async (req, res) => {
         maxReserveCap: 1000,
         totalRecharged,
         totalDeducted,
+        totalCashbackEarned,
         dailyCashback
       },
       buyerWallet: {
@@ -546,6 +548,7 @@ const getWalletBalance = async (req, res) => {
       reservePerShipment: 100,
       maxReserveCap: 1000,
       cashbackBalance: cashback,
+      totalCashbackEarned,
       totalRecharged,
       totalDeducted,
       dailyCashback,
