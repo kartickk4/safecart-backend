@@ -111,6 +111,8 @@ const getOffers = async (req, res) => {
 
     const now = new Date();
     const isJanuary = now.getMonth() === 0; // 0 = January
+    const OFFER_STARTS_AT = '2027-01-01T00:00:00+05:30';
+    const OFFER_EXPIRES_AT = '2027-01-31T23:59:59+05:30';
     const totalCashbackEarned = parseFloat(
       Math.max(Number(cashbackAgg?.[0]?.total) || 0, Number(user.cashbackBalance) || 0).toFixed(2)
     );
@@ -127,7 +129,9 @@ const getOffers = async (req, res) => {
         rewardLabel: '₹50 OFF',
         badge: isJanuary ? 'Active Now' : 'January Offer',
         status: totalShipments === 0 ? (isJanuary ? 'eligible' : 'upcoming') : 'used',
-        validity: 'Valid Jan 1 – Jan 31',
+        validity: 'Valid Jan 1 – Jan 31, 2027',
+        startsAt: OFFER_STARTS_AT,
+        expiresAt: OFFER_EXPIRES_AT,
         ctaTab: 'create-shipment',
         ctaLabel: totalShipments === 0 ? 'Book First Shipment' : 'View Shipments'
       },
@@ -139,7 +143,9 @@ const getOffers = async (req, res) => {
         rewardLabel: '₹5 / ORDER',
         badge: 'Active',
         status: 'active',
-        validity: 'Auto-applied at checkout',
+        validity: 'Auto-applied · Valid till 31 Jan 2027',
+        startsAt: OFFER_STARTS_AT,
+        expiresAt: OFFER_EXPIRES_AT,
         ctaTab: 'rate-calculator',
         ctaLabel: 'Check Live Rates'
       },
@@ -151,7 +157,9 @@ const getOffers = async (req, res) => {
         rewardLabel: 'UP TO ₹10',
         badge: 'Active Session',
         status: 'active',
-        validity: 'Credited after delivery confirmation',
+        validity: 'Valid till 31 Jan 2027',
+        startsAt: OFFER_STARTS_AT,
+        expiresAt: OFFER_EXPIRES_AT,
         metaValue: `₹${totalCashbackEarned.toFixed(2)} earned`,
         ctaTab: 'wallet',
         ctaLabel: 'View Wallet'
@@ -164,7 +172,9 @@ const getOffers = async (req, res) => {
         rewardLabel: '₹100 BONUS',
         badge: milestoneClaimed ? 'Claimed' : (milestoneEligible ? 'Ready to Claim' : 'In Progress'),
         status: milestoneClaimed ? 'claimed' : (milestoneEligible ? 'claimable' : 'in_progress'),
-        validity: 'One-time reward per seller account',
+        validity: 'One-time reward · Valid till 31 Jan 2027',
+        startsAt: OFFER_STARTS_AT,
+        expiresAt: OFFER_EXPIRES_AT,
         progress: {
           current: Math.min(successfulShipments, MILESTONE_100_TARGET),
           target: MILESTONE_100_TARGET,
