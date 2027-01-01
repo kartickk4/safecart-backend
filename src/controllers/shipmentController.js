@@ -169,7 +169,16 @@ const DASHBOARD_SHIPMENT_PROJECTION = [
   'oldItemReceivedBySupplier',
   'replacementItemDispatched',
   'replacementPickupAwbCode',
-  'replacementApproved'
+  'replacementApproved',
+  'ndrStatus',
+  'ndrReason',
+  'ndrAttemptCount',
+  'pickupRate',
+  'deliveryCharge',
+  'courierDeliveryCharge',
+  'supplierCashbackPaid',
+  'supplierCashbackAmount',
+  'pickupRateComparison'
 ].join(' ');
 
 /**
