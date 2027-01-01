@@ -673,9 +673,10 @@ const submitDelhiveryNdrAction = async ({ waybill, action = 're-attempt', addres
         { headers, timeout: 10000 }
       );
       console.log(`[Delhivery Direct NDR] RTO response for waybill ${cleanWaybill}:`, res.data);
+      const rtoFailed = res.data?.status === false || Boolean(res.data?.error);
       return {
-        success: true,
-        message: res.data?.message || 'Delhivery RTO requested'
+        success: !rtoFailed,
+        message: res.data?.message || res.data?.rmk || res.data?.error || (rtoFailed ? 'Delhivery rejected RTO request' : 'Delhivery RTO requested')
       };
     }
 
@@ -693,9 +694,11 @@ const submitDelhiveryNdrAction = async ({ waybill, action = 're-attempt', addres
       { headers, timeout: 12000 }
     );
     console.log(`[Delhivery Direct NDR] RE-ATTEMPT response for waybill ${cleanWaybill}:`, ndrRes.data);
+    const reattemptFailed = ndrRes.data?.status === false || Boolean(ndrRes.data?.error);
+    const ok = (ndrRes.status === 200 || ndrRes.status === 201) && !reattemptFailed;
     return {
-      success: ndrRes.status === 200 || ndrRes.status === 201,
-      message: ndrRes.data?.message || 'Delhivery NDR RE-ATTEMPT submitted'
+      success: ok,
+      message: ndrRes.data?.message || ndrRes.data?.error || (ok ? 'Delhivery NDR RE-ATTEMPT submitted' : 'Delhivery rejected RE-ATTEMPT request')
     };
   } catch (err) {
     const msg = err.response?.data?.message || err.response?.data?.error || err.message;

@@ -4608,6 +4608,15 @@ const sellerNdrAction = async (req, res) => {
       comments: comments || (normalizedAction === 'rto' ? 'Seller approved RTO' : 'Seller requested delivery reattempt')
     });
 
+    if (!courierResult || !courierResult.success) {
+      return res.status(400).json({
+        success: false,
+        courierSynced: false,
+        error: courierResult?.message || `Courier partner rejected '${normalizedAction}' request for ${shipment.shipmentId}.`,
+        courierMessage: courierResult?.message || 'Courier API did not confirm the action'
+      });
+    }
+
     if (normalizedAction === 'rto') {
       shipment.ndrStatus = 'RTO_Initiated';
       shipment.ndrResolutionLoggedAt = new Date();
@@ -4622,11 +4631,11 @@ const sellerNdrAction = async (req, res) => {
     return res.json({
       success: true,
       message: normalizedAction === 'rto'
-        ? `RTO initiated for ${shipment.shipmentId}.`
-        : `Reattempt instruction submitted for ${shipment.shipmentId}.`,
+        ? `RTO confirmed with courier for ${shipment.shipmentId}.`
+        : `Reattempt submitted to courier for ${shipment.shipmentId}.`,
       shipmentId: shipment.shipmentId,
       ndrStatus: shipment.ndrStatus,
-      courierSynced: Boolean(courierResult.success),
+      courierSynced: true,
       courierMessage: courierResult.message
     });
   } catch (err) {
