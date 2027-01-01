@@ -89,6 +89,14 @@ const UserSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  dpdpConsentAcceptedAt: {
+    type: Date,
+    default: null
+  },
+  dpdpPolicyVersion: {
+    type: String,
+    default: ''
+  },
   cashfreeBeneficiaryId: {
     type: String,
     default: ""

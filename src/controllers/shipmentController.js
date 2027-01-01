@@ -3252,8 +3252,8 @@ const getQrLabel = async (req, res) => {
       shipment.deliveryOtpUsed = false;
       await shipment.save();
     }
-    const frontendBase = process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',')[0].trim() : 'http://localhost:3001';
-    const qrUrl = `${frontendBase}/qr-confirm/${shipment.inboxQrToken}`;
+    const buyerBase = (process.env.BUYER_FRONTEND_URL || 'https://buyer.securekaro.in').replace(/\/+$/, '');
+    const qrUrl = `${buyerBase}/qr-confirm/${shipment.inboxQrToken}`;
     res.json({
       shipmentId: shipment.shipmentId,
       receiverName: shipment.receiverName,
@@ -3304,8 +3304,8 @@ const getReplacementQrLabel = async (req, res) => {
       shipment.replacementDeliveryOtpUsed = false;
       await shipment.save();
     }
-    const frontendBase = process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',')[0].trim() : 'http://localhost:3001';
-    const qrUrl = `${frontendBase}/qr-confirm/${shipment.replacementQrToken}`;
+    const buyerBase = (process.env.BUYER_FRONTEND_URL || 'https://buyer.securekaro.in').replace(/\/+$/, '');
+    const qrUrl = `${buyerBase}/qr-confirm/${shipment.replacementQrToken}`;
     res.json({
       shipmentId: shipment.shipmentId,
       receiverName: shipment.receiverName,
@@ -3588,6 +3588,48 @@ const publicQrSendOtp = async (req, res) => {
   }
 };
 
+// Helper: DPDP-compliant opt-in buyer account creation (ONLY runs when buyer explicitly consents)
+const ensureOptedInBuyerAccount = async ({ phone, shipment, consentAccepted }) => {
+  if (consentAccepted !== true) {
+    return { buyerAccountCreated: false, buyerAccountLinked: false };
+  }
+  const cleanPhone = String(phone || shipment?.receiverPhone || '').replace(/\D/g, '').slice(-10);
+  if (cleanPhone.length !== 10) {
+    return { buyerAccountCreated: false, buyerAccountLinked: false };
+  }
+  try {
+    const existing = await User.findOne({ phone: cleanPhone }).select('_id dpdpConsentAcceptedAt');
+    if (existing) {
+      if (!existing.dpdpConsentAcceptedAt) {
+        await User.updateOne(
+          { _id: existing._id },
+          { $set: { dpdpConsentAcceptedAt: new Date(), dpdpPolicyVersion: '2027-01', isPhoneVerified: true } }
+        );
+      }
+      return { buyerAccountCreated: false, buyerAccountLinked: true };
+    }
+    const randomPass = crypto.randomBytes(24).toString('hex');
+    const bcrypt = require('bcryptjs');
+    const passwordHash = await bcrypt.hash(randomPass, 10);
+    await User.create({
+      email: `buyer_${cleanPhone}@phone.securekaro.in`,
+      passwordHash,
+      phone: cleanPhone,
+      fullName: (shipment?.receiverName || 'SecureKaro Buyer').trim().slice(0, 100),
+      role: 'Receiver',
+      authProvider: 'phone_otp',
+      isPhoneVerified: true,
+      passwordSetByUser: false,
+      dpdpConsentAcceptedAt: new Date(),
+      dpdpPolicyVersion: '2027-01'
+    });
+    return { buyerAccountCreated: true, buyerAccountLinked: true };
+  } catch (acctErr) {
+    console.warn('[QR OPT-IN BUYER ACCOUNT] Non-blocking error:', acctErr.message);
+    return { buyerAccountCreated: false, buyerAccountLinked: false };
+  }
+};
+
 // ── STEP 2: Verify OTP + action: confirm or return ──────────────────────────
 const publicQrConfirm = async (req, res) => {
   try {
@@ -3603,8 +3645,11 @@ const publicQrConfirm = async (req, res) => {
       comments,
       defectDescription,
       defectPhotoUrl,
-      bankDetails
+      bankDetails,
+      createBuyerAccount,
+      dpdpConsent
     } = req.body || {};
+    const buyerOptInConsent = createBuyerAccount === true && dpdpConsent === true;
 
     if (typeof token !== 'string' || !token.trim() || token === 'undefined') {
       return res.status(400).json({ error: 'Invalid QR code token.' });
@@ -3893,6 +3938,12 @@ const publicQrConfirm = async (req, res) => {
         console.warn('[QR RETURN] Notification error:', notifErr.message);
       }
 
+      const buyerAcct = await ensureOptedInBuyerAccount({
+        phone: phone || shipment.receiverPhone,
+        shipment,
+        consentAccepted: buyerOptInConsent
+      });
+
       return res.json({
         success: true,
         action: 'return',
@@ -3900,7 +3951,8 @@ const publicQrConfirm = async (req, res) => {
         shipmentId: shipment.shipmentId,
         description: shipment.description,
         returnReason: finalReason,
-        returnType: finalType
+        returnType: finalType,
+        ...buyerAcct
       });
     }
 
@@ -4016,6 +4068,12 @@ const publicQrConfirm = async (req, res) => {
       console.warn('[QR CONFIRM] Cashback grant note (non-blocking):', cbErr.message);
     }
 
+    const buyerAcct = await ensureOptedInBuyerAccount({
+      phone: phone || shipment.receiverPhone,
+      shipment,
+      consentAccepted: buyerOptInConsent
+    });
+
     res.json({
       success: true,
       action: 'confirm',
@@ -4030,6 +4088,7 @@ const publicQrConfirm = async (req, res) => {
       confirmedAt: shipment.inboxQrConfirmedAt,
       confirmMethod: 'qr_scan',
       returnAllowed: shipment.returnAllowed,
+      ...buyerAcct,
       cashback: cashbackResult?.success ? {
         amount: cashbackResult.amount,
         tier: cashbackResult.tier,
