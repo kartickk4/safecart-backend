@@ -88,22 +88,24 @@ const sendWhatsAppMessage = async ({ phone, templateName, parameters = [], fallb
       });
     }
 
+    const primaryLang = (process.env.WA_TEMPLATE_LANG || 'en').trim();
     templatePayload = {
       messaging_product: 'whatsapp',
       to: e164Phone,
       type: 'template',
       template: {
         name: templateName,
-        language: { code: 'en_US' },
+        language: { code: primaryLang },
         ...(components.length > 0 ? { components } : {})
       }
     };
   }
 
-  // 2. Dispatch via Template First
+  // 2. Dispatch via Template First (auto-retries 'en' <-> 'en_US' on Meta #132001)
   if (templatePayload) {
     try {
-      console.log(`[WHATSAPP LIVE] Sending template '${templateName}' to +${e164Phone}`);
+      const primaryLang = templatePayload.template.language.code;
+      console.log(`[WHATSAPP LIVE] Sending template '${templateName}' (${primaryLang}) to +${e164Phone}`);
       const response = await axios.post(
         `https://graph.facebook.com/v21.0/${WA_PHONE_ID}/messages`,
         templatePayload,
@@ -117,10 +119,39 @@ const sendWhatsAppMessage = async ({ phone, templateName, parameters = [], fallb
       );
 
       const messageId = response.data?.messages?.[0]?.id;
-      console.log(`[WHATSAPP SUCCESS] Template '${templateName}' dispatched: ${messageId}`);
-      return { success: true, mode: 'live_template', templateName, phone: e164Phone, messageId };
+      console.log(`[WHATSAPP SUCCESS] Template '${templateName}' (${primaryLang}) dispatched: ${messageId}`);
+      return { success: true, mode: 'live_template', templateName, language: primaryLang, phone: e164Phone, messageId };
     } catch (templateErr) {
-      const metaError = templateErr.response?.data?.error;
+      let metaError = templateErr.response?.data?.error;
+
+      // Auto-retry once with alternate English code when Meta reports translation missing (#132001)
+      if (metaError?.code === 132001 && (templatePayload.template.language.code === 'en' || templatePayload.template.language.code === 'en_US')) {
+        const altLang = templatePayload.template.language.code === 'en' ? 'en_US' : 'en';
+        try {
+          console.log(`[WHATSAPP RETRY] Retrying template '${templateName}' with language '${altLang}' for +${e164Phone}`);
+          const retryPayload = {
+            ...templatePayload,
+            template: { ...templatePayload.template, language: { code: altLang } }
+          };
+          const retryRes = await axios.post(
+            `https://graph.facebook.com/v21.0/${WA_PHONE_ID}/messages`,
+            retryPayload,
+            {
+              headers: {
+                Authorization: `Bearer ${WA_TOKEN}`,
+                'Content-Type': 'application/json'
+              },
+              timeout: 10000
+            }
+          );
+          const retryMsgId = retryRes.data?.messages?.[0]?.id;
+          console.log(`[WHATSAPP SUCCESS] Template '${templateName}' (${altLang}) dispatched: ${retryMsgId}`);
+          return { success: true, mode: 'live_template', templateName, language: altLang, phone: e164Phone, messageId: retryMsgId };
+        } catch (retryErr) {
+          metaError = retryErr.response?.data?.error || metaError;
+        }
+      }
+
       console.warn(`[WHATSAPP TEMPLATE NOTE] Template '${templateName}' was not accepted by Meta:`, metaError?.message || templateErr.message);
 
       // If template fails, try fallback text if recipient has an active 24h session
