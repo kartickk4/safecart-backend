@@ -1196,6 +1196,23 @@ const createShipment = async (req, res) => {
     // Refresh affected dashboard summaries
     invalidateDashboardCache();
 
+    // Link back to fetched Shopify/WooCommerce store order when booked from Store Channels
+    if (req.body.externalOrderId && (req.body.externalPlatform === 'shopify' || req.body.externalPlatform === 'woocommerce')) {
+      try {
+        const ExternalOrder = require('../models/ExternalOrder');
+        await ExternalOrder.updateOne(
+          {
+            sellerId: sender._id,
+            platform: req.body.externalPlatform,
+            externalOrderId: String(req.body.externalOrderId)
+          },
+          { $set: { importedShipmentId: shipment.shipmentId } }
+        );
+      } catch (linkErr) {
+        console.warn('[Store Order Link Warning]:', linkErr.message);
+      }
+    }
+
     // 🎁 Stepped Daily Volume Seller Cashback (authoritative IST daily count, fixed floor ₹5)
     // Orders 1-10/day = ₹8 | Orders 11-25/day = ₹7 | Orders 26-50/day = ₹6 | Orders 51+/day = ₹5 (floor)
     // Only credited immediately when shipping/COD charges are actually paid (> ₹0) out of pocket now;

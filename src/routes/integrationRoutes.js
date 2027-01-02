@@ -215,7 +215,7 @@ async function syncOrdersForStore(storeDoc) {
     const token = decryptSecret(storeDoc.accessTokenEncrypted);
     if (!token) throw new Error('Shopify access token missing. Please reconnect the store.');
     const version = storeDoc.apiVersion || SHOPIFY_API_VERSION;
-    const url = `https://${storeDoc.storeDomain}/admin/api/${version}/orders.json?status=open&limit=50&order=created_at+desc`;
+    const url = `https://${storeDoc.storeDomain}/admin/api/${version}/orders.json?status=open&fulfillment_status=unfulfilled&limit=50&order=created_at+desc`;
     const res = await axios.get(url, {
       headers: { 'X-Shopify-Access-Token': token },
       timeout: 15000
@@ -228,7 +228,7 @@ async function syncOrdersForStore(storeDoc) {
     if (!ck || !cs) throw new Error('WooCommerce API keys missing. Please reconnect the store.');
     const url = `${storeDoc.storeDomain}/wp-json/wc/v3/orders?status=processing,on-hold,pending&per_page=50&orderby=date&order=desc`;
     const res = await axios.get(url, {
-      params: { consumer_key: ck, consumer_secret: cs },
+      auth: { username: ck, password: cs },
       timeout: 15000
     });
     const orders = Array.isArray(res.data) ? res.data : [];
@@ -508,7 +508,7 @@ router.post('/woocommerce/connect', protect, async (req, res) => {
 
     try {
       await axios.get(`${storeUrl}/wp-json/wc/v3/orders?per_page=1`, {
-        params: { consumer_key: consumerKey, consumer_secret: consumerSecret },
+        auth: { username: consumerKey, password: consumerSecret },
         timeout: 12000
       });
     } catch (verifyErr) {
