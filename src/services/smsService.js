@@ -384,18 +384,21 @@ const sendWalletRechargeSms = async ({ phone, amount, balance }) => {
 };
 
 /**
- * Sends NDR (Non-Delivery Report) alert to buyer via WhatsApp + DLT SMS fallback.
+ * Sends NDR (Non-Delivery Report) alert to buyer via WhatsApp.
+ * Only sends a fallback DLT SMS when WhatsApp fails AND a dedicated NDR template
+ * (FAST2SMS_NDR_TEMPLATE_ID) is configured — never reuses booking template 232321.
  */
 const sendNdrAlertSms = async ({ phone, receiverName, shipmentId, carrierName, awbCode, ndrReason, resolutionUrl }) => {
   const mobileCheck = validateIndianMobile(phone);
   if (!mobileCheck.valid) {
-    return { success: false, error: 'Invalid buyer phone number for NDR alert' };
+    return { success: false, whatsappSent: false, smsSent: false, error: 'Invalid buyer phone number for NDR alert' };
   }
   const cleanPhone = mobileCheck.clean10;
 
+  let waRes = null;
   try {
     if (whatsappService && whatsappService.sendNdrResolutionWhatsApp) {
-      await whatsappService.sendNdrResolutionWhatsApp({
+      waRes = await whatsappService.sendNdrResolutionWhatsApp({
         phone: cleanPhone,
         receiverName,
         shipmentId,
@@ -407,25 +410,42 @@ const sendNdrAlertSms = async ({ phone, receiverName, shipmentId, carrierName, a
     }
   } catch (waErr) {
     console.warn('[NDR WHATSAPP Warning]:', waErr.message);
+    waRes = { success: false, error: waErr.message };
   }
 
-  // Fallback DLT SMS (Template 232321) if Fast2SMS key is configured and within SMS quota
-  try {
-    const fast2smsKey = process.env.FAST2SMS_API_KEY;
-    const quota = checkAndRecordSmsQuota(cleanPhone);
-    const trackingCode = awbCode || (shipmentId ? String(shipmentId).slice(-10) : 'PARCEL');
-    if (fast2smsKey && quota.allowed) {
-      const rawBody = `sender_id=SECKRO&message=232321&route=dlt&numbers=${cleanPhone}&variables_values=${encodeURIComponent(trackingCode)}`;
-      await axios.post('https://www.fast2sms.com/dev/bulkV2', rawBody, {
-        headers: { authorization: fast2smsKey, 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: 10000
-      });
+  const whatsappSent = Boolean(waRes && waRes.success);
+  let smsSent = false;
+
+  // Fallback DLT SMS ONLY if WhatsApp failed AND a dedicated NDR DLT template ID is configured
+  const ndrDltTemplateId = (process.env.FAST2SMS_NDR_TEMPLATE_ID || '').trim();
+  if (!whatsappSent && ndrDltTemplateId) {
+    try {
+      const fast2smsKey = process.env.FAST2SMS_API_KEY;
+      const quota = checkAndRecordSmsQuota(cleanPhone);
+      const trackingCode = awbCode || shipmentId || 'PARCEL';
+      if (fast2smsKey && quota.allowed) {
+        const rawBody = `sender_id=SECKRO&message=${encodeURIComponent(ndrDltTemplateId)}&route=dlt&numbers=${cleanPhone}&variables_values=${encodeURIComponent(trackingCode)}`;
+        await axios.post('https://www.fast2sms.com/dev/bulkV2', rawBody, {
+          headers: { authorization: fast2smsKey, 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: 10000
+        });
+        smsSent = true;
+      }
+    } catch (dltErr) {
+      console.warn('[NDR DLT SMS Warning]:', dltErr.message);
     }
-  } catch (dltErr) {
-    console.warn('[NDR DLT SMS Warning]:', dltErr.message);
+  } else if (!whatsappSent && !ndrDltTemplateId) {
+    console.warn(`[NDR ALERT] WhatsApp failed for ${shipmentId} (${waRes?.error || 'unknown'}) and FAST2SMS_NDR_TEMPLATE_ID is not set. Skipping wrong booking template 232321.`);
   }
 
-  return { success: true, phone: cleanPhone };
+  return {
+    success: whatsappSent || smsSent,
+    phone: cleanPhone,
+    whatsappSent,
+    whatsappMode: waRes?.mode || 'unavailable',
+    whatsappError: whatsappSent ? '' : (waRes?.error || 'WhatsApp delivery failed'),
+    smsSent
+  };
 };
 
 module.exports = {

@@ -4410,7 +4410,7 @@ const triggerNdrAlert = async (req, res) => {
     const smsService = require('../services/smsService');
     const resolutionUrl = ndrService.buildNdrResolutionUrl(shipment.shipmentId);
 
-    await smsService.sendNdrAlertSms({
+    const ndrRes = await smsService.sendNdrAlertSms({
       phone: shipment.receiverPhone,
       receiverName: shipment.receiverName,
       shipmentId: shipment.shipmentId,
@@ -4420,9 +4420,25 @@ const triggerNdrAlert = async (req, res) => {
       resolutionUrl
     });
 
+    if (!ndrRes?.success) {
+      return res.status(502).json({
+        success: false,
+        error: `NDR WhatsApp could not be delivered: ${ndrRes?.whatsappError || 'Check Meta template securekaro_ndr_alert approval & WHATSAPP_TOKEN'}.`,
+        whatsappSent: false,
+        smsSent: false,
+        shipmentId: shipment.shipmentId,
+        ndrStatus: shipment.ndrStatus,
+        resolutionUrl
+      });
+    }
+
     return res.json({
       success: true,
-      message: `NDR Resolution link sent via WhatsApp & SMS to +${shipment.receiverPhone}`,
+      message: ndrRes.whatsappSent
+        ? `NDR Resolution link sent via WhatsApp to +${shipment.receiverPhone}`
+        : `NDR Resolution link sent via fallback SMS to +${shipment.receiverPhone}`,
+      whatsappSent: ndrRes.whatsappSent,
+      smsSent: ndrRes.smsSent,
       shipmentId: shipment.shipmentId,
       ndrStatus: shipment.ndrStatus,
       ndrAttemptCount: attempts,
