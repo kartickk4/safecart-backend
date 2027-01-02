@@ -1199,6 +1199,10 @@ const createShipment = async (req, res) => {
     // Link back to fetched Shopify/WooCommerce store order when booked from Store Channels
     if (req.body.externalOrderId && (req.body.externalPlatform === 'shopify' || req.body.externalPlatform === 'woocommerce')) {
       try {
+        shipment.externalPlatform = req.body.externalPlatform;
+        shipment.externalOrderId = String(req.body.externalOrderId);
+        await shipment.save();
+
         const ExternalOrder = require('../models/ExternalOrder');
         await ExternalOrder.updateOne(
           {
@@ -1996,6 +2000,24 @@ const dispatchShipment = async (req, res) => {
         });
       } catch (smsErr) {
         console.error('[DISPATCH] SMS notification failed (non-blocking):', smsErr.message);
+      }
+
+      // Non-blocking two-way fulfillment push back to Shopify / WooCommerce store
+      if (shipment.externalPlatform && shipment.externalOrderId) {
+        Promise.resolve().then(async () => {
+          try {
+            const { pushFulfillmentToStore } = require('../services/storeSyncService');
+            const pushRes = await pushFulfillmentToStore(shipment, { status: 'dispatched' });
+            if (pushRes?.pushed) {
+              await Shipment.updateOne(
+                { _id: shipment._id },
+                { $set: { externalFulfillmentPushedAt: new Date() } }
+              );
+            }
+          } catch (pushErr) {
+            console.warn('[DISPATCH] Store fulfillment push failed (non-blocking):', pushErr.message);
+          }
+        });
       }
 
       // In-app notification for receiver if registered on SecureKaro

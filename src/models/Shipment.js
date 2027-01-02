@@ -916,6 +916,20 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Source e-commerce channel link (Shopify / WooCommerce)
+  externalPlatform: {
+    type: String,
+    enum: ['', 'shopify', 'woocommerce'],
+    default: ''
+  },
+  externalOrderId: {
+    type: String,
+    default: ''
+  },
+  externalFulfillmentPushedAt: {
+    type: Date,
+    default: null
+  },
 
   createdAt: {
     type: Date,

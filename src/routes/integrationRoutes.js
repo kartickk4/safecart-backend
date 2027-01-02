@@ -607,4 +607,67 @@ router.delete('/stores/:storeId', protect, async (req, res) => {
   }
 });
 
+/**
+ * POST /api/v1/integrations/shopify/webhook
+ * Real-time Shopify orders/create webhook receiver (HMAC verified).
+ */
+router.post('/shopify/webhook', async (req, res) => {
+  const secret = process.env.SHOPIFY_CLIENT_SECRET || '';
+  const hmacHeader = String(req.headers['x-shopify-hmac-sha256'] || '');
+  const shopDomain = normalizeShopifyDomain(req.headers['x-shopify-shop-domain']);
+
+  if (!secret || !hmacHeader || !shopDomain) {
+    return res.status(401).json({ error: 'Invalid webhook headers.' });
+  }
+
+  try {
+    const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+    const digest = crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
+    const a = Buffer.from(hmacHeader);
+    const b = Buffer.from(digest);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Invalid Shopify webhook signature.' });
+    }
+  } catch {
+    return res.status(401).json({ error: 'Webhook verification failed.' });
+  }
+
+  // Acknowledge immediately
+  res.sendStatus(200);
+
+  try {
+    const storeDoc = await StoreConnection.findOne({
+      platform: 'shopify',
+      storeDomain: shopDomain,
+      status: 'active'
+    });
+    if (!storeDoc || !req.body?.id) return;
+
+    const ord = normalizeShopifyOrder(req.body);
+    await ExternalOrder.findOneAndUpdate(
+      {
+        sellerId: storeDoc.sellerId,
+        platform: 'shopify',
+        externalOrderId: ord.externalOrderId
+      },
+      {
+        $set: {
+          ...ord,
+          storeId: storeDoc._id,
+          sellerId: storeDoc.sellerId,
+          platform: 'shopify'
+        }
+      },
+      { upsert: true, new: true }
+    );
+
+    const totalCount = await ExternalOrder.countDocuments({ sellerId: storeDoc.sellerId, storeId: storeDoc._id });
+    storeDoc.lastSyncedAt = new Date();
+    storeDoc.totalOrdersImported = totalCount;
+    await storeDoc.save();
+  } catch (err) {
+    console.warn('[Shopify Webhook Save Warning]:', err.message);
+  }
+});
+
 module.exports = router;
