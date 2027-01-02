@@ -413,8 +413,8 @@ async function fetchLiveShiprocketRates(fromPincode, toPincode, weightKg = 0.5, 
       const baseRate = parseFloat(c.rate) || 0;
       const codCharge = isReverse ? 0 : (parseFloat(c.cod_charges) || 0);
       const rawFreight = parseFloat(c.freight_charge) || parseFloat((baseRate - codCharge).toFixed(2));
-      // Platform ₹5 seller discount applied on forward shipments only (exact cost on reverse pickups)
-      const discountApplied = isReverse ? 0 : 5.00;
+      // Platform ₹4 seller discount applied on forward shipments only (exact cost on reverse pickups)
+      const discountApplied = isReverse ? 0 : 4.00;
       const discountedFreight = isReverse
         ? parseFloat(rawFreight.toFixed(2))
         : Math.max(10, parseFloat((rawFreight - discountApplied).toFixed(2)));

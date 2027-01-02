@@ -16,7 +16,7 @@ const BASE_URL = DELHIVERY_ENV === 'PROD'
 
 /**
  * Fetch live shipping rates directly from Delhivery Invoice Charges API.
- * Applies the SecureKaro ₹5 seller rate offset.
+ * Applies the SecureKaro ₹4 seller rate offset.
  *
  * @param {Object} params
  * @param {string} params.fromPincode - Origin / Pickup pincode (6 digits)
@@ -101,8 +101,8 @@ const fetchDirectDelhiveryRate = async ({
       return null;
     }
 
-    // Apply platform ₹5 discount on forward shipments only (never undercharge reverse pickups)
-    const discountApplied = isReverse ? 0 : 5.00;
+    // Apply platform ₹4 discount on forward shipments only (never undercharge reverse pickups)
+    const discountApplied = isReverse ? 0 : 4.00;
     const rawFreight = parseFloat((data.charge_DL || 0).toFixed(2));
     const discountedFreight = isReverse
       ? rawFreight

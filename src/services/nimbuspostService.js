@@ -148,8 +148,8 @@ async function fetchLiveNimbusRates(fromPincode, toPincode, weightKg = 0.5, dime
       const rawFreightRate = parseFloat(c.freight_charges ?? c.freight_charge ?? 0);
       const codCharge = (!isReverse && isCod) ? parseFloat(c.cod_charges ?? 0) : 0;
       const totalCharge = parseFloat(c.total_charges ?? (rawFreightRate + codCharge));
-      // Platform ₹5 seller discount applied on forward shipments only (exact cost on reverse pickups)
-      const discountApplied = isReverse ? 0 : 5.00;
+      // Platform ₹4 seller discount applied on forward shipments only (exact cost on reverse pickups)
+      const discountApplied = isReverse ? 0 : 4.00;
       const discountedFreight = isReverse
         ? parseFloat(rawFreightRate.toFixed(2))
         : Math.max(10, parseFloat((rawFreightRate - discountApplied).toFixed(2)));
@@ -231,7 +231,7 @@ function getRealisticNimbusQuotes(fromPincode, toPincode, weightKg = 0.5, isCod 
 
   return Object.entries(nimbusBaseRates).map(([slug, data]) => {
     const rawFreight = parseFloat((data.baseFreight * weightSlabs).toFixed(2));
-    const discountedFreight = Math.max(10, parseFloat((rawFreight - 5.00).toFixed(2)));
+    const discountedFreight = Math.max(10, parseFloat((rawFreight - 4.00).toFixed(2)));
     const codCharge = isCod ? data.codFee : 0;
     const finalPrice = parseFloat((discountedFreight + codCharge).toFixed(2));
     const names = { [slug]: data.name };
@@ -247,7 +247,7 @@ function getRealisticNimbusQuotes(fromPincode, toPincode, weightKg = 0.5, isCod 
       exactRate: finalPrice,
       originalRate: parseFloat((rawFreight + codCharge).toFixed(2)),
       originalFreight: rawFreight,
-      discountOffset: 5.00,
+      discountOffset: 4.00,
       freightCharge: discountedFreight,
       codCharge,
       whatsappCharge: 0,

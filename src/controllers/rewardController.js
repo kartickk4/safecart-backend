@@ -137,10 +137,10 @@ const getOffers = async (req, res) => {
       },
       {
         id: 'flat_5_shipping_discount',
-        title: 'Flat ₹5 Off Every Shipment',
+        title: 'Flat ₹4 Off Every Shipment',
         subtitle: 'Auto-Applied Shipping Discount',
-        description: 'Enjoy an instant ₹5 discount automatically applied on every eligible live shipping rate across your orders — no coupon code needed.',
-        rewardLabel: '₹5 / ORDER',
+        description: 'Enjoy an instant ₹4 discount automatically applied on every eligible live shipping rate across your orders — no coupon code needed.',
+        rewardLabel: '₹4 / ORDER',
         badge: 'Active',
         status: 'active',
         validity: 'Auto-applied · Valid till 31 Jan 2027',
