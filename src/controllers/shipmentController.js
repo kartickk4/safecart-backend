@@ -1232,57 +1232,15 @@ const createShipment = async (req, res) => {
     let sellerCashback = 0;
     let cashbackPendingSettlement = false;
 
-    if (shippingChargesPaidNow) {
-      sellerCashback = cashbackDetails.amount;
-      try {
-        const cbBefore = Number(sender.walletBalance) || 0;
-        const updatedForCashback = await User.findOneAndUpdate(
-          { _id: sender._id },
-          { $inc: { walletBalance: sellerCashback, totalCashbackEarned: sellerCashback } },
-          { new: true }
-        );
-        if (updatedForCashback) {
-          sender.walletBalance = parseFloat(Number(updatedForCashback.walletBalance).toFixed(2));
-        }
-
-        if (sellerCashback > 0) {
-          await recordTransaction({
-            userId: sender._id,
-            walletType: 'seller',
-            type: 'credit',
-            amount: sellerCashback,
-            source: 'cashback_reward',
-            status: 'success',
-            paymentGateway: 'system',
-            idempotencyKey: `SELLER_CB_${shipment.shipmentId}`,
-            description: `Seller shipping cashback for ${shipment.shipmentId}`,
-            balanceBefore: cbBefore,
-            balanceAfter: sender.walletBalance,
-            metadata: { shipmentId: shipment.shipmentId, tier: cashbackDetails?.tier }
-          });
-        }
-
-        shipment.supplierCashbackPaid = sellerCashback;
-        shipment.supplierCashbackAmount = sellerCashback;
-        await shipment.save();
-      } catch (cbSaveErr) {
-        console.warn('[CASHBACK] Note on saving seller cashback:', cbSaveErr.message);
-      }
-    } else {
-      cashbackPendingSettlement = true;
-      cashbackDetails = {
-        ...cashbackDetails,
-        expectedAmount: cashbackDetails.amount,
-        amount: 0,
-        pendingSettlement: true,
-        message: 'Cashback will be credited once shipping charges are debited at settlement.'
-      };
-    }
+    // Cashback system permanently disabled — keep fields at 0 for backward compatibility
+    sellerCashback = 0;
+    cashbackPendingSettlement = false;
+    cashbackDetails = { amount: 0, tier: 'disabled', disabled: true };
 
     res.status(201).json({
       ...shipment.toObject(),
-      cashbackEarned: sellerCashback,
-      cashbackPendingSettlement,
+      cashbackEarned: 0,
+      cashbackPendingSettlement: false,
       cashbackDetails,
       serviceFee: feeCalc.fee,
       serviceFeeRate: feeCalc.rate,

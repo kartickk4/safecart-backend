@@ -122,7 +122,11 @@ const generateWeightedCashback = () => {
  * Grants seller/supplier cashback (₹2 to ₹3 in rupees) for a completed / fulfilled shipment.
  * Focuses reward budget on sellers (the core customers) to incentivize booking on SecureKaro.
  */
-const grantSellerCashback = async (shipmentId) => {
+const grantSellerCashback = async (_shipmentId) => {
+  return { eligible: false, granted: false, disabled: true, reason: 'CASHBACK_DISABLED', amount: 0 };
+};
+
+const _legacyGrantSellerCashbackDisabled = async (shipmentId) => {
   try {
     if (!shipmentId) return null;
 
@@ -244,7 +248,11 @@ const grantSellerCashback = async (shipmentId) => {
  * Grants buyer instant cashback (Fixed ₹5 per Option B) when paying for a shipment via Payment Link.
  * Incentivizes buyers to prepay online, converting risky COD into guaranteed escrow prepaid orders.
  */
-const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options = {}) => {
+const grantPrepaymentCashback = async (_shipmentId, _receiverIdentifier, _options = {}) => {
+  return { eligible: false, granted: false, disabled: true, reason: 'CASHBACK_DISABLED', amount: 0 };
+};
+
+const _legacyGrantPrepaymentCashbackDisabled = async (shipmentId, receiverIdentifier, _options = {}) => {
   try {
     if (!receiverIdentifier || !shipmentId) return null;
 
@@ -495,7 +503,11 @@ const grantPrepaymentCashback = async (shipmentId, receiverIdentifier, _options 
  * Grants buyer instant cashback (₹3 - ₹6, up to ₹10 for marketing) when confirming delivery via QR
  * within 24 hours of delivery, without placing a return.
  */
-const grantDeliveryConfirmCashback = async (shipmentId, receiverIdentifier, _options = {}) => {
+const grantDeliveryConfirmCashback = async (_shipmentId, _receiverIdentifier, _options = {}) => {
+  return { eligible: false, granted: false, disabled: true, reason: 'CASHBACK_DISABLED', amount: 0 };
+};
+
+const _legacyGrantDeliveryConfirmCashbackDisabled = async (shipmentId, receiverIdentifier, _options = {}) => {
   try {
     if (!receiverIdentifier || !shipmentId) return null;
 

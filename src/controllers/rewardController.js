@@ -137,10 +137,10 @@ const getOffers = async (req, res) => {
       },
       {
         id: 'flat_5_shipping_discount',
-        title: 'Flat ₹4 Off Every Shipment',
+        title: 'Flat ₹5 Off Every Shipment',
         subtitle: 'Auto-Applied Shipping Discount',
-        description: 'Enjoy an instant ₹4 discount automatically applied on every eligible live shipping rate across your orders — no coupon code needed.',
-        rewardLabel: '₹4 / ORDER',
+        description: 'Enjoy an instant ₹5 discount automatically applied on every eligible live shipping rate across your orders — no coupon code needed.',
+        rewardLabel: '₹5 / ORDER',
         badge: 'Active',
         status: 'active',
         validity: 'Auto-applied · Valid till 31 Jan 2027',
@@ -148,21 +148,6 @@ const getOffers = async (req, res) => {
         expiresAt: OFFER_EXPIRES_AT,
         ctaTab: 'rate-calculator',
         ctaLabel: 'Check Live Rates'
-      },
-      {
-        id: 'cashback_session_10',
-        title: 'Up to ₹10 Cashback / Shipment',
-        subtitle: 'Cashback Session',
-        description: 'Earn stepped cashback up to ₹10 per successfully delivered shipment straight into your SecureKaro wallet.',
-        rewardLabel: 'UP TO ₹10',
-        badge: 'Active Session',
-        status: 'active',
-        validity: 'Valid till 31 Jan 2027',
-        startsAt: OFFER_STARTS_AT,
-        expiresAt: OFFER_EXPIRES_AT,
-        metaValue: `₹${totalCashbackEarned.toFixed(2)} earned`,
-        ctaTab: 'wallet',
-        ctaLabel: 'View Wallet'
       },
       {
         id: 'milestone_100_shipments',

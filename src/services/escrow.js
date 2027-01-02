@@ -340,7 +340,8 @@ const releaseEscrow = async (shipmentId, receiverId) => {
   shipment.confirmationWindowClosed = true;
   shipment.withdrawableAt = withdrawableDate;
 
-  if (sender && !(Number(shipment.supplierCashbackPaid) > 0)) {
+  // Cashback system permanently disabled (do not award deferred settlement cashback)
+  if (false && sender && !(Number(shipment.supplierCashbackPaid) > 0)) {
     try {
       const { getSellerDailyCashbackForOrder } = require('./cashbackTierService');
       const settlementCb = await getSellerDailyCashbackForOrder({

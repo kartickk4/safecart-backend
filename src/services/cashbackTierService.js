@@ -3,45 +3,9 @@
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const SELLER_CASHBACK_FLOOR = 2;
+const SELLER_CASHBACK_FLOOR = 0;
 
-const SELLER_CASHBACK_TIERS = Object.freeze([
-  Object.freeze({
-    id: 'tier_1_2',
-    label: 'Orders 1–2 / day',
-    minOrder: 1,
-    maxOrder: 2,
-    amount: 8
-  }),
-  Object.freeze({
-    id: 'tier_3_5',
-    label: 'Orders 3–5 / day',
-    minOrder: 3,
-    maxOrder: 5,
-    amount: 6
-  }),
-  Object.freeze({
-    id: 'tier_6_10',
-    label: 'Orders 6–10 / day',
-    minOrder: 6,
-    maxOrder: 10,
-    amount: 4
-  }),
-  Object.freeze({
-    id: 'floor',
-    label: 'Orders 11+ / day',
-    minOrder: 11,
-    maxOrder: null,
-    amount: SELLER_CASHBACK_FLOOR
-  }),
-  Object.freeze({
-    id: 'rare_milestone_25',
-    label: 'Rare Bonus (Every 25th Shipment)',
-    minOrder: 25,
-    maxOrder: null,
-    amount: 10
-  })
-]);
+const SELLER_CASHBACK_TIERS = Object.freeze([]);
 
 /**
  * Computes the UTC start/end timestamps for the current IST (UTC+05:30) calendar day.
@@ -80,45 +44,16 @@ function calculateSteppedDailyCashback(orderNumberToday, options = {}) {
   const normalizedOrder = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
   const milestoneNum = Number(options.milestoneOrderNumber);
 
-  // Rare ₹10 bonus only on every 25th lifetime shipment
-  if (Number.isFinite(milestoneNum) && milestoneNum >= 25 && milestoneNum % 25 === 0) {
-    return {
-      amount: 10,
-      tier: 'rare_milestone_25',
-      tierLabel: `Rare Milestone #${milestoneNum} Bonus (₹10)`,
-      orderNumberToday: normalizedOrder,
-      milestoneOrderNumber: milestoneNum,
-      isMilestone: true,
-      floorAmount: SELLER_CASHBACK_FLOOR
-    };
-  }
-
-  let amount = SELLER_CASHBACK_FLOOR;
-  let tier = 'floor';
-  let tierLabel = 'Orders 11+ / day (₹2)';
-
-  if (normalizedOrder <= 2) {
-    amount = 8;
-    tier = 'tier_1_2';
-    tierLabel = 'Orders 1–2 / day (₹8)';
-  } else if (normalizedOrder <= 5) {
-    amount = 6;
-    tier = 'tier_3_5';
-    tierLabel = 'Orders 3–5 / day (₹6)';
-  } else if (normalizedOrder <= 10) {
-    amount = 4;
-    tier = 'tier_6_10';
-    tierLabel = 'Orders 6–10 / day (₹4)';
-  }
-
+  // Cashback system permanently disabled
   return {
-    amount,
-    tier,
-    tierLabel,
+    amount: 0,
+    tier: 'disabled',
+    tierLabel: 'Cashback Disabled',
     orderNumberToday: normalizedOrder,
     milestoneOrderNumber: Number.isFinite(milestoneNum) ? milestoneNum : normalizedOrder,
     isMilestone: false,
-    floorAmount: SELLER_CASHBACK_FLOOR
+    disabled: true,
+    floorAmount: 0
   };
 }
 
