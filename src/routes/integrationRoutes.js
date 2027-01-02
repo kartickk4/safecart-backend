@@ -11,7 +11,15 @@ const router = express.Router();
 
 const SHOPIFY_API_VERSION = (process.env.SHOPIFY_API_VERSION || '2027-01').trim();
 const SHOPIFY_SCOPES = (process.env.SHOPIFY_SCOPES || 'read_orders,read_fulfillments,write_fulfillments,read_locations').trim();
-const FRONTEND_BASE = (process.env.FRONTEND_URL?.split(',')[0] || 'https://securekaro.in').trim().replace(/\/+$/, '');
+const _frontendOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map(u => u.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const FRONTEND_BASE = (
+  process.env.FRONTEND_APP_URL ||
+  _frontendOrigins.find(u => /^https:\/\/([a-z0-9-]+\.)?securekaro\.in$/i.test(u)) ||
+  'https://securekaro.in'
+).trim().replace(/\/+$/, '');
 const BACKEND_BASE = (process.env.BACKEND_PUBLIC_URL || 'https://safecart-backend-1.onrender.com').trim().replace(/\/+$/, '');
 
 // ── AES-256-GCM Encryption Helpers ────────────────────────────────────────────
