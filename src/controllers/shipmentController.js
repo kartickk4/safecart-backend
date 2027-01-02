@@ -927,6 +927,9 @@ const createShipment = async (req, res) => {
       linkUrl: paymentLinkInfo.linkUrl,
       returnAllowed: isReturnAllowed,
       receiverName,
+      address: receiverAddress,
+      city,
+      pincode: bodyReceiverPincode,
       paymentMode: isCod ? 'cod' : isPrepaidOrder ? 'prepaid' : 'online',
       frontendUrl: process.env.FRONTEND_URL?.split(',')[0]
     });
@@ -2505,7 +2508,12 @@ const generatePaymentLink = async (req, res) => {
         description: shipment.description,
         carrierSlug: shipment.carrierSlug,
         linkUrl: shipment.paymentLink,
-        returnAllowed: shipment.returnAllowed !== false
+        returnAllowed: shipment.returnAllowed !== false,
+        receiverName: shipment.receiverName,
+        address: shipment.receiverAddress,
+        city: shipment.city,
+        pincode: shipment.receiverPincode,
+        paymentMode: shipment.paymentMode
       });
       shipment.paymentLinkSmsText = smsRes.smsText;
 
@@ -2757,7 +2765,12 @@ const toggleReturnOption = async (req, res) => {
       description: shipment.description,
       carrierSlug: shipment.carrierSlug,
       linkUrl: shipment.paymentLink || `${frontendBaseUrl}/pay/${shipment.shipmentId}`,
-      returnAllowed: newSetting
+      returnAllowed: newSetting,
+      receiverName: shipment.receiverName,
+      address: shipment.receiverAddress,
+      city: shipment.city,
+      pincode: shipment.receiverPincode,
+      paymentMode: shipment.paymentMode
     });
     shipment.paymentLinkSmsText = smsRes.smsText;
 

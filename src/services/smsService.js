@@ -160,7 +160,7 @@ try {
 /**
  * Generates and dispatches Payment Link via WhatsApp (SMS suppressed per platform policy).
  */
-const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carrierSlug, linkUrl, returnAllowed, receiverName, frontendUrl, paymentMode }) => {
+const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carrierSlug, linkUrl, returnAllowed, receiverName, frontendUrl, paymentMode, address, city, pincode }) => {
   const cleanPhone = (phone || '').toString().trim().replace(/\s+/g, '');
   const returnPolicyText = returnAllowed 
     ? 'Returns: ALLOWED by sender (24h protection window)' 
@@ -194,7 +194,13 @@ const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carr
           shipmentId,
           carrierName: courier,
           awbCode: 'PENDING_DISPATCH',
-          eta: '3-5 Business Days'
+          eta: '3-5 Business Days',
+          address,
+          city,
+          pincode,
+          amount,
+          description,
+          paymentMode
         });
       } catch (waErr) {
         console.warn('[WHATSAPP ROUTE Note]:', waErr.message);

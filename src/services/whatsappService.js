@@ -216,28 +216,169 @@ const sendDispatchTrackingWhatsApp = async ({ phone, receiverName, shipmentId, c
 };
 
 /**
- * 2. Sends a shipment booked confirmation via WhatsApp Template.
- * Template positional parameters:
- * {{1}} Receiver Name
- * {{2}} Shipment ID
- * {{3}} Carrier Name
- * {{4}} AWB Code
- * {{5}} Estimated Delivery (ETA)
+ * Sends an interactive reply-button message (up to 3 buttons, title <= 20 chars) via Meta Cloud API.
+ * Note: Meta permits type: 'interactive' within a 24-hour customer service window.
  */
-const sendBookingConfirmationWhatsApp = async ({ phone, receiverName, shipmentId, carrierName, awbCode, eta }) => {
+const sendInteractiveButtonsWhatsApp = async ({ phone, headerText = '', bodyText = '', footerText = '', buttons = [] }) => {
+  const e164Phone = formatE164Phone(phone);
+
+  if (!e164Phone || e164Phone.length < 10) {
+    console.warn('[WHATSAPP INTERACTIVE] Skipped: Invalid phone number:', phone);
+    return { success: false, mode: 'invalid_phone', phone };
+  }
+
+  const safeButtons = (Array.isArray(buttons) ? buttons : [])
+    .slice(0, 3)
+    .map((btn, idx) => ({
+      type: 'reply',
+      reply: {
+        id: String(btn.id || `BTN_${idx + 1}`).slice(0, 256),
+        title: String(btn.title || `Option ${idx + 1}`).slice(0, 20)
+      }
+    }));
+
+  if (safeButtons.length === 0) {
+    return { success: false, mode: 'no_buttons', phone: e164Phone };
+  }
+
+  if (!WA_ENABLED) {
+    console.log(
+      `[WHATSAPP INTERACTIVE SIMULATED] to +${e164Phone}:\n${bodyText}\nButtons: ${safeButtons.map(b => `[${b.reply.title} (${b.reply.id})]`).join(' | ')}`
+    );
+    return {
+      success: true,
+      mode: 'simulated_interactive',
+      phone: e164Phone,
+      bodyText,
+      buttons: safeButtons
+    };
+  }
+
+  const interactivePayload = {
+    type: 'button',
+    body: { text: String(bodyText).slice(0, 1024) },
+    action: { buttons: safeButtons }
+  };
+  if (headerText) {
+    interactivePayload.header = { type: 'text', text: String(headerText).slice(0, 60) };
+  }
+  if (footerText) {
+    interactivePayload.footer = { text: String(footerText).slice(0, 60) };
+  }
+
+  try {
+    console.log(`[WHATSAPP LIVE INTERACTIVE] Sending ${safeButtons.length}-button message to +${e164Phone}`);
+    const response = await axios.post(
+      `https://graph.facebook.com/v21.0/${WA_PHONE_ID}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        to: e164Phone,
+        type: 'interactive',
+        interactive: interactivePayload
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${WA_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 10000
+      }
+    );
+    const messageId = response.data?.messages?.[0]?.id;
+    console.log(`[WHATSAPP INTERACTIVE SUCCESS] dispatched: ${messageId}`);
+    return { success: true, mode: 'live_interactive', phone: e164Phone, messageId };
+  } catch (err) {
+    const metaError = err.response?.data?.error;
+    console.warn('[WHATSAPP INTERACTIVE FALLBACK] Not accepted by Meta (likely outside 24h window):', metaError?.message || err.message);
+    return {
+      success: false,
+      mode: 'interactive_failed',
+      error: metaError?.message || err.message,
+      code: metaError?.code
+    };
+  }
+};
+
+/**
+ * 2. Sends a shipment booked confirmation with parcel details, full delivery address,
+ * and 3 interactive reply buttons:
+ * - Confirm Address (ADDR_CONFIRM_<shipmentId>)
+ * - Fix the Address (ADDR_FIX_<shipmentId>)
+ * - Not Me / Cancel (ADDR_CANCEL_<shipmentId>)
+ *
+ * Falls back cleanly to the registered WhatsApp template + numbered reply instructions
+ * if Meta rejects the interactive message outside a 24-hour customer service window.
+ */
+const sendBookingConfirmationWhatsApp = async ({
+  phone,
+  receiverName,
+  shipmentId,
+  carrierName,
+  awbCode,
+  eta,
+  address,
+  city,
+  pincode,
+  amount,
+  description,
+  paymentMode
+}) => {
   const name = receiverName || 'Customer';
   const carrier = carrierName || 'Courier Partner';
   const awb = awbCode || 'Pending Pickup';
   const deliveryEta = eta || '3-5 Business Days';
 
+  const addressParts = [address, city, pincode ? `PIN: ${pincode}` : '']
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  const fullAddress = addressParts.length > 0 ? addressParts.join(', ') : 'Address on file';
+
+  const parcelLine = description ? `• *Item:* ${String(description).trim().slice(0, 80)}\n` : '';
+  const modeLabel = String(paymentMode || '').toLowerCase() === 'cod' ? 'COD' : 'Prepaid';
+  const amountNum = Number(amount);
+  const amountLine = Number.isFinite(amountNum) && amountNum > 0
+    ? `• *Value:* ₹${amountNum.toLocaleString('en-IN')} (${modeLabel})\n`
+    : '';
+
+  const bodyText =
+    `Hello ${name}! 👋\n\n` +
+    `A parcel has been booked for you on *SecureKaro*:\n\n` +
+    `• *Order ID:* ${shipmentId}\n` +
+    parcelLine +
+    amountLine +
+    `• *Courier:* ${carrier}\n` +
+    `• *AWB:* ${awb}\n` +
+    `• *ETA:* ${deliveryEta}\n\n` +
+    `📍 *Delivery Address:*\n${fullAddress}\n\n` +
+    `Please confirm if this order and address are correct:`;
+
+  const actionButtons = [
+    { id: `ADDR_CONFIRM_${shipmentId}`, title: 'Confirm Address' },
+    { id: `ADDR_FIX_${shipmentId}`, title: 'Fix the Address' },
+    { id: `ADDR_CANCEL_${shipmentId}`, title: 'Not Me / Cancel' }
+  ];
+
+  // Try 3-button interactive message first (works inside 24h window & in simulation mode)
+  const interactiveRes = await sendInteractiveButtonsWhatsApp({
+    phone,
+    headerText: 'Confirm Your Parcel Address',
+    bodyText,
+    footerText: 'SecureKaro Logistics',
+    buttons: actionButtons
+  });
+
+  if (interactiveRes.success) {
+    return interactiveRes;
+  }
+
+  // Fallback for business-initiated messages outside the 24h customer service window
   const fallbackText =
-    `✅ *SecureKaro — Shipment Booked!*\n\n` +
-    `Hello ${name}!\n\n` +
-    `Your shipment has been booked:\n` +
-    `📦 *Shipment ID:* ${shipmentId}\n` +
-    `🚚 *Carrier:* ${carrier}\n` +
-    `📬 *AWB Code:* ${awb}\n` +
-    `⏱️ *Estimated Delivery:* ${deliveryEta}\n\n` +
+    `✅ *SecureKaro — Confirm Your Parcel Address*\n\n` +
+    `${bodyText}\n\n` +
+    `Reply with:\n` +
+    `1️⃣ *CONFIRM ADDRESS ${shipmentId}* — Address is correct\n` +
+    `2️⃣ *FIX ADDRESS ${shipmentId}* — Update delivery address\n` +
+    `3️⃣ *NOT ME ${shipmentId}* — I didn't order this, cancel\n\n` +
     `_Live tracking powered by SecureKaro Logistics._`;
 
   return sendWhatsAppMessage({
@@ -477,6 +618,7 @@ const sendDeliveredWhatsApp = async ({ phone, receiverName, shipmentId, returnAl
 
 module.exports = {
   sendWhatsAppMessage,
+  sendInteractiveButtonsWhatsApp,
   sendBookingConfirmationWhatsApp,
   sendDispatchTrackingWhatsApp,
   sendReverseCourierAssignedWhatsApp,

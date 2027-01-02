@@ -803,6 +803,20 @@ const ShipmentSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Buyer post-booking WhatsApp address confirmation
+  buyerAddressStatus: {
+    type: String,
+    enum: ['Pending', 'Confirmed', 'FixRequested', 'Updated', 'Denied'],
+    default: 'Pending'
+  },
+  buyerAddressConfirmedAt: {
+    type: Date,
+    default: null
+  },
+  buyerAddressUpdatedAt: {
+    type: Date,
+    default: null
+  },
   senderAddress: {
     type: String,
     default: ''

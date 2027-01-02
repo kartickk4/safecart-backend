@@ -193,6 +193,248 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       return /^[A-Za-z0-9_-]{4,40}$/.test(firstToken) ? firstToken.toUpperCase() : '';
     };
 
+    // 00. Post-Booking Buyer Address Confirmation (3 interactive buttons + text fallbacks)
+    const addrConfirmBtn = text.match(/^ADDR_CONFIRM_([A-Za-z0-9_-]+)$/i);
+    const addrFixBtn = text.match(/^ADDR_FIX_([A-Za-z0-9_-]+)$/i);
+    const addrCancelBtn = text.match(/^ADDR_CANCEL_([A-Za-z0-9_-]+)$/i);
+
+    const isAddrConfirmCmd = Boolean(addrConfirmBtn) || /^(confirm address|address correct|yes confirm)\b/.test(lower);
+    const isAddrFixCmd = Boolean(addrFixBtn) || /^(fix address|fix the address|change address|wrong address)\b/.test(lower);
+    const isAddrCancelCmd = Boolean(addrCancelBtn) || /^(not me|no it'?s not me|no its not me|didn'?t order)\b/.test(lower);
+
+    if (isAddrConfirmCmd || isAddrFixCmd || isAddrCancelCmd) {
+      if (!Shipment || raw10Digits.length !== 10) {
+        await sendWhatsAppReply(
+          from,
+          `⚠️ We could not verify your phone number. Please contact support@securekaro.in or reply *HELP*.`
+        );
+        return;
+      }
+
+      const explicitAddrId = (
+        addrConfirmBtn?.[1] ||
+        addrFixBtn?.[1] ||
+        addrCancelBtn?.[1] ||
+        extractOrderToken(text, /^(confirm address|address correct|yes confirm|fix the address|fix address|change address|wrong address|no it'?s not me|no its not me|not me|didn'?t order)\s*[:,-]?\s*/i)
+      ).toUpperCase();
+
+      const buyerPhoneFilter = { receiverPhone: { $regex: sanitizedDigits, $options: 'i' } };
+      let target = null;
+      if (explicitAddrId) {
+        target = await Shipment.findOne({ ...buyerPhoneFilter, shipmentId: explicitAddrId });
+      } else {
+        target = await Shipment.findOne({
+          ...buyerPhoneFilter,
+          status: { $nin: TERMINAL_STATES }
+        }).sort({ createdAt: -1 });
+      }
+
+      if (!target) {
+        await sendWhatsAppReply(
+          from,
+          explicitAddrId
+            ? `🔍 We could not find order *${explicitAddrId}* linked to +${raw10Digits}. Please check the Order ID or reply *HELP*.`
+            : `ℹ️ No active order found on +${raw10Digits}. Reply *TRACK* to check your shipments or *HELP* for support.`
+        );
+        return;
+      }
+
+      // Button 1: Confirm Address
+      if (isAddrConfirmCmd) {
+        if (target.buyerAddressStatus !== 'Confirmed') {
+          target.buyerAddressStatus = 'Confirmed';
+          target.buyerAddressConfirmedAt = new Date();
+          await target.save();
+        }
+        try {
+          const { createNotification } = require('../services/notification');
+          if (target.senderId) {
+            await createNotification(
+              target.senderId,
+              'check-circle',
+              `Address Confirmed by Buyer — ${target.shipmentId}`,
+              `Buyer confirmed the delivery address on WhatsApp for order #${target.shipmentId}.`,
+              'shipping',
+              target.shipmentId
+            );
+          }
+        } catch (_) {}
+
+        await sendWhatsAppReply(
+          from,
+          `✅ *Address Confirmed — ${target.shipmentId}*\n\n` +
+          `Thank you! Your delivery address has been verified and confirmed with the seller.\n\n` +
+          `📍 *Live Tracking:*\n${buyerPortalUrl}/track?id=${target.shipmentId}\n\n` +
+          `_Thank you for choosing SecureKaro Logistics._`
+        );
+        return;
+      }
+
+      // Button 2: Fix the Address
+      if (isAddrFixCmd) {
+        if (target.status === 'Cancelled' || TERMINAL_STATES.includes(target.status)) {
+          await sendWhatsAppReply(
+            from,
+            `ℹ️ Order *${target.shipmentId}* is already *${target.status}* and its address can no longer be changed.\n\nFor help, email support@securekaro.in.`
+          );
+          return;
+        }
+        target.buyerAddressStatus = 'FixRequested';
+        await target.save();
+
+        await sendWhatsAppReply(
+          from,
+          `✏️ *Fix Delivery Address — ${target.shipmentId}*\n\n` +
+          `Please reply to this message with your *corrected full address* (House/Flat No., Street, Landmark, City & Pincode).\n\n` +
+          `_Example: Flat 4B, Lake View Apartments, Near Metro Gate 2, Kolkata 700029_`
+        );
+        return;
+      }
+
+      // Button 3: No it's not me, cancel
+      if (isAddrCancelCmd) {
+        if (target.status === 'Cancelled') {
+          await sendWhatsAppReply(
+            from,
+            `ℹ️ Order *${target.shipmentId}* is already cancelled.`
+          );
+          return;
+        }
+
+        const alreadyPickedUp =
+          target.pickupStatus === 'Picked Up' || !PRE_PICKUP_STATUSES.includes(target.status);
+
+        if (alreadyPickedUp) {
+          target.buyerAddressStatus = 'Denied';
+          await target.save();
+
+          try {
+            const { createNotification } = require('../services/notification');
+            if (target.senderId) {
+              await createNotification(
+                target.senderId,
+                'alert-triangle',
+                `URGENT: Buyer Denied Order — ${target.shipmentId}`,
+                `Buyer tapped "Not Me / Cancel" on WhatsApp for #${target.shipmentId}, but it is already "${target.status}". Auto-cancel blocked — review immediately.`,
+                'shipping',
+                target.shipmentId
+              );
+            }
+          } catch (_) {}
+
+          await sendWhatsAppReply(
+            from,
+            `⚠️ *Cannot Auto-Cancel — ${target.shipmentId}*\n\n` +
+            `This parcel is already *${target.status}* (picked up by the courier), so we cannot cancel it automatically.\n\n` +
+            `We have urgently alerted the seller and flagged your request. Please email *support@securekaro.in* with Order ID *${target.shipmentId}* for immediate help.`
+          );
+          return;
+        }
+
+        // Pre-pickup: auto-cancel & refund seller wallet via escrow.cancelEscrow
+        try {
+          target.buyerAddressStatus = 'Denied';
+          await target.save();
+
+          const escrow = require('../services/escrow');
+          await escrow.cancelEscrow(
+            target.shipmentId,
+            target.senderId || null,
+            'Buyer tapped "Not Me / Cancel" on WhatsApp'
+          );
+
+          try {
+            const { createNotification } = require('../services/notification');
+            if (target.senderId) {
+              await createNotification(
+                target.senderId,
+                'x-circle',
+                `Order Cancelled by Buyer — ${target.shipmentId}`,
+                `Buyer tapped "Not Me / Cancel" on WhatsApp before pickup for #${target.shipmentId}. Order cancelled and wallet refunded.`,
+                'shipping',
+                target.shipmentId
+              );
+            }
+          } catch (_) {}
+
+          await sendWhatsAppReply(
+            from,
+            `✅ *Order Cancelled — ${target.shipmentId}*\n\n` +
+            `Sorry for the inconvenience! Since the parcel had not been picked up yet, we have cancelled order *${target.shipmentId}* and notified the seller.\n\n` +
+            `If you still need help, email *support@securekaro.in*.`
+          );
+        } catch (cancelErr) {
+          console.warn(`[WhatsApp Addr Deny Cancel Error] ${target.shipmentId}:`, cancelErr.message);
+          await sendWhatsAppReply(
+            from,
+            `⚠️ We flagged order *${target.shipmentId}* as "not ordered by you", but automatic cancellation failed (${cancelErr.message}).\n\nPlease contact *support@securekaro.in* immediately.`
+          );
+        }
+        return;
+      }
+    }
+
+    // 00B. Capture free-text corrected address when buyer has an active FixRequested shipment
+    const KNOWN_BOT_PREFIX = /^(track|status|help|support|agent|menu|hi|hello|hey|cancel|confirm|received|delivered|verify|return|apply return|returnotp|reattempt|re-attempt|reschedule|retry|fake|no call|didn'?t call|did not call|address|update address|end|exit|bye|goodbye|close|done|thanks|thank you|thankyou|thx|ty|ok|okay|great|cool|got it|perfect)\b/i;
+    if (Shipment && raw10Digits.length === 10 && text.length >= 8 && !KNOWN_BOT_PREFIX.test(lower)) {
+      const fixPendingShipment = await Shipment.findOne({
+        receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
+        buyerAddressStatus: 'FixRequested',
+        status: { $nin: TERMINAL_STATES }
+      }).sort({ updatedAt: -1 });
+
+      if (fixPendingShipment) {
+        const cleanedAddress = text.trim().slice(0, 300);
+        const previousAddress = fixPendingShipment.receiverAddress || '';
+        fixPendingShipment.receiverAddress = cleanedAddress;
+        fixPendingShipment.ndrBuyerUpdatedAddress = cleanedAddress;
+        fixPendingShipment.buyerAddressStatus = 'Updated';
+        fixPendingShipment.buyerAddressUpdatedAt = new Date();
+        await fixPendingShipment.save();
+
+        // Best-effort live carrier address push if AWB is already assigned
+        if (fixPendingShipment.awbCode && fixPendingShipment.awbCode !== 'PENDING_DISPATCH') {
+          try {
+            const ndrService = require('../services/ndrService');
+            await ndrService.dispatchCourierNdrAction(fixPendingShipment, {
+              action: 'change_address',
+              newAddress: cleanedAddress,
+              phone: fixPendingShipment.receiverPhone,
+              comments: 'Buyer updated delivery address via WhatsApp confirmation prompt'
+            });
+          } catch (carrierErr) {
+            console.warn(`[WhatsApp Address Sync Warning] ${fixPendingShipment.shipmentId}:`, carrierErr.message);
+          }
+        }
+
+        try {
+          const { createNotification } = require('../services/notification');
+          if (fixPendingShipment.senderId) {
+            await createNotification(
+              fixPendingShipment.senderId,
+              'map-pin',
+              `Buyer Updated Address — ${fixPendingShipment.shipmentId}`,
+              `Buyer updated delivery address via WhatsApp for #${fixPendingShipment.shipmentId}.\nOld: "${previousAddress || 'N/A'}"\nNew: "${cleanedAddress}"`,
+              'shipping',
+              fixPendingShipment.shipmentId
+            );
+          }
+        } catch (_) {}
+
+        await sendWhatsAppReply(
+          from,
+          `📍 *Address Updated — ${fixPendingShipment.shipmentId}*\n\n` +
+          `We've saved your new delivery address:\n_${cleanedAddress}_\n\n` +
+          `The seller has been notified` +
+          (fixPendingShipment.awbCode && fixPendingShipment.awbCode !== 'PENDING_DISPATCH'
+            ? ` and we've sent the update request to the courier.`
+            : ` before pickup.`) +
+          `\n\n🔗 *Track Order:*\n${buyerPortalUrl}/track?id=${fixPendingShipment.shipmentId}`
+        );
+        return;
+      }
+    }
+
     // 0A. Command: CANCEL (strictly pre-pickup only; auto-pulls if 1 pending, asks for ID if many)
     const isCancelCmd = /^(cancel|cancel order)\b/.test(lower);
     if (isCancelCmd) {
