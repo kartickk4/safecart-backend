@@ -415,7 +415,7 @@ router.get('/shopify/callback', async (req, res) => {
         }
       },
       { upsert: true, new: true }
-    );
+    ).select('+accessTokenEncrypted');
 
     // Best-effort initial order fetch
     let synced = 0;
@@ -475,7 +475,7 @@ router.post('/shopify/connect-token', protect, async (req, res) => {
         }
       },
       { upsert: true, new: true }
-    );
+    ).select('+accessTokenEncrypted');
 
     const syncRes = await syncOrdersForStore(storeDoc);
     res.json({
@@ -538,7 +538,7 @@ router.post('/woocommerce/connect', protect, async (req, res) => {
         }
       },
       { upsert: true, new: true }
-    );
+    ).select('+consumerKeyEncrypted +consumerSecretEncrypted');
 
     const syncRes = await syncOrdersForStore(storeDoc);
     res.json({
