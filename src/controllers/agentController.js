@@ -2438,8 +2438,14 @@ async function processBulkRows(job, user) {
         receiverName: row.receiverName,
         shipmentId,
         carrierName: sel.name || sel.slug,
-        awbCode,
-        eta: sel.eta || '3-5 business days'
+        awbCode: awbCode || 'Pending (shared on pickup)',
+        eta: sel.eta || '3-5 business days',
+        address: bulkShipment.receiverAddress || row.receiverAddress || '',
+        city: bulkShipment.city || row.city || '',
+        pincode: bulkShipment.receiverPincode || row.pincode || '',
+        amount: bulkShipment.amount ?? row.amount,
+        description: bulkShipment.description || row.description || '',
+        paymentMode: bulkShipment.paymentMode || (isPrepaid ? 'prepaid' : 'cod')
       });
 
       // Update row with booking results

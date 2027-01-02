@@ -160,7 +160,7 @@ try {
 /**
  * Generates and dispatches Payment Link via WhatsApp (SMS suppressed per platform policy).
  */
-const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carrierSlug, linkUrl, returnAllowed, receiverName, frontendUrl, paymentMode, address, city, pincode }) => {
+const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carrierSlug, awbCode, linkUrl, returnAllowed, receiverName, frontendUrl, paymentMode, address, city, pincode }) => {
   const cleanPhone = (phone || '').toString().trim().replace(/\s+/g, '');
   const returnPolicyText = returnAllowed 
     ? 'Returns: ALLOWED by sender (24h protection window)' 
@@ -188,12 +188,15 @@ const sendPaymentLinkSms = async ({ phone, shipmentId, amount, description, carr
   if (whatsappService && whatsappService.sendBookingConfirmationWhatsApp) {
     Promise.resolve().then(async () => {
       try {
+        const cleanAwb = awbCode && awbCode !== 'PENDING_DISPATCH'
+          ? String(awbCode).trim()
+          : 'Pending (shared on pickup)';
         await whatsappService.sendBookingConfirmationWhatsApp({
           phone: cleanPhone,
           receiverName,
           shipmentId,
           carrierName: courier,
-          awbCode: 'PENDING_DISPATCH',
+          awbCode: cleanAwb,
           eta: '3-5 Business Days',
           address,
           city,

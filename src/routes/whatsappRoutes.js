@@ -183,7 +183,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       : null;
 
     const ACTIVE_NDR_STATES = ['Failed_Attempt_1', 'Failed_Attempt_2', 'Failed_Attempt_3', 'Buyer_Rescheduled'];
-    const PRE_PICKUP_STATUSES = ['Awaiting Payment', 'Pending Pickup'];
+    const PRE_PICKUP_STATUSES = ['Draft', 'Awaiting Payment', 'Pending Pickup', 'Ready to Ship', 'Ready to ship'];
     const TERMINAL_STATES = ['Delivered', 'Released', 'Cancelled', 'Returned & Refunded', 'Refunded'];
 
     // Extract optional Order ID / AWB token from commands like "CANCEL SPL-1234-X" or "TRACK SPL-1234-X"
@@ -375,8 +375,9 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     }
 
     // 00B. Capture free-text corrected address when buyer has an active FixRequested shipment
-    const KNOWN_BOT_PREFIX = /^(track|status|help|support|agent|menu|hi|hello|hey|cancel|confirm|received|delivered|verify|return|apply return|returnotp|reattempt|re-attempt|reschedule|retry|fake|no call|didn'?t call|did not call|address|update address|end|exit|bye|goodbye|close|done|thanks|thank you|thankyou|thx|ty|ok|okay|great|cool|got it|perfect)\b/i;
-    if (Shipment && raw10Digits.length === 10 && text.length >= 8 && !KNOWN_BOT_PREFIX.test(lower)) {
+    const KNOWN_BOT_PREFIX = /^(track|status|help|support|agent|menu|hi|hello|hey|cancel|confirm|received|delivered|verify|return|apply return|returnotp|reattempt|re-attempt|reschedule|retry|fake|no call|didn'?t call|did not call|end|exit|bye|goodbye|close|done|thanks|thank you|thankyou|thx|ty|ok|okay|great|cool|got it|perfect)\b/i;
+    const strippedFixAddress = text.replace(/^(update\s+)?address\s*[:,-]?\s*/i, '').trim();
+    if (Shipment && raw10Digits.length === 10 && strippedFixAddress.length >= 8 && !KNOWN_BOT_PREFIX.test(lower)) {
       const fixPendingShipment = await Shipment.findOne({
         receiverPhone: { $regex: sanitizedDigits, $options: 'i' },
         buyerAddressStatus: 'FixRequested',
@@ -384,7 +385,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       }).sort({ updatedAt: -1 });
 
       if (fixPendingShipment) {
-        const cleanedAddress = text.trim().slice(0, 300);
+        const cleanedAddress = strippedFixAddress.slice(0, 300);
         const previousAddress = fixPendingShipment.receiverAddress || '';
         fixPendingShipment.receiverAddress = cleanedAddress;
         fixPendingShipment.ndrBuyerUpdatedAddress = cleanedAddress;
